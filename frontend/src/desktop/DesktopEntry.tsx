@@ -68,7 +68,7 @@ export default function DesktopEntry({
             transition={{ delay: 1.5 }}
             className="mt-7 max-w-[440px] text-[16px] leading-relaxed text-white/45"
           >
-            Explore investments. Protect your privacy. Stay in control.
+            Explore investments on any chain. Protect your privacy.
           </motion.p>
         </div>
 

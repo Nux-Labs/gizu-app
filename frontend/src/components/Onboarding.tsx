@@ -88,7 +88,7 @@ export default function Onboarding({
             transition={{ delay: 1.5 }}
             className="mt-6 max-w-[310px] text-[15px] leading-relaxed text-white/45"
           >
-            Explore investments. Protect your privacy. Stay in control.
+            Explore investments on any chain. Protect your privacy.
           </motion.p>
         </div>
 

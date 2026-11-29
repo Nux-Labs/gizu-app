@@ -63,7 +63,7 @@ export function WelcomeScreen({
             <WelcomeHeading animate={animate} />
             <Reveal delay={1500} duration={300} offset={0}>
               <Typography className="mt-6 max-w-[310px]" style={tagline}>
-                Explore investments. Protect your privacy. Stay in control.
+                Explore investments on any chain. Protect your privacy.
               </Typography>
             </Reveal>
           </View>

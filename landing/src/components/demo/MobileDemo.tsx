@@ -278,7 +278,7 @@ export default function MobileDemo({
                   <span>Stealth</span> Mode
                 </h2>
                 <p>
-                  Explore investments. Protect your privacy. Stay in control.
+                  Explore investments on any chain. Protect your privacy.
                 </p>
                 <div className="demo-start-hint">
                   <span>Try it</span>
