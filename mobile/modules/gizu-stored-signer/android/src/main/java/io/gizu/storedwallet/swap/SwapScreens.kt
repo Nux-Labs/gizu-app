@@ -34,7 +34,7 @@ internal object SwapScreens {
 
   private fun dp(context: Context, value: Int) = NativeStyle.dp(context, value)
 
-  private fun params(context: Context, top: Int = 0) =
+  internal fun params(context: Context, top: Int = 0) =
     LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -42,7 +42,7 @@ internal object SwapScreens {
       .apply { topMargin = dp(context, top) }
 
   /** Text with every wallet address in a monospace, tinted style so it is easy to compare. */
-  private fun text(
+  internal fun text(
     context: Context,
     value: String,
     size: Float = 14f,
@@ -81,7 +81,7 @@ internal object SwapScreens {
     }
 
   /** Raised card like the app's `Surface`; notices pass `radius = 16` like its `Notice`. */
-  private fun card(
+  internal fun card(
     context: Context,
     fill: Int = NativeStyle.cardFill,
     border: Int = NativeStyle.cardEdge,
@@ -94,7 +94,7 @@ internal object SwapScreens {
     }
 
   /** Pill badge like the app's `Badge`: tinted fill, 11sp label, fully rounded. */
-  private fun chip(context: Context, label: String, color: Int, fill: Int, border: Int? = null) =
+  internal fun chip(context: Context, label: String, color: Int, fill: Int, border: Int? = null) =
     TextView(context).apply {
       text = label
       textSize = 11f
@@ -407,6 +407,9 @@ internal object SwapScreens {
 
   /** The review text as cards. Every paragraph is shown in full and in the original order. */
   fun review(context: Context, review: String): View {
+    SwapBatchReview.parse(review)?.let {
+      return SwapBatchReviewScreen.view(context, it)
+    }
     val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     val paragraphs = review.trim().split(Regex("\n\\s*\n")).filter { it.isNotBlank() }
     for ((i, paragraph) in paragraphs.withIndex()) {
