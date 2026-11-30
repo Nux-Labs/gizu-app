@@ -128,6 +128,9 @@ export async function getSignerCapabilities(): Promise<StoredSignerCapabilities>
         typeof native.executeConfidentialWithdrawal === "function" &&
         typeof native.resumeConfidentialWithdrawal === "function" &&
         typeof native.cancelConfidentialWithdrawal === "function",
+      ...(result.confidentialWithdrawalContractVersion === 2
+        ? { confidentialWithdrawalContractVersion: 2 as const }
+        : {}),
       confidentialSaleProceeds: result.confidentialSaleProceeds === true,
       ...((result.fundingContractVersion === 2 || result.fundingContractVersion === 3) &&
       fundingCapabilityChains(result)?.length

@@ -1,5 +1,35 @@
 # Gizu product capabilities and parity
 
+## Base-private USDC and funding-network withdrawals (2026-11-30)
+
+Canonical private collateral is six-decimal Base-origin USDC:
+`nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near`.
+Public funding origins, default deposit network, account derivation and existing
+trading/vault destinations are unchanged. Incoming Avalanche funding retains its
+existing permit, sourceProof, canonical receipt and cleanup barrier.
+
+Withdraw from Gizu reuses the existing amount screen, NetworkPicker, grouped
+Aurora engine, approval flow and receipt verifiers. Its immutable version-2
+proposal selects one admitted funding chain (143/8453/42161/43114); native/backend
+`confidentialWithdrawalContractVersion: 2` and the current funding intersection
+qualify new starts. There is no extra funding/permit step for outgoing cashout.
+The `gizu-cashout-group:v2` commitment and public view bind destination chain/token.
+Saved signed operations retain that domain through capability outages, later
+admission disablement and quote expiry. Independent canonical finalized receipts
+are still required.
+
+The existing `choose_buy_legs` algorithm is unchanged: below 5 USDC selects one
+receiver; 5–20 inclusive selects two; over 20–100 selects two or three; over
+100–1,000 selects three or four; over 1,000 selects four or five. Native randomness
+sets weights within 70%–130% of equal share, totaling 10,000 bps. Earlier receivers
+use integer floors and the final receiver receives the remainder. Recipient
+reservation and the source-to-receiver matrix remain immutable across retries.
+
+Old private-bound state is unsupported. Coordinate backend/native cutover and
+resolve old balances/open operations before deployment. Do not relabel cached
+amounts or delete uncertain signed journals. Native builds and funded/device
+acceptance remain release checks; automated tests do not establish live delivery.
+
 ## Funding expansion availability (2026-11-26)
 
 New Android and iOS native builds implement funding contract 2 for Account 1 USDC

@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { entryPoint08Address } from "viem/account-abstraction";
 import { InfrastructureError } from "../../domain/errors/infrastructure-error.ts";
 import { auroraApi } from "../aurora/http.ts";
-import { monadUsdcAssetId, robinhoodUsdgAssetId } from "../aurora/assets.ts";
+import { privateUsdcAssetId, robinhoodUsdgAssetId } from "../aurora/assets.ts";
 import { ceilDiv } from "./policy.ts";
 import { mulDiv, feeEnvelope } from "../evm/gas-policy.ts";
 import { balance } from "./vault.ts";
@@ -233,9 +233,9 @@ export function robinhoodExitPrice(body: unknown, now: number) {
   };
   const token = select(robinhoodUsdgAssetId, ROBINHOOD_PROFILE.token, "hood"),
     usdc = select(
-      monadUsdcAssetId,
-      "0x754704Bc059F8C67012fEd69BC8A327a5aafb603",
-      "monad",
+      privateUsdcAssetId,
+      "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "base",
     );
   const tokenPriceMicroUsdc = ceilDiv(
     token.price.n * usdc.price.d * 1000000n,

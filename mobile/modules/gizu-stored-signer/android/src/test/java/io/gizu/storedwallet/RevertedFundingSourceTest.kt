@@ -7,11 +7,27 @@ import org.junit.Test
 import uniffi.gizu_stored_signer_core.SwapOperation
 
 class RevertedFundingSourceTest {
-  private fun fixture(name: String): String =
+  private fun fixture(name: String, prefix: String = "base-private-"): String =
     javaClass.classLoader!!
-      .getResourceAsStream("avalanche-synthetic-$name.json")!!
+      .getResourceAsStream("${prefix}avalanche-synthetic-$name.json")!!
       .bufferedReader()
       .use { it.readText() }
+
+  @Test
+  fun oldPrivateAssetPermitOperationsRetainTheirExactHistoricalBytesAndAreRejected() {
+    for (name in listOf("signed", "reverted")) {
+      val legacy = fixture(name, prefix = "")
+      val current = fixture(name)
+      val oldData = JSONObject(legacy).getJSONObject("data")
+      val baseData = JSONObject(current).getJSONObject("data")
+      for (field in listOf("signedOperation", "preparedPermit", "permitState", "privateBaseline")) {
+        assertEquals(oldData.get(field).toString(), baseData.get(field).toString())
+      }
+      assertThrows(uniffi.gizu_stored_signer_core.SignerException::class.java) {
+        SwapOperation.restore(legacy, "https://api.gizu.io").close()
+      }
+    }
+  }
 
   @Test
   fun finalizedSyntheticFailureRequiresBothNativeFactsAndRetainsExactPermitRoot() {

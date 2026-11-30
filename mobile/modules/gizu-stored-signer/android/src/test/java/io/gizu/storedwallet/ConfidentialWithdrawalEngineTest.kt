@@ -25,17 +25,22 @@ class ConfidentialWithdrawalEngineTest {
     }
   }
 
-  private class Fixture {
+  private class Fixture(private val destinationChainId: Int = 143) {
     val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     val wallet = "00000000-0000-4000-8000-000000000001"
     val file = File()
     var approvals = 0
     var invalidations = 0
+    var admissionChecks = 0
+    var destinationAdmitted = true
+    var privateReads = 0
     var rejectCompeting = false
     var loseFirstResponse = false
     var malformedQuote = false
     var grouped = false
     var groupReady = true
+    var routeStatus = "SUCCESS"
+    var inspectGroupPrepare: (JSONObject, Int, String?) -> Unit = { _, _, _ -> }
     val store =
       WalletStore(
           File(),
@@ -84,7 +89,7 @@ class ConfidentialWithdrawalEngineTest {
             JSONArray(
               children.mapIndexedNotNull { index, child ->
                 if (!child.has("signedData")) null
-                else JSONObject().put("index", index).put("status", "SUCCESS")
+                else JSONObject().put("index", index).put("status", routeStatus)
               }
             )
           val result =
@@ -143,6 +148,16 @@ class ConfidentialWithdrawalEngineTest {
           return result.put("status", "paid").put("slots", slots)
         }
 
+        override suspend fun prepareGroup(
+          group: JSONObject,
+          index: Int,
+          source: JSONObject,
+          anchor: String?,
+        ): JSONObject {
+          inspectGroupPrepare(group, index, anchor)
+          return super<CashoutGateway>.prepareGroup(group, index, source, anchor)
+        }
+
         override suspend fun prepare(
           operationId: String,
           source: JSONObject,
@@ -153,6 +168,7 @@ class ConfidentialWithdrawalEngineTest {
           val expiry = now + 45000
           val minimum = (amount.toBigInteger() - 1000.toBigInteger()).toString()
           val C = source.getString("address")
+          val destination = fundingNetwork(destinationChainId)
           val token = "imt:" + "a".repeat(64) + ":" + ASSET
           val payload =
             JSONObject()
@@ -184,7 +200,7 @@ class ConfidentialWithdrawalEngineTest {
               .put("refundType", "CONFIDENTIAL_INTENTS")
               .put("refundTo", C)
               .put("originAsset", ASSET)
-              .put("destinationAsset", ASSET)
+              .put("destinationAsset", destination.originAsset)
               .put("amount", amount)
               .put("slippageTolerance", 100)
               .put("confidentiality", "advanced")
@@ -193,8 +209,8 @@ class ConfidentialWithdrawalEngineTest {
             .put("recoveryEnvelope", "sealed-$operationId")
             .put("confidentialAccount", C)
             .put("destinationRecipient", recipient)
-            .put("destinationToken", MONAD_EARN_USDC)
-            .put("destinationChainId", 143)
+            .put("destinationToken", destination.token)
+            .put("destinationChainId", destination.chainId)
             .put("assetId", ASSET)
             .put("amountAtoms", amount)
             .put("minimumDestinationAtoms", minimum)
@@ -272,12 +288,15 @@ class ConfidentialWithdrawalEngineTest {
             .put("observedAtMs", System.currentTimeMillis())
       }
 
-    fun engine() =
+    fun restartJournal() = ConfidentialWithdrawalJournal(file, { key }, wallet, wallet)
+
+    fun engine(journal: ConfidentialWithdrawalJournal = this.journal) =
       ConfidentialWithdrawalEngine(
         store,
         journal,
         gateway,
         { s ->
+          privateReads++
           mapOf(
             "confidentialAddress" to s.getString("address"),
             "assetId" to ASSET,
@@ -301,7 +320,14 @@ class ConfidentialWithdrawalEngineTest {
           }
         },
         { check(!rejectCompeting) { "Other private execution" } },
-        { _, _ -> invalidations++ },
+        { _, _, destination ->
+          assertEquals(destinationChainId, destination.chainId)
+          invalidations++
+        },
+        { chain ->
+          admissionChecks++
+          check(destinationAdmitted && chain == destinationChainId) { "Destination unavailable" }
+        },
       )
   }
 
@@ -331,6 +357,8 @@ class ConfidentialWithdrawalEngineTest {
         JSONObject(
           uniffi.gizu_stored_signer_core.confidentialWithdrawalPlan(
             JSONObject()
+              .put("version", 2)
+              .put("destinationChainId", 143)
               .put("operationId", "cashout_two_slots")
               .put("amountAtoms", "2000000")
               .put("sources", sources)
@@ -340,7 +368,7 @@ class ConfidentialWithdrawalEngineTest {
           )
         )
       f.journal.create(plan)
-      val prepared = f.engine().prepare("2000000")
+      val prepared = f.engine().prepare("2000000", 143)
       f.loseFirstResponse = true
       val unknown =
         f.engine().execute(prepared["operationId"] as String, prepared["revision"] as Int) { _, _ ->
@@ -420,7 +448,7 @@ class ConfidentialWithdrawalEngineTest {
   fun groupUpgradePreservesPreviouslyPaidChildAllocationAndCanonicalReceipt() = runBlocking {
     val f = Fixture()
     f.loseFirstResponse = true
-    val p = f.engine().prepare("2000000")
+    val p = f.engine().prepare("2000000", 143)
     val partial =
       f.engine().execute(p["operationId"] as String, p["revision"] as Int) { _, _ -> f.approvals++ }
     val updated =
@@ -455,7 +483,7 @@ class ConfidentialWithdrawalEngineTest {
     val f = Fixture()
     f.grouped = true
     f.groupReady = false
-    val p = f.engine().prepare("2000000")
+    val p = f.engine().prepare("2000000", 143)
     val original = f.journal.active()!!.getJSONObject("plan").toString()
     val pending =
       f.engine().execute(p["operationId"] as String, p["revision"] as Int) { _, _ -> f.approvals++ }
@@ -489,7 +517,7 @@ class ConfidentialWithdrawalEngineTest {
     val f = Fixture()
     f.grouped = true
     f.loseFirstResponse = true
-    val p = f.engine().prepare("2000000")
+    val p = f.engine().prepare("2000000", 143)
     val unknown =
       f.engine().execute(p["operationId"] as String, p["revision"] as Int) { _, _ -> f.approvals++ }
     assertEquals(1, f.submitted.size)
@@ -514,7 +542,7 @@ class ConfidentialWithdrawalEngineTest {
   @Test
   fun unknownSubmissionRestartReconcilesPaidChildWithoutRerollOrDuplicate() = runBlocking {
     val f = Fixture()
-    val prepared = f.engine().prepare("2000000")
+    val prepared = f.engine().prepare("2000000", 143)
     assertEquals(1, prepared["walletCount"])
     val before = f.journal.active()!!.getJSONObject("plan").toString()
     f.loseFirstResponse = true
@@ -542,9 +570,137 @@ class ConfidentialWithdrawalEngineTest {
   }
 
   @Test
+  fun unsupported_destination_rejected_before_any_private_read_or_allocation() = runBlocking {
+    val f = Fixture()
+    assertTrue(runCatching { f.engine().prepare("1000000", 1) }.isFailure)
+    assertEquals(0, f.admissionChecks)
+    f.destinationAdmitted = false
+    assertTrue(runCatching { f.engine().prepare("1000000", 143) }.isFailure)
+    assertEquals(1, f.admissionChecks)
+    assertEquals(0, f.privateReads)
+    assertNull(f.journal.active())
+    assertEquals(3, f.store.load().use { JSONObject(it.roleRegistry).getInt("nextRecipient") })
+  }
+
+  @Test
+  fun eachDestinationKeepsItsPlanAndSettlesAfterAdmissionIsRemoved() = runBlocking {
+    val chains = listOf(143, 8453, 42161, 43114)
+    for (chain in chains) {
+      val f = Fixture(chain)
+      f.grouped = true
+      f.groupReady = false
+      val prepared = f.engine().prepare("2000000", chain)
+      assertEquals(chain, prepared["destinationChainId"])
+      assertEquals(fundingNetwork(chain).token, prepared["destinationToken"])
+      assertEquals(listOf(10000), prepared["weightsBps"])
+      assertEquals(mapOf(chain to setOf(3)), f.journal.receivingIndices())
+      val before = f.journal.active()!!.getJSONObject("plan").toString()
+      val other = chains.first { it != chain }
+      val reads = f.privateReads
+      assertTrue(runCatching { f.engine().prepare("2000000", other) }.isFailure)
+      assertEquals(reads, f.privateReads)
+      assertEquals(1, f.admissionChecks)
+      val pending =
+        f.engine().execute(prepared["operationId"] as String, prepared["revision"] as Int) {
+          review,
+          _ ->
+          assertTrue(review.contains("chain $chain"))
+          f.approvals++
+        }
+      assertEquals("pending", pending["status"])
+      val submitted = f.submitted.toList()
+      assertEquals(2, submitted.size)
+      f.destinationAdmitted = false
+      f.groupReady = true
+      val paid =
+        f.engine().execute(pending["operationId"] as String, pending["revision"] as Int) { _, _ ->
+          fail("Finalized receipt must not need another approval")
+        }
+      assertEquals("paid", paid["status"])
+      assertEquals(chain, paid["destinationChainId"])
+      assertEquals(
+        before,
+        f.journal.get(paid["operationId"] as String).getJSONObject("plan").toString(),
+      )
+      assertEquals(submitted, f.submitted)
+      assertEquals(1, f.admissionChecks)
+      assertEquals(1, f.approvals)
+    }
+  }
+
+  @Test
+  fun routeSuccessSurvivesRestartAndProcessingWhileAwaitingFinalityWithoutSendingAgain() =
+    runBlocking {
+      val f = Fixture(8453)
+      f.grouped = true
+      f.groupReady = false
+      val prepared = f.engine().prepare("1000000", 8453)
+      val id = prepared.getValue("operationId") as String
+      val pending =
+        f.engine().execute(id, prepared.getValue("revision") as Int) { _, _ -> f.approvals++ }
+      assertEquals("pending", pending["status"])
+      assertEquals(1, f.submitted.size)
+      val signed = f.submitted.single()
+      val restart = f.restartJournal()
+      assertTrue(
+        restart.get(id).getJSONArray("children").getJSONObject(0).getBoolean("routeSucceeded")
+      )
+      f.routeStatus = "PROCESSING"
+      val waiting =
+        f.engine(restart).execute(id, pending.getValue("revision") as Int) { _, _ -> f.approvals++ }
+      assertEquals("pending", waiting["status"])
+      assertEquals(1, f.approvals)
+      assertEquals(listOf(signed), f.submitted)
+      assertTrue(
+        restart.get(id).getJSONArray("children").getJSONObject(0).getBoolean("routeSucceeded")
+      )
+      f.routeStatus = "SUCCESS"
+      f.groupReady = true
+      val paid =
+        f.engine(restart).execute(id, waiting.getValue("revision") as Int) { _, _ ->
+          fail("Already successful withdrawal requires no new approval")
+        }
+      assertEquals("paid", paid["status"])
+      assertEquals(listOf(signed), f.submitted)
+    }
+
+  @Test
+  fun interruptedTwoReceiverPreparationUsesSavedSiblingSealWhenAdmissionIsRemoved() = runBlocking {
+    val f = Fixture(43114)
+    f.grouped = true
+    f.balances[f.addresses.first()] = "6000000"
+    f.inspectGroupPrepare = { _, index, _ ->
+      check(index == 0) { "Interrupted after first saved receiver quote" }
+    }
+    assertEquals(
+      "Interrupted after first saved receiver quote",
+      runCatching { f.engine().prepare("5000000", 43114) }.exceptionOrNull()?.message,
+    )
+    val restart = f.restartJournal()
+    val saved = restart.active()!!
+    val plan = saved.getJSONObject("plan").toString()
+    val children = saved.getJSONArray("children").objects()
+    assertEquals(listOf(0, 1), children.map { it.getInt("slot") })
+    val envelope =
+      JSONObject(children.first().getString("preparedText")).getString("recoveryEnvelope")
+    f.destinationAdmitted = false
+    f.inspectGroupPrepare = { group, index, anchor ->
+      assertEquals(1, index)
+      assertEquals(plan, group.getJSONObject("plan").toString())
+      assertEquals(envelope, anchor)
+    }
+    val prepared = f.engine(restart).prepare("5000000", 43114)
+    assertEquals("review", prepared["status"])
+    assertEquals(2, prepared["walletCount"])
+    assertEquals(1, f.admissionChecks)
+    assertEquals(plan, restart.active()!!.getJSONObject("plan").toString())
+    assertEquals(listOf(3, 4), restart.receivingIndices().getValue(43114).sorted())
+  }
+
+  @Test
   fun rejectedApprovalLeavesUnsignedPlanAndNoFinancialIO() = runBlocking {
     val f = Fixture()
-    val p = f.engine().prepare("1000000")
+    val p = f.engine().prepare("1000000", 143)
     val original = f.journal.active()!!.getJSONObject("plan").toString()
     try {
       f.engine().execute(p["operationId"] as String, p["revision"] as Int) { _, _ ->
@@ -562,7 +718,7 @@ class ConfidentialWithdrawalEngineTest {
   @Test
   fun interruptedLocalSigningBeforeDurableBytesCanReprepareSamePlan() = runBlocking {
     val f = Fixture()
-    val p = f.engine().prepare("1000000")
+    val p = f.engine().prepare("1000000", 143)
     val original = f.journal.active()!!.getJSONObject("plan").toString()
     f.journal.update(p["operationId"] as String, p["revision"] as Int) {
       it.getJSONArray("children").getJSONObject(0).put("signingPending", true)
@@ -584,7 +740,7 @@ class ConfidentialWithdrawalEngineTest {
     val f = Fixture()
     f.malformedQuote = true
     try {
-      f.engine().prepare("1000000")
+      f.engine().prepare("1000000", 143)
       fail()
     } catch (_: Exception) {}
     val saved = f.journal.active()!!
@@ -594,7 +750,7 @@ class ConfidentialWithdrawalEngineTest {
     assertEquals("0", failed["minimumDestinationAtoms"])
     assertTrue(failed["canResume"] as Boolean)
     f.malformedQuote = false
-    val repaired = f.engine().prepare("1000000")
+    val repaired = f.engine().prepare("1000000", 143)
     assertEquals("review", repaired["status"])
     assertEquals("999000", repaired["minimumDestinationAtoms"])
     assertEquals(plan, f.journal.active()!!.getJSONObject("plan").toString())
@@ -604,7 +760,7 @@ class ConfidentialWithdrawalEngineTest {
   fun insufficientOrCompetingPrivateWorkDoesNotAllocateReceivingWallets() = runBlocking {
     val f = Fixture()
     try {
-      f.engine().prepare("4000000")
+      f.engine().prepare("4000000", 143)
       fail()
     } catch (failure: RpcFailure) {
       assertEquals(RpcFailureCode.INSUFFICIENT_FUNDS, failure.code)
@@ -613,13 +769,13 @@ class ConfidentialWithdrawalEngineTest {
     assertEquals(3, f.store.load().use { JSONObject(it.roleRegistry).getInt("nextRecipient") })
     f.rejectCompeting = true
     try {
-      f.engine().prepare("1000000")
+      f.engine().prepare("1000000", 143)
       fail()
     } catch (_: IllegalStateException) {}
     assertNull(f.journal.active())
   }
 
   companion object {
-    private const val ASSET = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
+    private const val ASSET = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"
   }
 }

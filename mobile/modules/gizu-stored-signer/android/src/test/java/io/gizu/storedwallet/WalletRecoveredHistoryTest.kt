@@ -555,7 +555,7 @@ class WalletRecoveredHistoryTest {
         .put("operationId", op.getString("operationId"))
         .put("revision", 10)
         .put("confidentialAddress", f.C)
-        .put("assetId", EARN_MONAD_ASSET)
+        .put("assetId", EARN_PRIVATE_ASSET)
         .put("depositAddress", op.getJSONObject("proposal").getString("recipient"))
         .put("transactionHash", f.hash)
         .put("verifiedMinimumAtoms", "1000000")

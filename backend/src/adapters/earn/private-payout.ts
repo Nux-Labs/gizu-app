@@ -29,6 +29,7 @@ import { ConfidentialSettlement } from "../aurora/settlement.ts";
 import { authenticateEarnRead } from "../aurora/confidential-balance.ts";
 import { auroraApi } from "../aurora/http.ts";
 import {
+  privateUsdcAssetId,
   monadUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
@@ -337,8 +338,8 @@ export function validatePrivatePayoutIntent(
     !token ||
     !token.startsWith("imt:") ||
     /^imt:0{64}:/.test(token) ||
-    !token.endsWith(":" + monadUsdcAssetId) ||
-    !/^[0-9a-f]{64}$/.test(token.slice(4, -monadUsdcAssetId.length - 1)) ||
+    !token.endsWith(":" + privateUsdcAssetId) ||
+    !/^[0-9a-f]{64}$/.test(token.slice(4, -privateUsdcAssetId.length - 1)) ||
     transfer.tokens[token] !== expected.amountAtoms ||
     !same(message.signer_id, expected.signer) ||
     transfer.receiver_id !== expected.depositId ||
@@ -693,6 +694,11 @@ export class PrivatePayoutGateway {
       >;
       const q = unsigned.quote,
         c = unsigned.sourceCredit;
+      validatePrivatePayoutIntent(unsigned.intent.payload, {
+        signer: q.confidentialAccount,
+        depositId: q.depositId,
+        amountAtoms: q.amountAtoms,
+      });
       const message = messageSchema.parse(strictJson(unsigned.intent.payload));
       if (
         request.operationId !== identity.operationId ||
@@ -1063,7 +1069,7 @@ export class PrivatePayoutGateway {
             depositMode: "SIMPLE",
             confidentiality: "advanced",
             amount: amount.toString(),
-            originAsset: monadUsdcAssetId,
+            originAsset: privateUsdcAssetId,
             destinationAsset,
             // Robinhood 10/90 payouts are bounded by the 7% preview floor; others keep exact quotes.
             slippageTolerance:
@@ -1177,9 +1183,9 @@ export class PrivatePayoutGateway {
           !privateTokenId ||
           !privateTokenId.startsWith("imt:") ||
           /^imt:0{64}:/.test(privateTokenId) ||
-          !privateTokenId.endsWith(":" + monadUsdcAssetId) ||
+          !privateTokenId.endsWith(":" + privateUsdcAssetId) ||
           !/^[0-9a-f]{64}$/.test(
-            privateTokenId.slice(4, -monadUsdcAssetId.length - 1),
+            privateTokenId.slice(4, -privateUsdcAssetId.length - 1),
           ) ||
           message.intents[0].tokens[privateTokenId] !== amount.toString() ||
           !same(message.signer_id, i.source.confidentialAccount) ||
@@ -1799,7 +1805,7 @@ export class PrivatePayoutGateway {
           row.depositType !== "CONFIDENTIAL_INTENTS" ||
           row.recipientType !== "DESTINATION_CHAIN" ||
           row.refundType !== "CONFIDENTIAL_INTENTS" ||
-          row.originAsset !== monadUsdcAssetId ||
+          row.originAsset !== privateUsdcAssetId ||
           row.destinationAsset !== q.destinationAsset ||
           !same(row.recipient, q.destinationRecipient) ||
           !same(row.refundTo, C) ||

@@ -134,3 +134,40 @@ test("capability reads negotiate contract 3 while preserving Ethereum private qu
   expect(await fundingCapabilityService.ethereumPrivateFundingAvailable()).toBe(true);
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+test("new withdrawals require matching contract and share the existing capability request", async () => {
+  const local = {
+    ...(await getSignerCapabilities()),
+    ...permitCapabilities(),
+    confidentialWithdrawalContractVersion: 2 as const,
+  } as Awaited<ReturnType<typeof getSignerCapabilities>>;
+  jest.mocked(getSignerCapabilities).mockResolvedValue(local);
+  const fetcher = jest.spyOn(global, "fetch").mockResolvedValue({
+    status: 200,
+    ok: true,
+    json: async () => ({ ...permitCapabilities(), confidentialWithdrawalContractVersion: 2 }),
+  } as Response);
+  const [funding, withdrawals] = await Promise.all([
+    fundingCapabilityService.networks(),
+    fundingCapabilityService.withdrawalNetworks(),
+  ]);
+  expect(withdrawals.map((n) => n.chainId)).toEqual([143, 8453, 42161, 43114]);
+  expect(funding).toEqual(withdrawals);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  jest
+    .mocked(getSignerCapabilities)
+    .mockResolvedValue({ ...local, confidentialWithdrawalContractVersion: undefined });
+  expect(await fundingCapabilityService.withdrawalNetworks()).toEqual([]);
+});
+test("legacy backend cannot admit new withdrawals even when its funding is compatible", async () => {
+  jest.mocked(getSignerCapabilities).mockResolvedValue({
+    ...(await getSignerCapabilities()),
+    confidentialWithdrawalContractVersion: 2,
+  });
+  jest.spyOn(global, "fetch").mockResolvedValue({
+    status: 200,
+    ok: true,
+    json: async () => capabilities([143, 8453, 42161]),
+  } as Response);
+  expect(await fundingCapabilityService.withdrawalNetworks()).toEqual([]);
+});

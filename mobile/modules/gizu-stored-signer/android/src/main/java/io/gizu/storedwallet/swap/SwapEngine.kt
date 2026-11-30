@@ -4,6 +4,7 @@ import android.util.Log
 import io.gizu.storedwallet.FundingReservations
 import io.gizu.storedwallet.NativeFundingPlanner
 import io.gizu.storedwallet.NativeRpcTransport
+import io.gizu.storedwallet.PRIVATE_USDC_ASSET
 import io.gizu.storedwallet.RpcFailure
 import io.gizu.storedwallet.WalletRecord
 import io.gizu.storedwallet.WalletStore
@@ -186,7 +187,7 @@ internal class SwapEngine(
                 "confidentialAccount",
                 deriveAccountAddressRange(record.entropy, 2u, 1u).single(),
               )
-              .put("privateAsset", "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx")
+              .put("privateAsset", PRIVATE_USDC_ASSET)
               .put("originalBudgetAtoms", budget)
               .put("approvedExistingPrivateAtoms", approvedPrivate.toString())
               .put("savedPlan", selectedPlan),
@@ -249,10 +250,7 @@ internal class SwapEngine(
                 state.getJSONObject("step").getString("step") == "payoutEstimate" ||
                   pause == "NO_PRIVATE_BALANCE"
               )
-              check(
-                state.getJSONObject("data").getString("sourceAsset") ==
-                  "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
-              )
+              check(state.getJSONObject("data").getString("sourceAsset") == PRIVATE_USDC_ASSET)
               return swapBatchAtoms(state.getJSONObject("data").getString("available"))
             }
           }

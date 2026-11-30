@@ -1,5 +1,17 @@
 # Confidential Earn integration
 
+## Base-private collateral (2026-11-30)
+
+Canonical private collateral is six-decimal Base-origin USDC:
+`nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near`.
+Public funding origins, default deposit network, account derivation and existing
+trading/vault destinations are unchanged. Incoming Avalanche funding retains its
+existing permit, sourceProof, canonical receipt and cleanup barrier.
+
+Private reads, Swap/Earn payouts and private returns use this asset. Existing
+parallel list/listFunding reads, generation checks and exclusive writes retain
+the native queue policy. Private observation is not operation-scoped credit.
+
 ## Avalanche source extension (2026-11-30)
 
 Funding contract 3 adds Circle-native Avalanche C-Chain USDC (43114) from the same
@@ -97,7 +109,7 @@ payouts. Newly prepared returns, including returns from historical investments,
 use `returnConfidentialAddress` for Account 2. Already saved legacy operations
 retain their original identities, quote bindings and reconciliation policy.
 
-The supported private balance is the exact Monad-origin USDC asset in
+The supported private balance is the exact Base-origin USDC asset in
 [the Earn contract](../../mobile/src/domain/earn/types.ts), not a balance matched
 only by symbol. Vault shares, Robinhood USDG and other chains' USDC are distinct
 assets and are not new-deposit USDC cash.

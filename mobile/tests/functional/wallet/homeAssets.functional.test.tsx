@@ -240,7 +240,7 @@ test("only stocks get a row shortcut; USDC and USDG rows add no duplicate action
   setup({
     ...mainnetPortfolio(walletId, address),
     ownedAssets: [
-      stable("confidential:monad-usdc", "USDC (private)", "3000000", 143),
+      stable("confidential:base-usdc", "USDC (private)", "3000000", 8453),
       stable(usdg, "USDG", "1000000"),
     ],
   });

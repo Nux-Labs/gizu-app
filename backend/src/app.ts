@@ -217,10 +217,14 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   const auroraFeeQualification = secret.EARN_AURORA_FEE_QUALIFICATION_JSON
     ? parseAuroraFeeQualification(secret.EARN_AURORA_FEE_QUALIFICATION_JSON)
     : observedAuroraFeeQualification;
-  const avalancheFunding = new BiconomySourceFunding({apiKey:secret.BICONOMY_API_KEY,rpcUrl:secret.AVALANCHE_RPC_URL,coordination});
-  registerFundingRoutes(
+  const avalancheFunding = new BiconomySourceFunding({
+    apiKey: secret.BICONOMY_API_KEY,
+    rpcUrl: secret.AVALANCHE_RPC_URL,
+    coordination,
+  });
+  const admittedFundingChainIds = registerFundingRoutes(
     app,
-    {...fundingGateways,43114:avalancheFunding},
+    { ...fundingGateways, 43114: avalancheFunding },
     secret.FUNDING_CHAIN_IDS,
     auroraFeeQualification,
   );
@@ -358,6 +362,10 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   registerConfidentialCashoutRoutes(
     app,
     new ConfidentialCashoutGateway({
+      fundingChainIds: admittedFundingChainIds,
+      baseRpcUrl: secret.BASE_RPC_URL,
+      arbitrumRpcUrl: secret.ARBITRUM_RPC_URL,
+      avalancheRpcUrl: secret.AVALANCHE_RPC_URL,
       coordination,
       recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
       auroraApiKey: secret.AURORA_API_KEY,

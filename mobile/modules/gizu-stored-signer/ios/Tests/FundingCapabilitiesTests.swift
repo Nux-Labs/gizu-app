@@ -22,6 +22,35 @@ final class FundingCapabilitiesTests: XCTestCase {
       nativeChainIds: [143, 8453, 42161, 43114]))
   }
 
+  func testNewWithdrawalRequiresMatchingContractAndValidFundingAdmission() throws {
+    let withdrawal = v3.replacingOccurrences(
+      of: #"{"fundingContractVersion":3"#,
+      with: #"{"confidentialWithdrawalContractVersion":2,"fundingContractVersion":3"#)
+    XCTAssertEqual(
+      try FundingCapabilities.enabledChains(
+        status: 200, body: withdrawal,
+        requiresWithdrawal: true), [143, 8453, 42161, 43114])
+    let disabled = withdrawal.replacingOccurrences(of: ",43114]", with: "]")
+      .replacingOccurrences(of: #","43114":"biconomy-permit""#, with: "")
+    XCTAssertEqual(
+      try FundingCapabilities.enabledChains(
+        status: 200, body: disabled,
+        requiresWithdrawal: true), [143, 8453, 42161])
+    for body in [
+      v3, withdrawal.replacingOccurrences(of: "Version\":2", with: "Version\":1"),
+      #"{"confidentialWithdrawalContractVersion":2,"fundingContractVersion":2,"fundingChainIds":[43114]}"#,
+    ] {
+      XCTAssertThrowsError(
+        try FundingCapabilities.enabledChains(
+          status: 200, body: body,
+          requiresWithdrawal: true))
+    }
+    XCTAssertThrowsError(
+      try FundingCapabilities.enabledChains(
+        status: 404, body: "legacy",
+        requiresWithdrawal: true))
+  }
+
   func testMalformedOrMismatchedTransportsNeverPartiallyAdmitSources() throws {
     for body in [
       v3.replacingOccurrences(of: "biconomy-permit", with: "pimlico-7702"),

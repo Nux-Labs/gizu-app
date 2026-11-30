@@ -28,7 +28,7 @@ export function PrivateBalanceRefresh({
   } = portfolio;
   const locked = snapshot?.confidentialReadState === "locked";
   const asset = snapshot?.ownedAssets?.find(
-    (row) => row.chainId === 143 && row.token.toLowerCase() === "confidential:monad-usdc",
+    (row) => row.chainId === 8453 && row.token.toLowerCase() === "confidential:base-usdc",
   );
   const amount = showAmount && asset ? portfolioAssetAmount(asset) : null;
   const showButton = persistent || locked;

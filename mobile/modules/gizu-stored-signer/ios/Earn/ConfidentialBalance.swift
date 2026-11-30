@@ -2,6 +2,7 @@ import Foundation
 
 /** Private native transport; no injectable URL or auth payload in the Expo API. */
 internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
+  static let assetId = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"
   func urlSession(_ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
@@ -47,7 +48,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     else { throw WalletFailure.invalid }
     try require(received.lowercased()==address.lowercased() && received.range(of:"^0x[0-9a-fA-F]{40}$",options:.regularExpression) != nil)
     try require(row["authenticated"] as? Bool==true && row["operationScoped"] as? Bool==false)
-    try require(asset=="nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx")
+    try require(asset == assetId)
     try require(available.range(of:"^(0|[1-9][0-9]{0,77})$",options:.regularExpression) != nil)
     let max="115792089237316195423570985008687907853269984665640564039457584007913129639935"
     try require(available.count<max.count || (available.count==max.count && available<=max))

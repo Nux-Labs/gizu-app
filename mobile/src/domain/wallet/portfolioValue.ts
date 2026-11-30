@@ -60,7 +60,7 @@ export function portfolioAssetValue(row: OwnedPortfolioAsset, vault = false): st
   const token = row.token.toLowerCase();
   const stablecoin = vault
     ? vaultPositionProfile(row as OwnedPortfolioPosition) !== null
-    : (row.chainId === 143 && (token === monadUsdc || token === "confidential:monad-usdc")) ||
+    : (row.chainId === 8453 && token === "confidential:base-usdc") ||
       (isFundingChain(row.chainId) && token === fundingTokens[row.chainId]) ||
       Object.values(earnProfiles).some(
         (profile) => row.chainId === profile.chainId && token === profile.token.toLowerCase(),
@@ -140,7 +140,7 @@ export function portfolioPrivateUsdcAtoms(
   snapshot: MainnetPortfolioSnapshot | null | undefined,
 ): string | null {
   const asset = canonicalRows(snapshot?.ownedAssets ?? []).find(
-    (row) => row.chainId === 143 && row.token.toLowerCase() === "confidential:monad-usdc",
+    (row) => row.chainId === 8453 && row.token.toLowerCase() === "confidential:base-usdc",
   );
   const amount = asset ? portfolioAssetAmount(asset) : null;
   return typeof amount === "string" && /^(0|[1-9]\d*)$/.test(amount) ? amount : null;
@@ -151,7 +151,7 @@ export function portfolioAvailableUsdcAtoms(snapshot: MainnetPortfolioSnapshot):
   const publicAtoms = portfolioPublicUsdcAtoms(snapshot);
   if (publicAtoms === null) return null;
   const privateCash = canonicalRows(snapshot.ownedAssets ?? []).find(
-    (row) => row.chainId === 143 && row.token.toLowerCase() === "confidential:monad-usdc",
+    (row) => row.chainId === 8453 && row.token.toLowerCase() === "confidential:base-usdc",
   );
   if (
     privateCash &&
@@ -163,7 +163,7 @@ export function portfolioAvailableUsdcAtoms(snapshot: MainnetPortfolioSnapshot):
 
 export function portfolioUsdcBalance(snapshot: MainnetPortfolioSnapshot) {
   const privateCash = canonicalRows(snapshot.ownedAssets ?? []).find(
-    (row) => row.chainId === 143 && row.token.toLowerCase() === "confidential:monad-usdc",
+    (row) => row.chainId === 8453 && row.token.toLowerCase() === "confidential:base-usdc",
   );
   const publicAtoms = publicObservedAtoms(snapshot);
   const privateAtoms = privateCash ? (portfolioAssetAmount(privateCash) ?? "0") : "0";

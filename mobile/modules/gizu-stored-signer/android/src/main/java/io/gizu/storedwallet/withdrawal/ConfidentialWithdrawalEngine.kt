@@ -20,14 +20,16 @@ internal class ConfidentialWithdrawalEngine(
   private val authority: () -> Unit,
   private val catalogue: (WalletRecord) -> List<NativeConfidentialTarget>,
   private val assertCanStart: (WalletRecord) -> Unit,
-  private val invalidatePrivate: (WalletRecord, Set<String>) -> Unit,
+  private val invalidatePrivate: (WalletRecord, Set<String>, FundingNetwork) -> Unit,
+  private val assertDestinationAdmitted: suspend (Int) -> Unit,
 ) {
   private fun identity(r: WalletRecord) {
     check(r.verified && r.id == journal.wallet && r.journalId == journal.generation)
   }
 
-  private fun sources(r: JSONObject) =
-    r.getJSONObject("plan").getJSONObject("proposal").getJSONArray("sources").objects()
+  private fun proposal(r: JSONObject) = r.getJSONObject("plan").getJSONObject("proposal")
+
+  private fun sources(r: JSONObject) = proposal(r).getJSONArray("sources").objects()
 
   private fun child(r: JSONObject, i: Int) = r.getJSONArray("children").getJSONObject(i)
 
@@ -37,11 +39,16 @@ internal class ConfidentialWithdrawalEngine(
   private fun invalidate(r: JSONObject) {
     store.load().use { record ->
       identity(record)
-      invalidatePrivate(record, sources(r).map { it.getString("address") }.toSet())
+      invalidatePrivate(
+        record,
+        sources(r).map { it.getString("address") }.toSet(),
+        cashoutDestination(proposal(r)),
+      )
     }
   }
 
-  suspend fun prepare(amount: String): Map<String, Any> {
+  suspend fun prepare(amount: String, destinationChainId: Int): Map<String, Any> {
+    fundingNetwork(destinationChainId)
     check(
       amount.matches(Regex("[1-9][0-9]{0,19}")) &&
         amount.toBigInteger() <= BigInteger("18446744073709551615")
@@ -50,9 +57,11 @@ internal class ConfidentialWithdrawalEngine(
     }
     var row = journal.active()
     if (row != null) {
-      check(
-        row.getJSONObject("plan").getJSONObject("proposal").getString("amountAtoms") == amount
-      ) {
+      val saved = proposal(row)
+      check(cashoutDestination(saved).chainId == destinationChainId) {
+        "Resume the saved withdrawal before changing the destination"
+      }
+      check(saved.getString("amountAtoms") == amount) {
         "Resume the saved withdrawal before changing the amount"
       }
       if (
@@ -62,6 +71,7 @@ internal class ConfidentialWithdrawalEngine(
       )
         return journal.public(row)
     } else {
+      assertDestinationAdmitted(destinationChainId)
       var remaining = amount.toBigInteger()
       val selected = JSONArray()
       val targets =
@@ -109,6 +119,8 @@ internal class ConfidentialWithdrawalEngine(
           JSONObject(
             confidentialWithdrawalPlan(
               JSONObject()
+                .put("version", CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION)
+                .put("destinationChainId", destinationChainId)
                 .put("operationId", "cashout_" + UUID.randomUUID().toString().replace("-", ""))
                 .put("amountAtoms", amount)
                 .put("sources", selected)
@@ -196,18 +208,18 @@ internal class ConfidentialWithdrawalEngine(
             .single()
         }
       val prepared =
-        if (deliveryGroup != null)
+        if (deliveryGroup != null) {
+          val quoted = row.getJSONArray("children").objects().filter { it.has("preparedText") }
+          // A sibling's seal proves group admission. Each new slot still needs its own baseline.
+          val anchor =
+            quoted.firstOrNull { it.getInt("slot") == c.getInt("slot") } ?: quoted.firstOrNull()
           gateway.prepareGroup(
             deliveryGroup,
             i,
             sourceRows[c.getInt("source")],
-            row
-              .getJSONArray("children")
-              .objects()
-              .firstOrNull { it.getInt("slot") == c.getInt("slot") && it.has("preparedText") }
-              ?.let { JSONObject(it.getString("preparedText")).getString("recoveryEnvelope") },
+            anchor?.let { JSONObject(it.getString("preparedText")).getString("recoveryEnvelope") },
           )
-        else
+        } else
           gateway.prepare(
             row.getString("operationId") + "_" + i,
             sourceRows[c.getInt("source")],
@@ -298,6 +310,7 @@ internal class ConfidentialWithdrawalEngine(
     approve: suspend (String, String) -> Unit,
   ): Map<String, Any> {
     var row = journal.get(id)
+    val destination = cashoutDestination(proposal(row))
     check(row.getInt("revision") == revision) { "Stale withdrawal revision" }
     check(!row.optBoolean("cancelled"))
     if (row.getJSONArray("children").objects().all { it.getString("status") == "paid" })
@@ -378,7 +391,7 @@ internal class ConfidentialWithdrawalEngine(
             view["minimumDestinationAtoms"].toString().toBigInteger())
           .toString()
       val review =
-        "WITHDRAW FROM GIZU\nExact private input ${usdc(view["amountAtoms"])} USDC (${view["amountAtoms"]} atoms), including all route fees\nGuaranteed net output at least ${usdc(view["minimumDestinationAtoms"])} USDC (${view["minimumDestinationAtoms"]} atoms)\nMaximum fees/route deduction ${usdc(deduction)} USDC\n${view["walletCount"]} fresh receiving wallets; ${sources(row).size} private sources\n$receiverSummary\n" +
+        "WITHDRAW FROM GIZU\nReceive USDC on ${destination.name} (chain ${destination.chainId})\nExact private input ${usdc(view["amountAtoms"])} USDC (${view["amountAtoms"]} atoms), including all route fees\nGuaranteed net output at least ${usdc(view["minimumDestinationAtoms"])} USDC (${view["minimumDestinationAtoms"]} atoms)\nMaximum fees/route deduction ${usdc(deduction)} USDC\n${view["walletCount"]} fresh receiving wallets; ${sources(row).size} private sources\n$receiverSummary\n" +
           texts.joinToString("\n\n")
       approve(review, utf8EarnHash(row.getJSONObject("plan").toString() + hashes.joinToString("|")))
       authority()
@@ -543,9 +556,9 @@ internal class ConfidentialWithdrawalEngine(
         for (route in routes) {
           val c = child(r, route.getInt("index"))
           if (c.getString("status") != "paid") {
-            c.put("routeSucceeded", route.getString("status") == "SUCCESS")
-            if (route.getString("status") == "SUCCESS" || c.getString("status") != "unknown")
-              c.put("status", "pending")
+            val succeeded = route.getString("status") == "SUCCESS"
+            if (succeeded) c.put("routeSucceeded", true)
+            if (succeeded || c.getString("status") != "unknown") c.put("status", "pending")
           }
         }
         if (result.getString("status") == "paid") {

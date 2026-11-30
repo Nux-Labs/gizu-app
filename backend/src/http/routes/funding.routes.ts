@@ -78,6 +78,9 @@ export function registerFundingRoutes(
   privateFundingQualification?: AuroraFeeQualification,
 ) {
   const enabled = new Set(enabledChainIds);
+  const admitted = [...enabled].filter(
+    (id) => id !== 43114 || gateways[43114]?.configured,
+  );
   const requireEnabled = (id: FundingChainId) => {
     if (!enabled.has(id))
       throw new InfrastructureError(
@@ -89,14 +92,13 @@ export function registerFundingRoutes(
   const routes = app.withTypeProvider<ZodTypeProvider>();
   routes.get("/v1/funding/capabilities", async (request, reply) => {
     const modern = request.headers["x-gizu-funding-contract"] === "3";
-    const ids = [...enabled].filter(
-      (id) => id !== 43114 || (modern && gateways[43114]?.configured),
-    );
+    const ids = admitted.filter((id) => id !== 43114 || modern);
     reply
       .header("Vary", "x-gizu-funding-contract")
       .header("Cache-Control", "no-store");
     return {
       fundingContractVersion: modern ? 3 : 2,
+      confidentialWithdrawalContractVersion: 2,
       fundingChainIds: ids,
       ...(modern
         ? {
@@ -253,4 +255,5 @@ export function registerFundingRoutes(
       };
     },
   );
+  return admitted;
 }

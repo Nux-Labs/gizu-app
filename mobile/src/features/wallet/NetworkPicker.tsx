@@ -36,10 +36,16 @@ export function NetworkPicker({
   network,
   onChange,
   options = [depositNetworks[0]!],
+  description = "Send USDC only on the network you choose here.",
+  accessibilityHint,
+  disabled = false,
 }: {
   network: DepositNetwork;
   onChange: (network: DepositNetwork) => void;
   options?: readonly DepositNetwork[];
+  description?: string;
+  accessibilityHint?: string;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const insets = useSafeAreaInsets();
@@ -55,7 +61,9 @@ export function NetworkPicker({
       <PressableScale
         accessibilityRole="button"
         accessibilityLabel={`Network: ${network.name}. Change network`}
-        accessibilityHint={`Accepts ${network.asset} only`}
+        accessibilityHint={accessibilityHint ?? `Accepts ${network.asset} only`}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
         onPress={() => setOpen(true)}
         className="w-full flex-row items-center gap-3 rounded-2xl border border-cardEdge bg-well px-4 py-3"
       >
@@ -97,9 +105,7 @@ export function NetworkPicker({
               <Typography variant="section" accessibilityRole="header">
                 Choose network
               </Typography>
-              <Typography variant="caption">
-                Send USDC only on the network you choose here.
-              </Typography>
+              <Typography variant="caption">{description}</Typography>
             </View>
             <View accessibilityRole="radiogroup" className="gap-2">
               {options.map((option) => {

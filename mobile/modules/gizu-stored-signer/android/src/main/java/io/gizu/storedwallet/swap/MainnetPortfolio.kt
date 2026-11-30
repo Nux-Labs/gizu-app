@@ -149,6 +149,13 @@ internal class MainnetPortfolio(private val context: Context) {
     for (chain in listOf(143, 8453, 42161, 43114)) publicUsdcSync(record, chain).invalidate()
   }
 
+  fun invalidateWithdrawal(record: WalletRecord, destination: FundingNetwork) {
+    if (destination.chainId == 143) publicUsdcSync(record).invalidate()
+    else
+      NativeOwnedPortfolio(context)
+        .invalidateTokens(record, destination.chainId.toLong(), setOf(destination.token))
+  }
+
   /** After durable native settlement, the exact source's prior observation is obsolete. */
   fun invalidateConfirmedFunding(record: WalletRecord, sourceChainId: Int, owner: String) {
     publicUsdcSync(record, sourceChainId).invalidateConfirmedFunding(owner)

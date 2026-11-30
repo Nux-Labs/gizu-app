@@ -40,7 +40,7 @@ class EarnQuoteRecoveryTest {
       .put("refundOwner", owner)
       .put("expiresAt", 600)
       .put("minimumCreditAtoms", "999800")
-      .put("originAsset", EARN_MONAD_ASSET)
+      .put("originAsset", fundingNetwork(143).originAsset)
       .put("providerFeeBps", 2)
       .put("authenticatedBodyHash", hash)
       .put("recoveryEnvelope", "v1.private-server-recovery")

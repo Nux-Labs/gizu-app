@@ -7,15 +7,20 @@ final class SwapFundingBatchTests: WalletTestCase {
   private let gateway = "https://api.gizu.io"
 
   /// Synthetic permit/root/receipt vectors, never a funded execution or provider signature.
-  private func avalancheParent(_ fixture: String, extraSource: Bool = false) throws -> (
+  private func avalancheParent(
+    _ fixture: String, extraSource: Bool = false, legacyPrivate: Bool = false
+  ) throws -> (
     WalletStorage, WalletRecord, StoredSwapFile, SwapFundingBatch
   ) {
     let store = try storage()
     let wallet = try WalletRecord(id: id, credential: credential(), entropy: Data(repeating: 7, count: 32),
       verified: true, roleRegistry: #"{"version":1,"nextRecipient":6}"#)
     try store.create(wallet)
-    let path = try XCTUnwrap(Bundle.module.url(forResource: "avalanche-synthetic-" + fixture,
-      withExtension: "json", subdirectory: "Fixtures"))
+    let prefix = legacyPrivate ? "avalanche-synthetic-" : "base-private-avalanche-synthetic-"
+    let path = try XCTUnwrap(
+      Bundle.module.url(
+        forResource: prefix + fixture,
+        withExtension: "json", subdirectory: "Fixtures"))
     let state = String(decoding: try Data(contentsOf: path), as: UTF8.self)
     let root = try swapObject(state)
     let owner = root["source"] as! String
@@ -57,6 +62,19 @@ final class SwapFundingBatchTests: WalletTestCase {
       XCTAssertEqual(afterData[key] as? NSObject, beforeData[key] as? NSObject)
     }
     XCTAssertNotEqual(try engine.view()["phase"] as? String, "CANCELLED")
+  }
+
+  func testLegacyPrivateSignedPermitIsRejectedWithoutDiscardingTheStoredPlan() throws {
+    let (store, wallet, saved, parent) = try avalancheParent("signed", legacyPrivate: true)
+    defer { wallet.close() }
+    let source = parent.sources[0]
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    XCTAssertThrowsError(try engine.restore())
+    XCTAssertThrowsError(try assertCashoutCanStart(store: store, record: wallet))
+    XCTAssertEqual(try saved.load()?["state"] as? String, source.state)
+    XCTAssertEqual(
+      try FundingReservations(store: store, record: wallet).reservedAtoms(
+        chainId: 43114, owner: source.address), "10000000")
   }
 
   func testAvalancheCanonicalFailedSourceRetiresWithoutPrivateCreditOrUnsignedSibling() throws {
@@ -219,7 +237,7 @@ final class SwapFundingBatchTests: WalletTestCase {
         [
           "confidentialAddress": try deriveAccountAddressRange(
             entropy: wallet.entropy, start: 2, count: 1)[0],
-          "assetId": "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+          "assetId": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
           "available": privateAtoms, "timestampMs": Int64(Date().timeIntervalSince1970 * 1000),
           "authenticated": true, "operationScoped": false,
         ]
@@ -340,7 +358,8 @@ final class SwapFundingBatchTests: WalletTestCase {
       roleRegistry: #"{"version":1,"nextRecipient":6}"#)
     try store.create(wallet)
     let fixture = Bundle.module.url(
-      forResource: "fund-only-complete", withExtension: "json", subdirectory: "Fixtures")!
+      forResource: "base-private-fund-only-complete", withExtension: "json",
+      subdirectory: "Fixtures")!
     let state = String(decoding: try Data(contentsOf: fixture), as: UTF8.self)
     let root = try swapObject(state)
     let owner = root["source"] as! String

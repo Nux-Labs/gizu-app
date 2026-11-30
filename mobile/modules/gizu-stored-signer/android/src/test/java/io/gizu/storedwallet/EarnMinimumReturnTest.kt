@@ -26,7 +26,7 @@ class EarnMinimumReturnTest {
       .put("operationId", op.getString("operationId"))
       .put("revision", op.getInt("revision") - 1)
       .put("confidentialAddress", f.C)
-      .put("assetId", EARN_MONAD_ASSET)
+      .put("assetId", EARN_PRIVATE_ASSET)
       .put("depositAddress", op.getJSONObject("proposal").getString("recipient"))
       .put("transactionHash", f.hash)
       .put("verifiedMinimumAtoms", "1000000")
@@ -89,7 +89,7 @@ class EarnMinimumReturnTest {
       assertThrows(Exception::class.java) {
         validateMinimumReturnReceipt(
           receipt(op).toString(),
-          expected.put("originAsset", EARN_MONAD_ASSET),
+          expected.put("originAsset", EARN_PRIVATE_ASSET),
           kind,
           f.now,
         )

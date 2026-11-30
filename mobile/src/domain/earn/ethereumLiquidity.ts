@@ -4,12 +4,7 @@ import {
   assertInvestmentSlot,
 } from "@/domain/earn/distribution";
 import { earnAtoms, earnObject, type VaultPlan } from "./vaultExecution";
-import {
-  earnProfiles,
-  earnReturnAddress,
-  monadConfidentialUsdcAssetId,
-  type EarnIntent,
-} from "./types";
+import { earnProfiles, earnReturnAddress, privateUsdcAssetId, type EarnIntent } from "./types";
 import { ceilDiv } from "./policy";
 import { parseMinimumReturn, type MinimumReturnReceipt } from "./minimumReturn";
 export type LiquidityKind = "fusionEthOrder" | "fusionUsdcApproval" | "returnUsdc" | "returnEth";
@@ -427,7 +422,7 @@ export function parseLiquidityOperations(value: unknown, intent: EarnIntent): Li
         s.authenticated !== true ||
         s.operationScoped !== true ||
         s.operationId !== operationId ||
-        s.assetId !== monadConfidentialUsdcAssetId
+        s.assetId !== privateUsdcAssetId
       )
         throw new Error("Unauthenticated return credit.");
       const privateAddress = addr(s.confidentialAddress);

@@ -84,6 +84,8 @@ class ConfidentialWithdrawalJournalTest {
       .put(
         "proposal",
         JSONObject()
+          .put("version", 2)
+          .put("destinationChainId", 8453)
           .put("operationId", "cash1")
           .put("amountAtoms", "1000001")
           .put("recipientIndices", JSONArray(listOf(3, 4)))

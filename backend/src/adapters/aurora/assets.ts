@@ -5,3 +5,6 @@ export const baseUsdcAssetId = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bd
 export const arbitrumUsdcAssetId = "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near";
 
 export const avalancheUsdcAssetId = "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near";
+
+/** Canonical private collateral; public funding origins retain their own identities. */
+export const privateUsdcAssetId = baseUsdcAssetId;

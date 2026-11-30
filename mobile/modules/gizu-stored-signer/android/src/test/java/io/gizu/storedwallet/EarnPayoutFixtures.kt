@@ -34,14 +34,14 @@ internal object EarnPayoutFixtures {
         .put("confidentialAccount", C)
         .put("amountAtoms", "1000100")
         .put("minimumCreditAtoms", "1000000")
-        .put("originAsset", EARN_MONAD_ASSET)
+        .put("originAsset", fundingNetwork(143).originAsset)
         .put("authenticatedBodyHash", hash)
     val settlement =
       JSONObject()
         .put("operationId", "funding1")
         .put("revision", 10)
         .put("confidentialAddress", C)
-        .put("assetId", EARN_MONAD_ASSET)
+        .put("assetId", EARN_PRIVATE_ASSET)
         .put("depositAddress", proof.getString("recipient"))
         .put("transactionHash", hash)
         .put("timestampMs", now)
@@ -61,7 +61,7 @@ internal object EarnPayoutFixtures {
   }
 
   fun prepared(leg: String = "hold"): JSONObject {
-    val tokenId = "imt:" + "ab".repeat(32) + ":$EARN_MONAD_ASSET"
+    val tokenId = "imt:" + "ab".repeat(32) + ":$EARN_PRIVATE_ASSET"
     val amount = if (leg == "hold") "100000" else "900001"
     val credit =
       JSONObject()
@@ -73,7 +73,7 @@ internal object EarnPayoutFixtures {
         .put("sourceHistoryId", hash)
         .put("confidentialAccount", C)
         .put("sourceOwner", owner)
-        .put("sourceAssetId", EARN_MONAD_ASSET)
+        .put("sourceAssetId", fundingNetwork(143).originAsset)
         .put("sourceToken", MONAD_EARN_USDC)
         .put("sourceChainId", 143)
         .put("sourceDecimals", 6)

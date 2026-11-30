@@ -1,5 +1,5 @@
-export const monadConfidentialUsdcAssetId =
-  "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+export const privateUsdcAssetId =
+  "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
 export type EarnProfileId = "ethereum-usdc" | "robinhood-usdg";
 export const earnProfiles = {
   "ethereum-usdc": {

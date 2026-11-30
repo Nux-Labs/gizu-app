@@ -18,7 +18,7 @@ import {
   type ExitSnapshotStage,
 } from "./exit-snapshot-error.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../aurora/assets.ts";
@@ -158,10 +158,10 @@ export function exitPrices(
   const tokenUsd18 = pick("token", p.assetId, p.blockchain, 6, p.token),
     usdcUsd18 = pick(
       "usdc",
-      monadUsdcAssetId,
-      "monad",
+      privateUsdcAssetId,
+      "base",
       6,
-      "0x754704Bc059F8C67012fEd69BC8A327a5aafb603",
+      "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
     ),
     ethUsd18 = needEth ? pick("native", ethAsset, "eth", 18) : null;
   return {
@@ -170,7 +170,7 @@ export function exitPrices(
     ethUsd18,
     observedAtMs: oldest,
     tokenPriceUpdatedAt: updatedAt[p.assetId]!,
-    usdcPriceUpdatedAt: updatedAt[monadUsdcAssetId]!,
+    usdcPriceUpdatedAt: updatedAt[privateUsdcAssetId]!,
     ethPriceUpdatedAt: needEth ? updatedAt[ethAsset]! : null,
   };
 }

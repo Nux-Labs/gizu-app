@@ -1,4 +1,4 @@
-import { monadConfidentialUsdcAssetId } from "@/domain/earn/types";
+import { privateUsdcAssetId } from "@/domain/earn/types";
 import type { EarnPrivateBalanceService } from "@/domain/earn/types";
 import { getStoredEarnBalanceSigner } from "@/services/wallet/nativeBridge";
 import { assertFresh } from "@/domain/earn/policy";
@@ -27,7 +27,7 @@ export function createEarnPrivateBalanceService(
           row.authenticated !== true ||
           row.operationScoped !== false ||
           typeof row.assetId !== "string" ||
-          row.assetId !== monadConfidentialUsdcAssetId ||
+          row.assetId !== privateUsdcAssetId ||
           typeof row.available !== "string" ||
           !/^(0|[1-9][0-9]{0,77})$/.test(row.available) ||
           BigInt(row.available) >= 1n << 256n ||

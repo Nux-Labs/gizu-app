@@ -331,7 +331,7 @@ class EarnSourceReplannerTest {
       "amountAtoms" to amount,
       "expiresAt" to 1300L,
       "minimumCreditAtoms" to amount,
-      "originAsset" to EARN_MONAD_ASSET,
+      "originAsset" to fundingNetwork(143).originAsset,
       "providerFeeBps" to 2,
     )
 

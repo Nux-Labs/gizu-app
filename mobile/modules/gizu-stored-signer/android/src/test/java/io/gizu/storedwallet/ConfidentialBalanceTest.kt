@@ -11,7 +11,7 @@ class ConfidentialBalanceTest {
   private fun balance() =
     JSONObject()
       .put("confidentialAddress", address)
-      .put("assetId", "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx")
+      .put("assetId", "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near")
       .put("available", "1234567")
       .put("timestampMs", 1000000L)
       .put("authenticated", true)
@@ -28,6 +28,8 @@ class ConfidentialBalanceTest {
         "available" to "1e6",
         "available" to "-1",
         "available" to BigIntegerLimit,
+        "assetId" to "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+        "assetId" to "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
         "confidentialAddress" to "0x" + "2".repeat(40),
         "authenticated" to false,
         "operationScoped" to true,

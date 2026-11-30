@@ -174,7 +174,7 @@ internal struct SwapFundingServices {
         let snapshot = try await MainnetPortfolio(
           rpc: NativeMainnetPortfolioRPC(),
           reservedAtoms: { chain, owner in try? ledger.reservedAtoms(chainId: chain, owner: owner) }
-        ).read(store: storage, forceRefresh: true)
+        ).read(store: storage, forceRefresh: true, observeReceivers: false)
         guard let rows = snapshot["fundingSources"] as? [[String: Any]] else {
           throw WalletFailure.invalid
         }

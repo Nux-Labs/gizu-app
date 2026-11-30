@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { payoutLegSchema, type PayoutLeg } from "./distribution.ts";
 import { auroraApi } from "../aurora/http.ts";
-import { monadUsdcAssetId, robinhoodUsdgAssetId } from "../aurora/assets.ts";
+import { privateUsdcAssetId, robinhoodUsdgAssetId } from "../aurora/assets.ts";
 import {
   qualifyAuroraFees,
   type AuroraFeeQualification,
@@ -63,7 +63,7 @@ export class EarnPayoutPreviewGateway {
         depositMode: "SIMPLE",
         confidentiality: "advanced",
         amount: atoms(input.amountAtoms),
-        originAsset: monadUsdcAssetId,
+        originAsset: privateUsdcAssetId,
         destinationAsset: robinhoodUsdgAssetId,
         // The approved floor is 7% below the estimate: the signing quote uses 5% (see private-payout),
         // so its guaranteed minimum stays above this floor through ~2% of drift between review and signing.

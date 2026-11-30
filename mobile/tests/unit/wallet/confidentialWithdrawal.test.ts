@@ -7,6 +7,8 @@ import { createConfidentialWithdrawalService } from "@/services/wallet/confident
 const walletId = "7aafcc2e-0891-4e31-a7d4-03780d7b4f12";
 const view = () => ({
   walletId,
+  destinationChainId: 143,
+  destinationToken: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
   operationId: "cashout_1",
   revision: 1,
   amountAtoms: "10000000",
@@ -124,10 +126,11 @@ test("adapter sends only the chosen amount and saved native identity, never wall
       .mockResolvedValue({ ...view(), status: "cancelled", canCancel: false, canResume: false }),
   };
   const service = createConfidentialWithdrawalService(walletId, () => bridge);
-  const plan = await service.prepare("10000000");
+  const plan = await service.prepare("10000000", 143);
   expect(bridge.prepareConfidentialWithdrawal).toHaveBeenCalledWith({
     walletId,
     amountAtoms: "10000000",
+    destinationChainId: 143,
   });
   await service.execute(plan);
   expect(bridge.executeConfidentialWithdrawal).toHaveBeenCalledWith({
@@ -140,5 +143,24 @@ test("adapter sends only the chosen amount and saved native identity, never wall
 test("unsupported native builds cannot pretend to prepare or complete a withdrawal", async () => {
   const service = createConfidentialWithdrawalService(walletId, () => null);
   expect(await service.available()).toBe(false);
-  await expect(service.prepare("1")).rejects.toThrow(/updated native/);
+  await expect(service.prepare("1", 143)).rejects.toThrow(/updated native/);
+});
+
+test("prepare_binds_destination_token and response_cannot_change_destination", async () => {
+  const base = {
+    ...view(),
+    destinationChainId: 8453,
+    destinationToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  };
+  expect(parseConfidentialWithdrawal(base, walletId)?.destinationChainId).toBe(8453);
+  expect(() =>
+    parseConfidentialWithdrawal({ ...base, destinationToken: view().destinationToken }, walletId),
+  ).toThrow();
+  const bridge = {
+    prepareConfidentialWithdrawal: jest.fn().mockResolvedValue(base),
+    executeConfidentialWithdrawal: jest.fn().mockResolvedValue(view()),
+  };
+  const service = createConfidentialWithdrawalService(walletId, () => bridge as never);
+  const prepared = await service.prepare("10000000", 8453);
+  await expect(service.execute(prepared)).rejects.toThrow(/changed/);
 });

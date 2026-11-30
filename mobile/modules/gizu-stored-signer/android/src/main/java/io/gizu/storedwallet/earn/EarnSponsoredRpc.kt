@@ -11,7 +11,7 @@ internal const val MONAD_EARN_USDC = "0x754704Bc059F8C67012fEd69BC8A327a5aafb603
 internal const val HOOD_EARN_USDG = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"
 internal const val HOOD_EARN_VAULT = "0xBeEff033F34C046626B8D0A041844C5d1A5409dd"
 internal const val HOOD_EARN_ROUTER = "0xcC108538f36242D6E0d6B9255f6D9Ccd137D70Fe"
-internal const val EARN_MONAD_ASSET = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
+internal const val EARN_PRIVATE_ASSET = PRIVATE_USDC_ASSET
 internal const val EARN_HOOD_ASSET =
   "nep141:hood-0x5fc5360d0400a0fd4f2af552add042d716f1d168.omft.near"
 

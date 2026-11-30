@@ -11,7 +11,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const SOURCE_ASSET: &str = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+const SOURCE_ASSET: &str = crate::swap::pins::PRIVATE_USDC_ASSET;
 const DESTINATION_ASSET: &str = "nep141:hood-0x5fc5360d0400a0fd4f2af552add042d716f1d168.omft.near";
 const DESTINATION_TOKEN: &str = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
 const ETHEREUM_ASSET: &str = "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near";

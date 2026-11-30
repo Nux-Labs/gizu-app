@@ -1,5 +1,18 @@
 # Native portfolio, holdings and swap recovery
 
+## Base-private and cashout receiver observations (2026-11-30)
+
+The private row is chain 8453 / `confidential:base-usdc`, distinct from public
+Base USDC. Private caches bind their asset so old Monad observations cannot be
+relabeled. Existing observers read Base/Arbitrum/Avalanche receiving accounts
+even without swap history. Chain/token/owner overlap deduction counts funding
+Account 1 once; fresh receivers do not become fundingSources or fundingCash.
+
+Local journals and Android authenticated history retain v2 destinations. iOS
+key/registry restore rediscovers public USDC using the existing gap-6/index-below-51
+bounds and backed-up high-water merge. It does not reconstruct missing signed
+operation history or fabricate resumable withdrawals.
+
 ## Avalanche funding observations (2026-11-30)
 
 The same chain-qualified Account 1 observation/cache/reservation path now includes

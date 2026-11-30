@@ -136,7 +136,7 @@ for (const [sourceChainId, token, originAsset] of [
   test(`source ${sourceChainId} credits canonical private USDC and its saved quote restores`, async () => {
     const p = provider(body => {
       assert.equal(body.quoteRequest.originAsset, originAsset);
-      assert.equal(body.quoteRequest.destinationAsset, "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx");
+      assert.equal(body.quoteRequest.destinationAsset, "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near");
     });
     const options = { auroraApiKey: "server-only", auroraFeeQualification: config, recoveryKey: "11".repeat(32) };
     const g = new NativeEarnGateway(options, { fetcher: p.fetcher, now: () => now });

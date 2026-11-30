@@ -64,8 +64,8 @@ function multiFunding(partial = false) {
     ownedAssets: [
       {
         assetId: "private-usdc",
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         symbol: "USDC (private)",
         decimals: 6,
         balanceAtoms: "2000000",
@@ -926,8 +926,8 @@ test("a locked private balance explains wallet unlock without claiming a provide
     ownedAssets: [
       {
         assetId: "nep245:private-usdc",
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         symbol: "USDC (private)",
         decimals: 6,
         balanceAtoms: null,

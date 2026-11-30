@@ -210,7 +210,24 @@ internal class RecoveredHistoryImporter(
       ) {
         "RECOVERY_SIGNED_PROPOSAL_CONFLICT"
       }
-    return JSONObject(newer.toString())
+    val merged = JSONObject(newer.toString())
+    if (cashout) {
+      val prior = older.getJSONArray("children").objects()
+      val children = merged.getJSONArray("children").objects()
+      var restoredSuccess = false
+      for ((index, child) in children.withIndex()) {
+        if (
+          prior[index].optBoolean("routeSucceeded") &&
+            !child.optBoolean("routeSucceeded") &&
+            child.getString("status") != "paid"
+        ) {
+          child.put("routeSucceeded", true)
+          restoredSuccess = true
+        }
+      }
+      if (restoredSuccess) merged.put("revision", Math.addExact(merged.getInt("revision"), 1))
+    }
+    return merged
   }
 
   private fun mergeRows(
@@ -274,6 +291,7 @@ internal class RecoveredHistoryImporter(
     check(row.getString("walletId") == walletId && row.getInt("revision") > 0)
     val plan = row.getJSONObject("plan")
     val proposal = plan.getJSONObject("proposal")
+    val receiptPolicy = GroupReceiptChainPolicy.finalized(cashoutDestination(proposal))
     check(proposal.getString("operationId") == row.getString("operationId"))
     check(nativeJsonEqual(plan, JSONObject(confidentialWithdrawalPlan(proposal.toString()))))
     val matrix = plan.getJSONArray("children").objects()
@@ -299,6 +317,8 @@ internal class RecoveredHistoryImporter(
           child.getString(field).isNotEmpty()
         )
         val prepared = JSONObject(child.getString("preparedText"))
+        receiptPolicy.requireDestination(prepared)
+        check(prepared.getString("assetId") == PRIVATE_USDC_ASSET)
         val payload = prepared.getJSONObject("intent").getString("payload")
         val source =
           proposal
@@ -327,6 +347,7 @@ internal class RecoveredHistoryImporter(
               child.getString("minimumDestinationAtoms")
         )
       }
+      if (child.optBoolean("routeSucceeded")) check(child.has("signedData"))
       if (child.optBoolean("signingPending"))
         check(!row.optBoolean("cancelled") && status != "cancelled")
       if (status == "paid") {

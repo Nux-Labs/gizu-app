@@ -13,50 +13,54 @@ internal struct CashoutReceipt: Codable, Equatable {
   var receivedAtoms: String
   var blockNumber: String
   var blockHash: String
-  var identity: String { "\(transactionHash):\(logIndex)" }
 }
 
-/// Fixed Monad policy. Public delivery is verified independently of confidential route status.
+/// Public delivery is verified on the pinned funding network independently of route status.
 internal final class CashoutReceipts {
-  private let rpc: MainnetPortfolioRPC
+  private let injectedRPC: MainnetPortfolioRPC?
   private let now: () -> UInt64
   init(
-    rpc: MainnetPortfolioRPC = NativeMainnetPortfolioRPC(),
+    rpc: MainnetPortfolioRPC? = nil,
     now: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }
   ) {
-    self.rpc = rpc
+    self.injectedRPC = rpc
     self.now = now
   }
-  private func call(_ method: String, _ params: [Any]) async throws -> Any {
+  private func call(_ rpc: MainnetPortfolioRPC, _ method: String, _ params: [Any]) async throws
+    -> Any
+  {
     let values = try await rpc.calls([PortfolioRequest(method: method, params: params)])
     try require(values.count == 1)
     return values[0]
   }
-  private func block(_ tag: String) async throws -> [String: Any] {
-    try EarnValues.object(await call("eth_getBlockByNumber", [tag, false]))
+  private func block(_ rpc: MainnetPortfolioRPC, _ tag: String) async throws -> [String: Any] {
+    try EarnValues.object(await call(rpc, "eth_getBlockByNumber", [tag, false]))
   }
   private func quantity(_ row: [String: Any], _ key: String) throws -> UInt64 {
     try EarnValues.uint(CashoutJSON.string(row, key))
   }
-  private func reference(_ quote: [String: Any]) async throws -> UInt64 {
-    guard let chain = try await call("eth_chainId", []) as? String else {
+  private func reference(_ quote: [String: Any]) async throws -> (MainnetPortfolioRPC, UInt64) {
+    guard let chain = Int(exactly: try CashoutJSON.uint(quote, "destinationChainId")) else {
       throw WalletFailure.invalid
     }
     try require(
-      try EarnValues.uint(chain) == 143 && CashoutJSON.uint(quote, "destinationChainId") == 143)
-    try require(
-      try CashoutJSON.string(quote, "destinationToken").lowercased() == MainnetPortfolio.usdc)
+      try CashoutJSON.string(quote, "destinationToken").lowercased() == fundingUsdc(chain))
+    let rpc = try injectedRPC ?? NativeMainnetPortfolioRPC(network: .funding(chain))
+    guard let actualChain = try await call(rpc, "eth_chainId", []) as? String else {
+      throw WalletFailure.invalid
+    }
+    try require(try EarnValues.uint(actualChain) == UInt64(chain))
     let raw = try CashoutJSON.string(quote, "referenceBlock")
     guard let number = UInt64(raw), String(number) == raw, number < UInt64.max - 4096 else {
       throw WalletFailure.invalid
     }
-    let saved = try await block("0x" + String(number, radix: 16))
+    let saved = try await block(rpc, "0x" + String(number, radix: 16))
     try require(
       try quantity(saved, "number") == number
         && EarnValues.hash(CashoutJSON.string(saved, "hash"))
           == EarnValues.hash(CashoutJSON.string(quote, "referenceHash"))
     )
-    return number
+    return (rpc, number)
   }
   private func transfer(_ log: [String: Any], _ quote: [String: Any]) throws -> String? {
     let topic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -77,11 +81,11 @@ internal final class CashoutReceipts {
     return try earnQuantityValue(value: "0x" + digits)
   }
   func scan(quote: [String: Any], saved: CashoutScan?) async throws -> CashoutScan {
-    let anchor = try await reference(quote)
+    let (rpc, anchor) = try await reference(quote)
     let raw = saved?.nextScanBlock ?? String(anchor + 1)
     guard let from = UInt64(raw), String(from) == raw, from > anchor, from < UInt64.max - 4096
     else { throw WalletFailure.invalid }
-    let head = try await block("finalized")
+    let head = try await block(rpc, "finalized")
     let last = try quantity(head, "number")
     var hashes = try (saved?.transactionHashes ?? []).map(EarnValues.hash)
     try require(Set(hashes).count == hashes.count && hashes.count <= 128)
@@ -95,7 +99,7 @@ internal final class CashoutReceipts {
           "0x" + (try EarnValues.addressWord(CashoutJSON.string(quote, "destinationRecipient"))),
         ] as [Any],
       ]
-      guard let logs = try await call("eth_getLogs", [filter]) as? [[String: Any]],
+      guard let logs = try await call(rpc, "eth_getLogs", [filter]) as? [[String: Any]],
         logs.count <= 4096
       else { throw WalletFailure.invalid }
       for log in logs {
@@ -112,9 +116,9 @@ internal final class CashoutReceipts {
       complete: from > last || end == last)
   }
   func confirm(quote: [String: Any], transactionHash: String) async throws -> [CashoutReceipt] {
-    let anchor = try await reference(quote)
+    let (rpc, anchor) = try await reference(quote)
     let hash = try EarnValues.hash(transactionHash)
-    let receipt = try EarnValues.object(await call("eth_getTransactionReceipt", [hash]))
+    let receipt = try EarnValues.object(await call(rpc, "eth_getTransactionReceipt", [hash]))
     try require(
       try CashoutJSON.string(receipt, "status") == "0x1"
         && EarnValues.hash(CashoutJSON.string(receipt, "transactionHash")) == hash)
@@ -122,7 +126,7 @@ internal final class CashoutReceipts {
     try require(number > anchor)
     let blockHash = try EarnValues.hash(CashoutJSON.string(receipt, "blockHash"))
     let tag = "0x" + String(number, radix: 16)
-    let canonical = try await block(tag)
+    let canonical = try await block(rpc, tag)
     try require(
       try quantity(canonical, "number") == number
         && EarnValues.hash(CashoutJSON.string(canonical, "hash")) == blockHash)
@@ -132,7 +136,7 @@ internal final class CashoutReceipts {
     let observed = try CashoutJSON.uint(
       quote, quote["receiptObservedAtMs"] == nil ? "observedAtMs" : "receiptObservedAtMs")
     try require(timestamp >= (observed > 1000 ? observed - 1000 : 0) && timestamp <= now() + 5000)
-    let finalized = try await block("finalized")
+    let finalized = try await block(rpc, "finalized")
     try require(try quantity(finalized, "number") >= number)
     guard let logs = receipt["logs"] as? [[String: Any]], logs.count <= 4096 else {
       throw WalletFailure.invalid
@@ -153,7 +157,7 @@ internal final class CashoutReceipts {
           blockNumber: String(number), blockHash: blockHash))
     }
     try require(!result.isEmpty)
-    let checked = try await block(tag)
+    let checked = try await block(rpc, tag)
     try require(
       try quantity(checked, "number") == number
         && EarnValues.hash(CashoutJSON.string(checked, "hash")) == blockHash)
@@ -179,6 +183,7 @@ internal func cashoutGroupIdentity(plan: CashoutPlan, recipients: [String]) thro
     ])
   }
   let proposal = try object([
+    ("version", String(p.version)), ("destinationChainId", String(p.destinationChainId)),
     ("operationId", string(p.operationId)), ("amountAtoms", string(p.amountAtoms)),
     ("sources", array(sources)), ("recipientIndices", array(p.recipientIndices.map(String.init))),
     ("weightsBps", array(p.weightsBps.map(String.init))),
@@ -193,7 +198,7 @@ internal func cashoutGroupIdentity(plan: CashoutPlan, recipients: [String]) thro
     ("plan", object([("proposal", proposal), ("children", array(children))])),
     ("recipients", array(try recipients.map { try string($0.lowercased()) })),
   ])
-  return SHA256.hash(data: Data(("gizu-cashout-group:v1\0" + canonical).utf8)).map {
+  return SHA256.hash(data: Data(("gizu-cashout-group:v2\0" + canonical).utf8)).map {
     String(format: "%02x", $0)
   }.joined()
 }

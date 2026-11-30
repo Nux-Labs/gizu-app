@@ -4,9 +4,22 @@ import java.math.BigInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal enum class GroupReceiptChainPolicy(val chainId: Int, val token: String, val head: String) {
-  MONAD_FINALIZED(143, io.gizu.storedwallet.swap.MainnetPortfolio.USDC, "finalized"),
-  ROBINHOOD_CANONICAL(4663, HOOD_EARN_USDG, "latest"),
+internal data class GroupReceiptChainPolicy
+private constructor(val chainId: Int, val token: String, val head: String) {
+  companion object {
+    fun finalized(network: FundingNetwork) =
+      GroupReceiptChainPolicy(network.chainId, network.token, "finalized")
+
+    val MONAD_FINALIZED = finalized(fundingNetwork(143))
+    val ROBINHOOD_CANONICAL = GroupReceiptChainPolicy(4663, HOOD_EARN_USDG, "latest")
+  }
+
+  fun requireDestination(quote: JSONObject) {
+    check(
+      quote.get("destinationChainId") == chainId &&
+        quote.getString("destinationToken").equals(token, true)
+    )
+  }
 }
 
 /** Group confirmation observes public delivery only; it does not assign a transfer to a source. */
@@ -16,10 +29,7 @@ internal suspend fun groupReceiptReference(
   policy: GroupReceiptChainPolicy,
 ): BigInteger {
   check(quantity(rpc.text("eth_chainId")) == BigInteger.valueOf(policy.chainId.toLong()))
-  check(
-    quote.getInt("destinationChainId") == policy.chainId &&
-      quote.getString("destinationToken").equals(policy.token, true)
-  )
+  policy.requireDestination(quote)
   val number = quote.getString("referenceBlock").toBigInteger()
   check(number.signum() >= 0)
   val block =
@@ -228,6 +238,7 @@ internal fun cashoutGroupIdentity(group: JSONObject): String {
   fun arr(values: List<String>) = values.joinToString(",", "[", "]")
   val plan = group.getJSONObject("plan")
   val p = plan.getJSONObject("proposal")
+  val destination = cashoutDestination(p)
   val sources =
     arr(
       p.getJSONArray("sources").objects().map { source ->
@@ -246,6 +257,8 @@ internal fun cashoutGroupIdentity(group: JSONObject): String {
   }
   val proposal =
     obj(
+      "version" to CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION.toString(),
+      "destinationChainId" to destination.chainId.toString(),
       "operationId" to str(p.getString("operationId")),
       "amountAtoms" to str(p.getString("amountAtoms")),
       "sources" to sources,
@@ -270,6 +283,6 @@ internal fun cashoutGroupIdentity(group: JSONObject): String {
         arr((0 until recipients.length()).map { str(recipients.getString(it).lowercase()) }),
     )
   return java.security.MessageDigest.getInstance("SHA-256")
-    .digest(("gizu-cashout-group:v1\u0000" + canonical).toByteArray(Charsets.UTF_8))
+    .digest(("gizu-cashout-group:v2\u0000" + canonical).toByteArray(Charsets.UTF_8))
     .joinToString("") { "%02x".format(it) }
 }

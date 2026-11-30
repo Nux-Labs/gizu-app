@@ -18,6 +18,15 @@ internal fun confidentialWithdrawalJournal(context: Context, record: WalletRecor
     record.journalId,
   )
 
+internal fun cashoutDestination(proposal: JSONObject): FundingNetwork {
+  check(proposal.opt("version") == CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION) {
+    "Saved withdrawal requires its original withdrawal contract"
+  }
+  val chain = proposal.opt("destinationChainId")
+  check(chain is Int) { "Invalid withdrawal destination" }
+  return fundingNetwork(chain)
+}
+
 /** Exact plan and signed bytes survive process death. Terminal children are never regenerated. */
 internal class ConfidentialWithdrawalJournal(
   private val file: WalletFile,
@@ -71,6 +80,27 @@ internal class ConfidentialWithdrawalJournal(
   fun active(): JSONObject? =
     synchronized(lock) { read().getJSONArray("operations").objects().lastOrNull { !terminal(it) } }
 
+  /** Only current-contract native allocations can add receiving-wallet observations. */
+  fun receivingIndices(): Map<Int, Set<Int>> =
+    synchronized(lock) {
+      val byChain = mutableMapOf<Int, MutableSet<Int>>()
+      for (row in read().getJSONArray("operations").objects()) {
+        if (row.optBoolean("cancelled")) continue
+        val proposal = row.getJSONObject("plan").getJSONObject("proposal")
+        if (proposal.opt("version") != CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION) continue
+        val chain = cashoutDestination(proposal).chainId
+        val indices = proposal.getJSONArray("recipientIndices")
+        check(indices.length() in 1..5)
+        val accounts = byChain.getOrPut(chain) { mutableSetOf() }
+        for (index in 0 until indices.length()) {
+          val account = indices.get(index)
+          check(account is Int && account in 3..8191)
+          accounts.add(account)
+        }
+      }
+      byChain
+    }
+
   fun assertFreshNonce(source: String, nonce: String, operationId: String, index: Int) =
     synchronized(lock) {
       for (row in read().getJSONArray("operations").objects()) for ((i, c) in
@@ -107,6 +137,7 @@ internal class ConfidentialWithdrawalJournal(
         "Resume the saved withdrawal before creating another"
       }
       val p = plan.getJSONObject("proposal")
+      cashoutDestination(p)
       val id = p.getString("operationId")
       check(root.getJSONArray("operations").objects().none { it.getString("operationId") == id })
       val row =
@@ -156,6 +187,10 @@ internal class ConfidentialWithdrawalJournal(
           )
             check(old.get(field) == fresh.get(field)) { "Signed withdrawal bytes are immutable" }
         }
+        if (old.optBoolean("routeSucceeded"))
+          check(fresh.optBoolean("routeSucceeded")) {
+            "Successful withdrawal routes cannot regress"
+          }
         if (old.optString("status") == "paid")
           check(old.toString() == fresh.toString()) { "Paid withdrawal children are immutable" }
       }
@@ -169,6 +204,7 @@ internal class ConfidentialWithdrawalJournal(
 
   fun cancel(id: String) {
     val row = get(id)
+    cashoutDestination(row.getJSONObject("plan").getJSONObject("proposal"))
     update(id, row.getInt("revision")) { r ->
       check(
         r.getJSONArray("children").objects().all {
@@ -199,6 +235,7 @@ internal class ConfidentialWithdrawalJournal(
 
   fun public(row: JSONObject): Map<String, Any> {
     val p = row.getJSONObject("plan").getJSONObject("proposal")
+    val destination = cashoutDestination(p)
     val children = row.getJSONArray("children").objects()
     val wallets = p.getJSONArray("weightsBps").length()
     val payouts =
@@ -217,6 +254,8 @@ internal class ConfidentialWithdrawalJournal(
       "walletId" to wallet,
       "operationId" to row.getString("operationId"),
       "revision" to row.getInt("revision"),
+      "destinationChainId" to destination.chainId,
+      "destinationToken" to destination.token,
       "amountAtoms" to p.getString("amountAtoms"),
       "minimumDestinationAtoms" to children.sumAtoms("minimumDestinationAtoms"),
       "receivedAtoms" to children.sumAtoms("receivedAtoms"),

@@ -15,13 +15,13 @@ async function authentication(change: Record<string,unknown>={}) {
   const bytes=hexToBytes(await account.signMessage({message:payload})); bytes[64]!-=27;
   return {standard:"erc191" as const,payload,signature:"secp256k1:"+base58.encode(bytes)};
 }
-const assetId="nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+const assetId="nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
 function setup(change: (path:string, result:Record<string,unknown>)=>void=()=>{}) {
   const calls: {url:string;init?:RequestInit}[]=[];
   const fetcher=async(url: string | URL | Request,init?:RequestInit)=>{
     calls.push({url:String(url),init});
     const path=new URL(String(url)).pathname;
-    const result: Record<string,unknown>=path.includes("authenticate")?{accessToken:"private-token"}:path.includes("tokens")?{tokens:[{assetId,blockchain:"monad",symbol:"USDC",decimals:6,contractAddress:"0x754704Bc059F8C67012fEd69BC8A327a5aafb603"}]}:{balances:[{source:"private",tokenId:assetId,available:"1234567"}]};
+    const result: Record<string,unknown>=path.includes("authenticate")?{accessToken:"private-token"}:path.includes("tokens")?{tokens:[{assetId,blockchain:"base",symbol:"USDC",decimals:6,contractAddress:"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"}]}:{balances:[{source:"private",tokenId:assetId,available:"1234567"}]};
     change(path,result);
     return new Response(JSON.stringify(result),{status:200});
   };
@@ -63,14 +63,14 @@ test("failed reads report only stage, status, allowlisted reason and entry shape
   for (const [change,expected] of cases) {
     const events: unknown[]=[];
     const {calls}=setup(change);
-    const fetcher=async(url: string | URL | Request,init?:RequestInit)=>{const path=new URL(String(url)).pathname;const result: Record<string,unknown>=path.includes("authenticate")?{accessToken:"private-token"}:path.includes("tokens")?{tokens:[{assetId,blockchain:"monad",symbol:"USDC",decimals:6,contractAddress:"0x754704Bc059F8C67012fEd69BC8A327a5aafb603"}]}:{balances:[]};change(path,result);calls.push({url:String(url),init});return new Response(JSON.stringify(result),{status:200});};
+    const fetcher=async(url: string | URL | Request,init?:RequestInit)=>{const path=new URL(String(url)).pathname;const result: Record<string,unknown>=path.includes("authenticate")?{accessToken:"private-token"}:path.includes("tokens")?{tokens:[{assetId,blockchain:"base",symbol:"USDC",decimals:6,contractAddress:"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"}]}:{balances:[]};change(path,result);calls.push({url:String(url),init});return new Response(JSON.stringify(result),{status:200});};
     await assert.rejects(new ConfidentialBalance("test-provider-key",fetcher,()=>now,e=>events.push(e)).read(auth));
     assert.deepEqual(events,[expected]);
     for (const secret of ["2987344","2.987344","private-token","test-provider-key",account.address.toLowerCase()]) assert.ok(!JSON.stringify(events).includes(secret));
   }
   const events: unknown[]=[];
   const failing=async(url: string | URL | Request)=>new Response(JSON.stringify(String(url).includes("authenticate")?{accessToken:"t"}:{message:"denied"}),{status:String(url).includes("balances")?401:200});
-  const tokensOk=async(url: string | URL | Request,init?:RequestInit)=>String(url).includes("tokens")?new Response(JSON.stringify({tokens:[{assetId,blockchain:"monad",symbol:"USDC",decimals:6,contractAddress:"0x754704Bc059F8C67012fEd69BC8A327a5aafb603"}]})):failing(url);
+  const tokensOk=async(url: string | URL | Request,init?:RequestInit)=>String(url).includes("tokens")?new Response(JSON.stringify({tokens:[{assetId,blockchain:"base",symbol:"USDC",decimals:6,contractAddress:"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"}]})):failing(url);
   await assert.rejects(new ConfidentialBalance("test-provider-key",tokensOk,()=>now,e=>events.push(e)).read(auth));
   assert.deepEqual(events,[{event:"earn.private-balance",stage:"balances",httpStatus:401,reason:"provider",entries:[]}]);
 });

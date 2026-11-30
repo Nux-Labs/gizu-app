@@ -223,7 +223,7 @@ function OwnedBalances({
                   loading={loading}
                   privateLocked={
                     snapshot.confidentialReadState === "locked" &&
-                    asset.token === "confidential:monad-usdc"
+                    asset.token === "confidential:base-usdc"
                   }
                 />
               ))}

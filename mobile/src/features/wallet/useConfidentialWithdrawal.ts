@@ -1,3 +1,5 @@
+import { defaultDepositNetwork, type DepositNetwork } from "@/domain/wallet/depositNetworks";
+import { fundingCapabilityService } from "@/services/wallet/fundingCapabilities";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ConfidentialWithdrawal,
@@ -13,12 +15,43 @@ export function useConfidentialWithdrawal(
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [networks, setNetworks] = useState<readonly DepositNetwork[]>([]);
+  const [network, setNetwork] = useState<DepositNetwork | null>(null);
+  const [networkError, setNetworkError] = useState("");
+  const [networksLoading, setNetworksLoading] = useState(true);
   const generation = useRef(0);
   const occupied = useRef(false);
   const load = useCallback(async () => {
     const attempt = generation.current;
     setLoading(true);
     setMessage("");
+    setNetworksLoading(true);
+    setNetworkError("");
+    // Network admission and saved-journal reads are independent; either can finish first.
+    void fundingCapabilityService
+      .withdrawalNetworks()
+      .then((options) => {
+        if (attempt !== generation.current) return;
+        setNetworks(options);
+        setNetwork((selected) =>
+          selected && options.some((n) => n.chainId === selected.chainId)
+            ? selected
+            : (options.find((n) => n.chainId === defaultDepositNetwork.chainId) ??
+              options[0] ??
+              null),
+        );
+      })
+      .catch((error: unknown) => {
+        if (attempt !== generation.current) return;
+        setNetworks([]);
+        setNetwork(null);
+        setNetworkError(
+          error instanceof Error ? error.message : "Network availability unavailable.",
+        );
+      })
+      .finally(() => {
+        if (attempt === generation.current) setNetworksLoading(false);
+      });
     try {
       const supported = await service.available();
       if (attempt !== generation.current) return;
@@ -85,5 +118,18 @@ export function useConfidentialWithdrawal(
       void refreshPortfolio();
     }
   };
-  return { operation, available, loading, busy, message, load, perform };
+  return {
+    operation,
+    available,
+    loading,
+    busy,
+    message,
+    load,
+    perform,
+    networks,
+    network,
+    setNetwork,
+    networkError,
+    networksLoading,
+  };
 }

@@ -13,7 +13,7 @@ import type { UserOperation } from "viem/account-abstraction";
 import { recoverAuthorizationAddress } from "viem/utils";
 import { auroraApi, AuroraRouteUnavailable } from "../aurora/http.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../aurora/assets.ts";
@@ -279,7 +279,7 @@ const recoveredQuote = z.object({
 }).strict();
 const recoveredCached = z.object({
   quote: recoveredQuote,
-  settlement: recoveredQuote.extend({destinationAsset:z.literal(monadUsdcAssetId),quoteCreatedAt:z.number().int().positive()}),
+  settlement: recoveredQuote.extend({destinationAsset:z.literal(privateUsdcAssetId),quoteCreatedAt:z.number().int().positive()}),
   fingerprint:z.string().min(1).max(4096),retireAt:z.number().int().positive(),
 }).strict();
 interface Cached {
@@ -351,7 +351,7 @@ export class NativeEarnGateway {
     if (!this.config.auroraApiKey) throw new NativeGatewayError(503,"EARN_NATIVE_UNAVAILABLE");
     return this.limited(client, async () => {
       const quotedAtMs=this.now();
-      const request = {dry:true,swapType:"EXACT_INPUT",depositType:"ORIGIN_CHAIN",depositMode:"SIMPLE",confidentiality:"advanced",amount:input.amountAtoms,originAsset:fundingChain(input.sourceChainId??143).originAsset,destinationAsset:monadUsdcAssetId,slippageTolerance:0,refundTo:input.sourceOwner.toLowerCase(),refundType:"ORIGIN_CHAIN",recipient:input.confidentialAccount.toLowerCase(),recipientType:"CONFIDENTIAL_INTENTS",deadline:new Date(quotedAtMs+600000).toISOString()};
+      const request = {dry:true,swapType:"EXACT_INPUT",depositType:"ORIGIN_CHAIN",depositMode:"SIMPLE",confidentiality:"advanced",amount:input.amountAtoms,originAsset:fundingChain(input.sourceChainId??143).originAsset,destinationAsset:privateUsdcAssetId,slippageTolerance:0,refundTo:input.sourceOwner.toLowerCase(),refundType:"ORIGIN_CHAIN",recipient:input.confidentialAccount.toLowerCase(),recipientType:"CONFIDENTIAL_INTENTS",deadline:new Date(quotedAtMs+600000).toISOString()};
       try {
         const body=await auroraApi(this.config.auroraApiKey!,this.fetcher,"quote/{key}",request), qr=object(body.quoteRequest), q=object(body.quote);
         for (const [k,v] of Object.entries(request)) if (typeof v === "string" && /^0x[0-9a-f]{40}$/i.test(v) ? typeof qr[k] !== "string" || !same(qr[k] as string,v) : qr[k] !== v) throw new Error("Changed preview");
@@ -467,7 +467,7 @@ export class NativeEarnGateway {
           confidentiality: "advanced",
           amount: input.amountAtoms,
           originAsset,
-          destinationAsset: monadUsdcAssetId,
+          destinationAsset: privateUsdcAssetId,
           slippageTolerance: 0,
           refundTo: input.sourceOwner.toLowerCase(),
           refundType: "ORIGIN_CHAIN",
@@ -582,7 +582,7 @@ export class NativeEarnGateway {
         const settlement = Object.freeze({
           ...quote,
           originAsset,
-          destinationAsset: monadUsdcAssetId,
+          destinationAsset: privateUsdcAssetId,
           quoteCreatedAt: time(body.timestamp),
         });
         await this.config.coordination?.bind("native-recipient", quote.recipient.toLowerCase(), key, this.now()+86400000);

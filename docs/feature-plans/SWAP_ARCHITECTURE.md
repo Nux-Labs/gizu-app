@@ -1,5 +1,19 @@
 # Swap architecture
 
+## Canonical private asset (2026-11-30)
+
+Canonical private collateral is six-decimal Base-origin USDC:
+`nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near`.
+Public funding origins, default deposit network, account derivation and existing
+trading/vault destinations are unchanged. Incoming Avalanche funding retains its
+existing permit, sourceProof, canonical receipt and cleanup barrier.
+
+Private and public funding identities are separate. Monad origin keeps its
+existing nep245 asset. Public legacy sale payout destinations remain unchanged;
+current sales return verified Base-private credit. Withdrawals reuse the grouped
+cashout engine with immutable v2 destinationChainId; see
+[withdrawal contracts and cutover](../internal/CONFIDENTIAL_WITHDRAWALS.md).
+
 ## Funding contract 2 (2026-11-26)
 
 A new buy uses approved existing private USDC first, then sufficient qualified

@@ -66,6 +66,55 @@ private final class ReceiptRPC: MainnetPortfolioRPC {
   }
 }
 final class CashoutReceiptTests: XCTestCase {
+  func testFinalizedReceiptsUseNativeUsdcAndRejectIdenticalHashOnWrongChain() async throws {
+    let domains = [
+      (143, "0x754704bc059f8c67012fed69bc8a327a5aafb603"),
+      (8453, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"),
+      (42161, "0xaf88d065e77c8cc2239327c5edb3a432268e5831"),
+      (43114, "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"),
+    ]
+    for (chain, token) in domains {
+      let rpc = ReceiptRPC()
+      rpc.chain = "0x" + String(chain, radix: 16)
+      var log = try receiptLog()
+      log["address"] = token
+      rpc.logs = [log]
+      var quote = receiptQuote()
+      quote["destinationChainId"] = chain
+      quote["destinationToken"] = token
+      let verifier = CashoutReceipts(rpc: rpc, now: { 1_000_000 })
+      let receipts = try await verifier.confirm(quote: quote, transactionHash: receiptHash("b"))
+      XCTAssertEqual(receipts.map(\.receivedAtoms), ["3000000"])
+      rpc.chain = chain == 143 ? "0x2105" : "0x8f"
+      do {
+        _ = try await verifier.confirm(quote: quote, transactionHash: receiptHash("b"))
+        XCTFail("The matching transaction and event cannot cross the destination chain")
+      } catch {}
+    }
+  }
+
+  func testReceiptCanFinalizeAfterTheSavedQuoteExpires() async throws {
+    let rpc = ReceiptRPC()
+    rpc.chain = "0xa4b1"
+    rpc.finalized = 10
+    let token = "0xaf88d065e77c8cc2239327c5edb3a432268e5831"
+    var log = try receiptLog()
+    log["address"] = token
+    rpc.logs = [log]
+    var quote = receiptQuote()
+    quote["destinationChainId"] = 42161
+    quote["destinationToken"] = token
+    quote["expiresAtMs"] = 1_045_000
+    let verifier = CashoutReceipts(rpc: rpc, now: { 1_100_000 })
+    let waiting = try await verifier.scan(quote: quote, saved: nil)
+    XCTAssertTrue(waiting.transactionHashes.isEmpty)
+    rpc.finalized = 12
+    let scanned = try await verifier.scan(quote: quote, saved: waiting)
+    XCTAssertEqual(scanned.transactionHashes, [receiptHash("b")])
+    let delivered = try await verifier.confirm(quote: quote, transactionHash: receiptHash("b"))
+    XCTAssertEqual(delivered.map(\.receivedAtoms), ["3000000"])
+  }
+
   func testReceiptRequiresCanonicalFinalizedMatchingTransfer() async throws {
     let rpc = ReceiptRPC()
     rpc.logs = [try receiptLog("2500000", index: 0), try receiptLog("500123", index: 1)]
@@ -130,7 +179,7 @@ final class CashoutReceiptTests: XCTestCase {
   }
   func testGatewayRejectsPaidWithoutIndependentReceiptScan() async throws {
     let p = CashoutProposal(
-      operationId: "cash_group", amountAtoms: "3000000",
+      destinationChainId: 143, operationId: "cash_group", amountAtoms: "3000000",
       sources: [
         CashoutSource(
           kind: "swap", profileChainId: 0, cycleIndex: 0, address: recipient, amountAtoms: "3000000"
@@ -154,7 +203,7 @@ final class CashoutReceiptTests: XCTestCase {
   func testGatewayChecksEveryReportedEventAgainstNativeReceipts() async throws {
     for forged in [false, true] {
       let p = CashoutProposal(
-        operationId: "cash_group", amountAtoms: "3000000",
+        destinationChainId: 143, operationId: "cash_group", amountAtoms: "3000000",
         sources: [
           CashoutSource(
             kind: "swap", profileChainId: 0, cycleIndex: 0, address: recipient,

@@ -42,16 +42,16 @@ internal final class CashoutEngine {
       }
     }
   }
-  private func group(_ row: CashoutRecord) throws -> [String: Any] {
-    ["plan": try CashoutJSON.object(EarnValues.json(row.plan)), "recipients": try recipients(row)]
-  }
-  func prepare(amount: String) async throws -> [String: Any] {
+  func prepare(amount: String, destinationChainId: Int) async throws -> [String: Any] {
+    _ = try fundingUsdc(destinationChainId)
     guard let value = UInt64(amount), value > 0, String(value) == amount else {
       throw WalletFailure.invalid
     }
     var row: CashoutRecord
     if let active = try journal.active() {
-      try require(active.plan.proposal.amountAtoms == amount)
+      try require(
+        active.plan.proposal.amountAtoms == amount
+          && active.plan.proposal.destinationChainId == destinationChainId)
       if active.children.contains(where: { $0.signedData != nil || $0.signingPending }) {
         return try active.publicValue()
       }
@@ -91,6 +91,7 @@ internal final class CashoutEngine {
         // Reserve receivers before saving the operation, including on persistence failure.
         try store.persistRegistry(allocation.registry, expectedId: record.id)
         let proposal = CashoutProposal(
+          destinationChainId: destinationChainId,
           operationId: "cashout_" + UUID().uuidString.replacingOccurrences(of: "-", with: ""),
           amountAtoms: amount, sources: sources, recipientIndices: allocation.indices,
           weightsBps: choice.weights)
@@ -121,7 +122,10 @@ internal final class CashoutEngine {
   }
   private func refresh(_ initial: CashoutRecord) async throws -> CashoutRecord {
     var row = initial
-    let delivery = try group(row)
+    let receivers = try recipients(row)
+    let delivery: [String: Any] = [
+      "plan": try CashoutJSON.object(EarnValues.json(row.plan)), "recipients": receivers,
+    ]
     var balances: [Int: String] = [:]
     for (i, source) in row.plan.proposal.sources.enumerated() {
       let unsigned = row.children.filter { $0.plan.source == i && $0.signedData == nil }
@@ -148,15 +152,18 @@ internal final class CashoutEngine {
         row = try journal.update(row) { $0.children[i].balanceProof = balances[child.plan.source] }
         continue
       }
-      var anchor: String?
-      if let text = row.children.first(where: {
+      let sameSlot = row.children.first(where: {
         $0.plan.slot == child.plan.slot && $0.preparedText != nil
-      })?.preparedText {
-        anchor = try CashoutJSON.string(CashoutJSON.object(text), "recoveryEnvelope")
+      })?.preparedText
+      // A sibling's seal proves prior group admission. The gateway observes this slot separately.
+      let savedQuote = sameSlot ?? row.children.lazy.compactMap(\.preparedText).first
+      let anchor = try savedQuote.map {
+        try CashoutJSON.string(CashoutJSON.object($0), "recoveryEnvelope")
       }
       let source = row.plan.proposal.sources[child.plan.source]
       let prepared = try await gateway.prepare(
         group: delivery, index: i, source: source, anchor: anchor)
+      try row.plan.proposal.requireDestination(prepared, recipient: receivers[child.plan.slot])
       guard let rawIntent = prepared["intent"] else { throw WalletFailure.invalid }
       let payload = try CashoutJSON.string(EarnValues.object(rawIntent), "payload")
       let nonce = try CashoutJSON.string(CashoutJSON.object(payload), "nonce")
@@ -223,10 +230,18 @@ internal final class CashoutEngine {
     }
     if texts.isEmpty { return try row.publicValue() }
     let minimum = try earnAmountSum(values: row.children.map(\.minimumDestinationAtoms))
-    let deduction = try cashoutSubtract(row.plan.proposal.amountAtoms, minimum)
-    let review =
-      "WITHDRAW FROM GIZU\nExact private input: \(cashoutUSDC(row.plan.proposal.amountAtoms)) USDC, including route fees.\nGuaranteed net output: at least \(cashoutUSDC(minimum)) USDC.\nMaximum fees/route deduction: \(cashoutUSDC(deduction)) USDC.\n\(row.plan.proposal.recipientIndices.count) fresh receiving wallets; \(row.plan.proposal.sources.count) private sources.\n\n"
-      + texts.joined(separator: "\n\n")
+    let proposal = row.plan.proposal
+    let destination = try NativeMainnetPortfolioRPC.Network.funding(proposal.destinationChainId)
+    let deduction = try cashoutSubtract(proposal.amountAtoms, minimum)
+    let summary = """
+      WITHDRAW FROM GIZU
+      Receive on \(destination.displayName)
+      Exact private input: \(cashoutUSDC(proposal.amountAtoms)) USDC, including route fees.
+      Guaranteed net output: at least \(cashoutUSDC(minimum)) USDC.
+      Maximum fees/route deduction: \(cashoutUSDC(deduction)) USDC.
+      \(proposal.recipientIndices.count) fresh receiving wallets across \(proposal.sources.count) private sources.
+      """
+    let review = ([summary] + texts).joined(separator: "\n\n")
     try await approve(
       review, cashoutHash(EarnValues.json(row.plan) + hashes.joined(separator: "|")))
     for i in row.children.indices {
@@ -345,6 +360,12 @@ internal final class CashoutEngine {
     } else {
       try require(["pending", "awaitingReceipt"].contains(result["status"] as? String ?? ""))
     }
+    if paid {
+      try wallet { record in
+        try MainnetPortfolio.invalidateCashout(
+          store: store, record: record, destinationChainId: row.plan.proposal.destinationChainId)
+      }
+    }
     return try journal.update(row) { next in
       if let scans = result["groupScan"] {
         next.groupScan = try JSONDecoder().decode(
@@ -353,7 +374,10 @@ internal final class CashoutEngine {
       for (offset, route) in routes.enumerated() {
         let index = Int(indices[offset])
         if next.children[index].status == "paid" { continue }
-        next.children[index].routeSucceeded = route["status"] as? String == "SUCCESS"
+        // A later pending status cannot authorize resending an already successful route.
+        if route["status"] as? String == "SUCCESS" {
+          next.children[index].routeSucceeded = true
+        }
         if next.children[index].routeSucceeded || next.children[index].status != "unknown" {
           next.children[index].status = "pending"
         }

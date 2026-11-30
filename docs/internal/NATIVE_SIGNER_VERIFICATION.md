@@ -1,5 +1,164 @@
 # Native signer verification
 
+## Expo SDK 57 health follow-up (2026-11-30)
+
+The previous Doctor exception was investigated and corrected. The same original
+app configuration passed remote schema validation on a fresh run before package
+changes, leaving one real dependency compatibility failure (20/21). The three
+SDK-managed patch versions are now aligned:
+
+| Package              | Previous | Updated |
+| -------------------- | -------- | ------- |
+| `expo`               | 57.0.33  | 57.0.34 |
+| `expo-dev-client`    | 57.0.21  | 57.0.22 |
+| `expo-splash-screen` | 57.0.11  | 57.0.12 |
+
+Doctor now passes **21/21**, including the live schema, SDK-version, duplicate
+module and React Native Directory checks. No Doctor ignore/exclude setting was
+added. The lockfile includes the patches' Expo CLI/configuration, asset/constants,
+launcher/menu and related transitive updates; React and React Native remain at
+their existing versions. The published package archives were compared before
+installation. The Expo patch includes an iOS fetch body/error completion fix;
+this is not merely suppressing a version warning.
+
+The latest remote `main` has the same pre-update SDK pins, app config and custom
+plugins. Production prebuilds were generated in an isolated temporary project.
+iOS 18 deployment target, bundle/team IDs, wallet-enabled flag and
+`webcredentials:gizu.io` remain intact. Android retains `io.gizu.android` and the
+external development-keystore path. Both platforms resolve exactly one active
+`gizu-stored-signer`; the retired signer stays excluded.
+
+Post-update verification:
+
+- The complete network-enabled `npm --prefix mobile run check` passed: TypeScript,
+  formatting, lint, Doctor **21/21** and **1,213 tests in 116 suites** with coverage.
+  Statement/branch/function/line coverage remains
+  **85.05% / 82.66% / 85.86% / 87.43%**.
+- Android app Debug Kotlin compilation and **665 Debug plus 665 Release signer
+  tests** passed, with zero failures, errors or skips across 97 suites per variant.
+- Fresh Android and iOS Hermes exports passed. Full iOS app compilation remains
+  unverified because of the existing Xcode/Swift and CocoaPods limitations recorded
+  below; prebuild and bundle exports do not replace that qualification.
+- An earlier coverage run during concurrent native compilation timed out in one
+  existing wallet-transfer UI test. That test passed unchanged in isolation and
+  in the complete serial rerun; no application code or test deadline was changed.
+- A sandboxed full-check attempt could not resolve `exp.host` and failed remote
+  metadata checks. The network-enabled full run passed those checks with the same
+  configuration. This environment failure is separate from package compatibility.
+
+### Separate local Android signing blocker
+
+The certificate in the current local development keystore matches Expo's public
+template keystore. This was confirmed for both the original checkout's existing
+`.credentials/android-debug.keystore` and the earlier isolated build setup.
+That certificate is absent from the repository's approved identity fingerprints
+and the live `https://gizu.io/.well-known/assetlinks.json` fetched in this check.
+
+The earlier debug APK signature/alignment checks establish compilation and APK
+format only; they do not establish an authorized device/passkey pairing. The
+current SDK qualification compiles the Android app and tests its signer variants
+without creating a new signed APK with that key. The worktree credential link
+now points outside the regenerated native tree to the original persistent file,
+with identical certificate bytes. No certificate was added to an allowlist and
+no signing identity or installed wallet was rotated.
+
+Device passkey testing requires a deliberately selected private certificate
+matching the intended installation and hosted association. Follow
+[Android signing](../app-guide/ANDROID_SIGNING.md); never authorize the public
+template certificate to make a local test pass. This is independent of Expo
+Doctor and must remain a device-testing blocker until resolved.
+
+## Base-private USDC and multichain cashout (2026-11-30)
+
+Implemented on `feat/private-funding-base`, forked from `feat/funding-expansion`
+at `2cc45b1`. The original checkout and branch remain unchanged. No push,
+deployment, live financial signature or funded transfer occurred.
+
+Canonical private collateral is Base-origin USDC. Public funding origins,
+Account-1 policy on Base/Arbitrum/Avalanche, deposit defaults, trading targets,
+vault profiles, account derivation and native approval counts are unchanged.
+The existing withdrawal screen/picker, capability cache, grouped engines,
+portfolio observers, journals and receipt verifiers are extended in place.
+There are no new maintained production components or dependencies.
+
+The proposal and group commitment are version 2 and bind the selected destination.
+All four admitted funding networks use the same Aurora cashout path. Public
+source transports are never invoked for outgoing cashout. The existing
+`choose_buy_legs`, weighted rounding and recipient reservation implementations
+are unchanged. Regression vectors cover each tier boundary ±1 atom and identical
+allocation matrices for all four destination chains.
+
+The independent review identified recovery/cutover issues. Regression tests
+reproduced each before the fix:
+
+- Previously sealed private source credit must name the canonical Base asset;
+  old Monad credit cannot be relabeled during portable replay.
+- Restoring an ordinary Earn payout reuses the existing private intent validator;
+  an authentic old-asset spending payload is rejected before submission.
+- Native legacy Earn source proof independently binds the original public Monad
+  asset, chain and token while its private token binds Base collateral.
+- Android route success is monotonic across later pending responses and history
+  merge; awaiting finality cannot add approval or resend a successful child.
+- Any exact saved group's sealed member proves prior admission. An untouched
+  receiver still gets its own fresh zero/reference; a sibling's baseline is
+  never copied. Both hosts can resume interrupted multireceiver preparation
+  after new admission is disabled.
+- Missing iOS restore RPC coverage stays unknown. The existing bounded range
+  through index 50 is reserved, preserving backup high-water marks and avoiding
+  receiver reuse. Later portfolio reads can rediscover the balances.
+- Public Monad USDC's address on another chain does not gain dollar-parity
+  fallback valuation. Private Base and public Base remain separate rows.
+
+Verified local checks after the fixes:
+
+- Mobile: **1,213 tests in 116 suites passed with coverage**. Statement/branch/
+  function/line coverage: **85.05% / 82.66% / 85.86% / 87.43%**. TypeScript,
+  Prettier and lint passed; Android and iOS Hermes exports completed.
+- Backend: **581 passed, 13 optional skips, zero failures** (594 total), using
+  `npm --prefix backend test -- --test-concurrency=1` with local loopback access.
+  Typechecks, build and offline/native gas-policy checks passed. A preceding
+  run during concurrent native/export work hit the unchanged two-second
+  leftover-handle shutdown fixture deadline; no timeout or source was weakened.
+- Rust 1.94.1: **309 passed**, with the explicit native-fixture exporter ignored
+  during the ordinary suite. All-target Clippy with warnings denied passed;
+  formatting passed. Fresh synthetic Base native recovery fixtures were produced
+  through the real test signer/state transitions. Historical signed fixtures
+  remain unchanged and provide old-private-state rejection controls.
+- Android: **665 Debug and 665 Release tests passed** across 97 suites per
+  variant, zero skips/errors/failures. The arm64 debug APK assembled; APK v2
+  signature and 16 KiB ZIP alignment verified, with the active stored-signer
+  library present. The initial isolated-worktree build lacked its standard debug
+  keystore path; an ignored local link restored that build prerequisite.
+- Swift: **144 portable XCTest cases passed** against the rebuilt Rust host
+  library. The iPhoneOS 18.4 SDK maintained-host typecheck and Expo Swift frontend
+  parse passed. Fresh device and simulator release cores were packaged into the
+  local XCFramework; both archive digests match their Cargo outputs. Both SDKs
+  typechecked against regenerated bindings. Full simulator/app qualification
+  remains separate.
+
+At initial feature verification, Expo Doctor was **19/21**. The remote Expo schema
+request failed (`ECONNRESET`; the sandboxed attempt reported `ENOTFOUND exp.host`).
+The package pins at that revision were below the SDK's recommended patch
+versions: Expo 57.0.33 vs 57.0.34, dev-client 57.0.21 vs 57.0.22, splash-screen
+57.0.11 vs 57.0.12. `npm run check` therefore stopped at Doctor; the full coverage
+suite was executed separately. Dependencies were not upgraded in this scoped
+feature change. The SDK health follow-up above supersedes this Doctor result.
+
+The iOS simulator test script cannot enumerate an iPhone simulator because
+CoreSimulatorService is unavailable. The repository's iOS registration check
+also lacks generated app CocoaPods support files. Current Expo autolinking and
+temporary provider generation select only `GizuStoredSigner`; the installed
+CocoaPods graph remains unverified. Portable XCTest and SDK host checks do not
+establish a full Expo app or device ceremony. Live provider quotes at exact
+execution bounds, funded delivery, private-read/passkey behavior, killed-process
+recovery on devices and deployed storage remain release qualification.
+
+Do not deploy this cutover until old private balances/open operations are
+resolved and matching backend/native builds are ready. Preserve the recovery
+key and signed journals; no automatic data wipe or compatibility relabel exists.
+The branch/worktree are retained for review; no integration or release is
+implicit in these local checks.
+
 ## Avalanche funding verification (2026-11-30)
 
 Implemented on `feat/funding-expansion` after pulling main `45461ee` and merging

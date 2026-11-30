@@ -44,7 +44,7 @@ internal fun validateMinimumReturnObservation(
   )
   check(row.getString("depositAddress").equals(expected.getString("depositAddress"), true))
   check(row.getString("transactionHash").equals(expected.getString("transactionHash"), true))
-  check(row.getString("assetId") == EARN_MONAD_ASSET)
+  check(row.getString("assetId") == EARN_PRIVATE_ASSET)
   for (field in
     listOf("creditedAtoms", "settlementEnvelope", "sourceCreditEnvelope", "sourceCredit")) check(
     !row.has(field)

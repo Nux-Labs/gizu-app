@@ -76,8 +76,8 @@ test("an asset is one logo/value row and tapping it reveals the holding details"
     ownedAssets: [
       {
         assetId: "private",
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         symbol: "USDC (private)",
         decimals: 6,
         balanceAtoms: null,
@@ -114,16 +114,16 @@ test("an asset is one logo/value row and tapping it reveals the holding details"
   ).toBeNull();
   fireEvent.press(screen.getByRole("button", { name: "USDC (private) holding details" }));
   expect(screen.getByText("2.43 USDC (private)")).toBeVisible();
-  expect(screen.getByText("Chain 143")).toBeVisible();
+  expect(screen.getByText("Chain 8453")).toBeVisible();
   fireEvent.press(screen.getByRole("button", { name: "USDC (private) holding details" }));
-  expect(screen.queryByText("Chain 143")).toBeNull();
+  expect(screen.queryByText("Chain 8453")).toBeNull();
 });
 
 test("Home can unlock an expired private read and refresh the authenticated private amount", async () => {
   const privateAsset = {
-    assetId: "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
-    chainId: 143,
-    token: "confidential:monad-usdc",
+    assetId: "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+    chainId: 8453,
+    token: "confidential:base-usdc",
     symbol: "USDC (private)",
     decimals: 6,
     balanceAtoms: null,
@@ -196,8 +196,8 @@ test("Home includes public USDC, observed private USDC and unpriced USDG in one 
       {
         ...row,
         assetId: "private-usdc",
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         symbol: "USDC (private)",
         balanceAtoms: null,
         observedAtoms: "2430000",

@@ -4,6 +4,7 @@ import org.json.JSONObject
 
 /** Installed native implementation; backend admission separately controls new starts. */
 internal const val NATIVE_FUNDING_CONTRACT_VERSION = 3
+internal const val CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION = 2
 internal val NATIVE_FUNDING_CHAIN_IDS = listOf(143, 8453, 42161, 43114)
 internal val NATIVE_FUNDING_TRANSPORTS
   get() =
@@ -44,6 +45,19 @@ internal fun enabledFundingChains(
     }
   }
   return chains.filter { it in nativeChains }
+}
+
+/** New cashouts require both an explicit withdrawal contract and negotiated funding admission. */
+internal fun enabledWithdrawalChains(status: Int, body: String): List<Int> {
+  check(status == 200) { "Withdrawal availability could not be checked" }
+  val chains = enabledFundingChains(status, body)
+  check(
+    JSONObject(body).opt("confidentialWithdrawalContractVersion") ==
+      CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION
+  ) {
+    "Confidential withdrawal contract is unavailable"
+  }
+  return chains.onEach { fundingNetwork(it) }
 }
 
 /** Funding origins alone never qualify the separate Ethereum private-funded payout boundary. */

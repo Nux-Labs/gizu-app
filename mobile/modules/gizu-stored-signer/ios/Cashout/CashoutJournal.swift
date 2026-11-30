@@ -9,11 +9,21 @@ internal struct CashoutSource: Codable, Equatable {
 }
 
 internal struct CashoutProposal: Codable, Equatable {
+  var version = FundingCapabilities.confidentialWithdrawalContractVersion
+  let destinationChainId: Int
   var operationId: String
   var amountAtoms: String
   var sources: [CashoutSource]
   var recipientIndices: [UInt32]
   var weightsBps: [UInt32]
+
+  func requireDestination(_ quote: [String: Any], recipient: String) throws {
+    let token = try fundingUsdc(destinationChainId)
+    try require(
+      try CashoutJSON.uint(quote, "destinationChainId") == UInt64(destinationChainId)
+        && CashoutJSON.string(quote, "destinationToken").lowercased() == token
+        && CashoutJSON.string(quote, "destinationRecipient").lowercased() == recipient.lowercased())
+  }
 }
 
 internal struct CashoutPlan: Codable, Equatable {
@@ -83,6 +93,8 @@ internal struct CashoutRecord: Codable, Equatable {
     let state = Self.status(children)
     return [
       "walletId": walletId, "operationId": operationId, "revision": revision,
+      "destinationChainId": plan.proposal.destinationChainId,
+      "destinationToken": try fundingUsdc(plan.proposal.destinationChainId),
       "amountAtoms": plan.proposal.amountAtoms,
       "minimumDestinationAtoms": try earnAmountSum(values: children.map(\.minimumDestinationAtoms)),
       "receivedAtoms": try earnAmountSum(values: children.map(\.receivedAtoms)),

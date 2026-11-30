@@ -4,7 +4,7 @@ import { encodeAbiParameters, toHex } from "viem";
 import { EarnExitSnapshot } from "../../../src/adapters/earn/exit-snapshot.ts";
 import { ROBINHOOD_PROFILE } from "../../../src/adapters/earn/robinhood-vault.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
 const now = Date.parse("2026-09-30T10:00:00Z"),
@@ -48,10 +48,10 @@ test("real read-only transport pins every contract/balance read then canonically
             priceUpdatedAt: new Date(now).toISOString(),
           },
           {
-            assetId: monadUsdcAssetId,
-            blockchain: "monad",
+            assetId: privateUsdcAssetId,
+            blockchain: "base",
             decimals: 6,
-            contractAddress: "0x754704Bc059F8C67012fEd69BC8A327a5aafb603",
+            contractAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
             price: "1",
             priceUpdatedAt: new Date(now).toISOString(),
           },

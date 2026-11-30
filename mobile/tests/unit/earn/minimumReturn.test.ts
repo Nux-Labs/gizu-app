@@ -2,7 +2,7 @@ import { parseSponsoredOperations } from "@/domain/earn/sourceFunding";
 import { parseLiquidityOperations } from "@/domain/earn/ethereumLiquidity";
 import { assertReturnCredits } from "@/domain/earn/exitCompletion";
 import { payoutRequest, parsePayoutOperations } from "@/domain/earn/privatePayout";
-import { monadConfidentialUsdcAssetId, type EarnIntent } from "@/domain/earn/types";
+import { privateUsdcAssetId, type EarnIntent } from "@/domain/earn/types";
 import { hoodIntent } from "../../support/robinhoodEarn";
 import { returnRow } from "../../support/exitCompletion";
 
@@ -10,7 +10,7 @@ const receipt = () => ({
   operationId: "return_1",
   revision: 1,
   confidentialAddress: hoodIntent.confidentialAddress,
-  assetId: monadConfidentialUsdcAssetId,
+  assetId: privateUsdcAssetId,
   depositAddress: "0x" + "9".repeat(40),
   transactionHash: returnRow().transactionHash,
   verifiedMinimumAtoms: "899000",
@@ -139,7 +139,7 @@ test("legacy exact return remains supported without a minimum receipt", () => {
       operationId: "return_1",
       authenticated: true,
       operationScoped: true,
-      assetId: monadConfidentialUsdcAssetId,
+      assetId: privateUsdcAssetId,
       confidentialAddress: ethereum.confidentialAddress,
       status: "credited",
       creditedAtoms: "899000",

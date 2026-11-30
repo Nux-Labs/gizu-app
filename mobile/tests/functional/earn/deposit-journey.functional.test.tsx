@@ -86,8 +86,8 @@ function setup(
       ownedAssets: [
         {
           assetId: "private-usdc",
-          chainId: 143,
-          token: "confidential:monad-usdc",
+          chainId: 8453,
+          token: "confidential:base-usdc",
           symbol: "USDC (private)",
           decimals: 6,
           balanceAtoms: null,

@@ -1,5 +1,6 @@
 package io.gizu.storedwallet.swap
 
+import io.gizu.storedwallet.PRIVATE_USDC_ASSET
 import io.gizu.storedwallet.fundingNetwork
 import java.math.BigInteger
 import org.json.JSONArray
@@ -281,9 +282,7 @@ internal class SwapFundingBatch private constructor(val json: JSONObject) {
       check(json.getString("fundingBatchId").matches(Regex("[A-Za-z0-9_-]{1,128}")))
       check(json.getString("walletId").isNotBlank() && json.getString("generation").isNotBlank())
       check(json.getString("confidentialAccount").matches(Regex("0x[0-9a-fA-F]{40}")))
-      check(
-        json.getString("privateAsset") == "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
-      )
+      check(json.getString("privateAsset") == PRIVATE_USDC_ASSET)
       val budget = checkedAtoms(json.getString("originalBudgetAtoms"), positive = true)
       val approved = checkedAtoms(json.getString("approvedExistingPrivateAtoms"))
       val children = json.getJSONArray("children")

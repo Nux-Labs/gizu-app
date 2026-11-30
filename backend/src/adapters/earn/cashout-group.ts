@@ -23,6 +23,13 @@ export const cashoutGroupSchema = z
       .object({
         proposal: z
           .object({
+            version: z.literal(2),
+            destinationChainId: z.union([
+              z.literal(143),
+              z.literal(8453),
+              z.literal(42161),
+              z.literal(43114),
+            ]),
             operationId: z.string().regex(/^[-a-zA-Z0-9_]{1,96}$/),
             amountAtoms: amount,
             sources: z
@@ -104,6 +111,6 @@ export function cashoutGroup(value: unknown) {
 export type CashoutGroup = ReturnType<typeof cashoutGroup>;
 export const cashoutGroupId = (g: CashoutGroup) =>
   createHash("sha256")
-    .update("gizu-cashout-group:v1\0")
+    .update("gizu-cashout-group:v2\0")
     .update(JSON.stringify(g))
     .digest("hex");

@@ -55,7 +55,9 @@ pub const ARBITRUM_USDC: Address = address!("0xaf88d065e77c8cC2239327C5EDb3A4322
 pub const AVALANCHE_CHAIN_ID: u64 = 43114;
 pub const AVALANCHE_RPC: &str = "https://api.avax.network/ext/bc/C/rpc";
 pub const AVALANCHE_USDC: Address = crate::source_permit::TOKEN;
-pub const PRIVATE_USDC_ASSET: &str = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+pub const PRIVATE_USDC_ASSET: &str =
+    "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
+pub const MONAD_USDC_ASSET: &str = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
 
 #[derive(Clone, Copy)]
 pub struct FundingSourceConfig {
@@ -69,7 +71,7 @@ pub struct FundingSourceConfig {
 /// Exact funding sources; unrelated EVM tokens and action destination chains are not admitted.
 pub fn funding_source(chain_id: u64) -> Option<FundingSourceConfig> {
     let (usdc, origin_asset, rpc) = match chain_id {
-        MONAD_CHAIN_ID => (MONAD_USDC, PRIVATE_USDC_ASSET, MONAD_RPC),
+        MONAD_CHAIN_ID => (MONAD_USDC, MONAD_USDC_ASSET, MONAD_RPC),
         BASE_CHAIN_ID => (
             BASE_USDC,
             "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",

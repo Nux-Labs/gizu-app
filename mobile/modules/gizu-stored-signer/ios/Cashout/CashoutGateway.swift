@@ -75,15 +75,20 @@ internal final class NativeCashoutGateway: NSObject, CashoutGateway, URLSessionT
     try await post("submit", ["signedData": CashoutJSON.object(signed)])
   }
   func status(_ row: CashoutRecord, recipients: [String]) async throws -> [String: Any] {
+    try require(recipients.count == row.plan.proposal.recipientIndices.count)
+    let domain = row.plan.proposal.destinationChainId
+    let token = try fundingUsdc(domain)
     let group: [String: Any] = [
       "plan": try CashoutJSON.object(EarnValues.json(row.plan)), "recipients": recipients,
     ]
     let children: [Any] = try row.children.map { child in
       guard let signed = child.signedData else { return NSNull() }
       guard let prepared = child.preparedText else { throw WalletFailure.invalid }
+      try require(recipients.indices.contains(child.plan.slot))
+      let quote = try CashoutJSON.object(prepared)
+      try row.plan.proposal.requireDestination(quote, recipient: recipients[child.plan.slot])
       var proof: [String: Any] = [
-        "recoveryEnvelope": try CashoutJSON.string(
-          CashoutJSON.object(prepared), "recoveryEnvelope"),
+        "recoveryEnvelope": try CashoutJSON.string(quote, "recoveryEnvelope"),
         "submittedIntent": try CashoutJSON.object(signed),
       ]
       if let hash = child.intentHash { proof["intentHash"] = hash }
@@ -158,7 +163,7 @@ internal final class NativeCashoutGateway: NSObject, CashoutGateway, URLSessionT
           for receipt in reported {
             let hash = try EarnValues.hash(CashoutJSON.string(receipt, "transactionHash"))
             let index = try CashoutJSON.uint(receipt, "logIndex")
-            try require(events.insert("\(hash):\(index)").inserted)
+            try require(events.insert("\(domain):\(token):\(hash):\(index)").inserted)
             let matching = confirmed.filter { $0.transactionHash == hash && $0.logIndex == index }
             try require(matching.count == 1)
             let exact = matching[0]

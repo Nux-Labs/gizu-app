@@ -11,7 +11,7 @@ import {
   type ReadAuthentication,
 } from "./confidential-balance.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "./assets.ts";
@@ -98,7 +98,7 @@ export class MinimumReturnVerifier {
       .digest("hex");
   }
   private accountKey(signer: string) {
-    return this.digest("account", [signer.toLowerCase(), monadUsdcAssetId]);
+    return this.digest("account", [signer.toLowerCase(), privateUsdcAssetId]);
   }
   private async durable<T>(
     work: (store: MinimumReturnStore) => Promise<T>,
@@ -201,7 +201,7 @@ export class MinimumReturnVerifier {
     );
     if (
       !same(baseline.confidentialAddress, signer) ||
-      baseline.assetId !== monadUsdcAssetId ||
+      baseline.assetId !== privateUsdcAssetId ||
       baseline.authenticated !== true ||
       baseline.operationScoped !== false ||
       !quantity(baseline.available) ||
@@ -224,7 +224,7 @@ export class MinimumReturnVerifier {
       refundOwner: expected.sourceOwner,
       confidentialAccount: signer,
       originAsset: expected.originAsset,
-      destinationAsset: monadUsdcAssetId,
+      destinationAsset: privateUsdcAssetId,
       amountAtoms: expected.amountAtoms,
       minimumCreditAtoms: expected.minimumCreditAtoms,
       chainId,
@@ -265,7 +265,7 @@ export class MinimumReturnVerifier {
       operationId: expected.operationId,
       revision: expected.revision,
       confidentialAddress: signer,
-      assetId: monadUsdcAssetId,
+      assetId: privateUsdcAssetId,
       depositAddress: expected.depositAddress,
       transactionHash: expected.transactionHash,
       timestampMs: this.now(),

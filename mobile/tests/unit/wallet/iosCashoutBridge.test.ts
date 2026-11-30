@@ -37,6 +37,7 @@ test("iOS exposes cashout only when the native build advertises it", async () =>
     getStoredConfidentialWithdrawalSigner()!.prepareConfidentialWithdrawal({
       walletId: "wallet",
       amountAtoms: "1000000",
+      destinationChainId: 143,
     }),
   ).rejects.toThrow();
   expect(native.prepareConfidentialWithdrawal).not.toHaveBeenCalled();
@@ -47,7 +48,11 @@ test("iOS delegates all cashout actions without exposing native signing details"
   const signer = getStoredConfidentialWithdrawalSigner()!;
   const operation = { walletId: "wallet", operationId: "cashout_1" };
   await signer.getConfidentialWithdrawal("wallet");
-  await signer.prepareConfidentialWithdrawal({ walletId: "wallet", amountAtoms: "1000000" });
+  await signer.prepareConfidentialWithdrawal({
+    walletId: "wallet",
+    amountAtoms: "1000000",
+    destinationChainId: 143,
+  });
   await signer.executeConfidentialWithdrawal({ ...operation, revision: 2 });
   await signer.resumeConfidentialWithdrawal(operation);
   await signer.cancelConfidentialWithdrawal(operation);
@@ -55,6 +60,7 @@ test("iOS delegates all cashout actions without exposing native signing details"
   expect(native.prepareConfidentialWithdrawal).toHaveBeenCalledWith({
     walletId: "wallet",
     amountAtoms: "1000000",
+    destinationChainId: 143,
   });
   expect(native.executeConfidentialWithdrawal).toHaveBeenCalledWith({ ...operation, revision: 2 });
   expect(native.resumeConfidentialWithdrawal).toHaveBeenCalledWith(operation);

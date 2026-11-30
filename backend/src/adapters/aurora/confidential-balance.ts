@@ -1,4 +1,4 @@
-import { monadUsdcAssetId } from "./assets.ts";
+import { privateUsdcAssetId } from "./assets.ts";
 import { auroraApi } from "./http.ts";
 import { base58 } from "@scure/base";
 import { bytesToHex, verifyMessage, type Address } from "viem";
@@ -61,8 +61,8 @@ export class ConfidentialBalance {
       stage = "registry";
       const registry = await auroraApi(this.key, fetcher, "tokens/{key}");
       if (!Array.isArray(registry.tokens)) throw new Error("Missing registry");
-      const matches = registry.tokens.map(record).filter(t => t.blockchain === "monad" && t.symbol === "USDC" && t.decimals === 6 && typeof t.contractAddress === "string" && t.contractAddress.toLowerCase() === "0x754704bc059f8c67012fed69bc8a327a5aafb603");
-      if (matches.length !== 1 || typeof matches[0]!.assetId !== "string" || matches[0]!.assetId !== monadUsdcAssetId) throw new Error("Ambiguous private asset");
+      const matches = registry.tokens.map(record).filter(t => t.blockchain === "base" && t.symbol === "USDC" && t.decimals === 6 && typeof t.contractAddress === "string" && t.contractAddress.toLowerCase() === "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+      if (matches.length !== 1 || typeof matches[0]!.assetId !== "string" || matches[0]!.assetId !== privateUsdcAssetId) throw new Error("Ambiguous private asset");
       const assetId = matches[0]!.assetId;
       stage = "balances";
       // Aurora's tokenIds filter omitted a funded private entry on October 13, 2026, so select locally

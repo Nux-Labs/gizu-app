@@ -1,6 +1,6 @@
 import { hoodIntent } from "./robinhoodEarn";
 import type { SponsoredOperation } from "@/domain/earn/sourceFunding";
-import { monadConfidentialUsdcAssetId } from "@/domain/earn/types";
+import { privateUsdcAssetId } from "@/domain/earn/types";
 export function minimumReturnRow(): SponsoredOperation {
   const { creditedAtoms: _credit, ...row } = returnRow();
   return {
@@ -12,7 +12,7 @@ export function minimumReturnRow(): SponsoredOperation {
       operationId: row.operationId,
       revision: 1,
       confidentialAddress: hoodIntent.confidentialAddress,
-      assetId: monadConfidentialUsdcAssetId,
+      assetId: privateUsdcAssetId,
       depositAddress: "0x" + "9".repeat(40),
       transactionHash: row.transactionHash!,
       verifiedMinimumAtoms: "899000",

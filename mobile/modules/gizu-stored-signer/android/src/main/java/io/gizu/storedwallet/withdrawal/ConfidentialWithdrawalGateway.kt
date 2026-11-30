@@ -39,7 +39,7 @@ internal interface CashoutGateway {
 
 internal class NativeCashoutGateway(
   private val auth: suspend (JSONObject) -> JSONObject,
-  private val rpc: TransferRpc = EarnSponsoredChainRpc(143),
+  private val rpc: TransferRpc? = null,
   private val route: String = "cashout",
   private val transport: suspend (String, JSONObject) -> JSONObject = { path, body ->
     JSONObject(
@@ -82,11 +82,14 @@ internal class NativeCashoutGateway(
     anchor: String?,
   ): JSONObject {
     check(route == "cashout")
+    val proposal = group.getJSONObject("plan").getJSONObject("proposal")
+    val policy = GroupReceiptChainPolicy.finalized(cashoutDestination(proposal))
     val body =
       JSONObject().put("group", group).put("childIndex", index).put("signedData", auth(source))
     if (anchor != null) body.put("anchor", anchor)
     return post("group-prepare", body).also {
       check(it.toString().toByteArray().size <= 262144)
+      policy.requireDestination(it)
       it.put("leg", "withdrawal")
     }
   }
@@ -94,20 +97,22 @@ internal class NativeCashoutGateway(
   override suspend fun groupStatus(row: JSONObject, group: JSONObject): JSONObject {
     check(route == "cashout")
     val children = row.getJSONArray("children").objects()
-    val sources =
-      group.getJSONObject("plan").getJSONObject("proposal").getJSONArray("sources").objects()
+    val proposal = group.getJSONObject("plan").getJSONObject("proposal")
+    val policy = GroupReceiptChainPolicy.finalized(cashoutDestination(proposal))
+    val destinationRpc = rpc ?: EarnSponsoredChainRpc(policy.chainId)
+    val sources = proposal.getJSONArray("sources").objects()
     val signed =
       JSONArray(
         children.map { c ->
           if (!c.has("signedData")) JSONObject.NULL
-          else
+          else {
+            val prepared = JSONObject(c.getString("preparedText"))
+            policy.requireDestination(prepared)
             JSONObject()
-              .put(
-                "recoveryEnvelope",
-                JSONObject(c.getString("preparedText")).getString("recoveryEnvelope"),
-              )
+              .put("recoveryEnvelope", prepared.getString("recoveryEnvelope"))
               .put("submittedIntent", JSONObject(c.getString("signedData")))
               .also { if (c.has("intentHash")) it.put("intentHash", c.getString("intentHash")) }
+          }
         }
       )
     suspend fun request(hints: JSONArray): JSONObject {
@@ -180,10 +185,11 @@ internal class NativeCashoutGateway(
             .put("complete", true)
         } else
           scanCashoutGroupReceipts(
-            rpc,
+            destinationRpc,
             references[slot],
             row.optJSONArray("groupScan")?.optJSONObject(slot) ?: JSONObject(),
             eventTopic,
+            policy,
           )
       )
     }
@@ -212,7 +218,13 @@ internal class NativeCashoutGateway(
         val confirmed = mutableListOf<JSONObject>()
         val hashes = hints.getJSONArray(slot)
         for (i in 0 until hashes.length()) confirmed.addAll(
-          confirmCashoutGroupReceipts(rpc, references[slot], hashes.getString(i), eventTopic)
+          confirmCashoutGroupReceipts(
+            destinationRpc,
+            references[slot],
+            hashes.getString(i),
+            eventTopic,
+            policy,
+          )
         )
         fixedReceipts[slot]?.let { fixed ->
           check(confirmed.size == fixed.size)
@@ -291,6 +303,7 @@ internal class NativeCashoutGateway(
     usedReceipts: Set<String>,
   ): JSONObject {
     val prepared = JSONObject(child.getString("preparedText"))
+    val destinationRpc = rpc ?: EarnSponsoredChainRpc(143)
     val request =
       JSONObject()
         .put("signedData", auth(source))
@@ -321,7 +334,7 @@ internal class NativeCashoutGateway(
       }
       val scan =
         scanNativePayoutTransfersExcluding(
-          rpc,
+          destinationRpc,
           reference,
           child.optString(
             "nextScanBlock",
@@ -344,7 +357,7 @@ internal class NativeCashoutGateway(
         receipt.getString("transactionHash") + ":" + receipt.getInt("logIndex") !in usedReceipts
       )
       confirmNativePayoutReceipt(
-        rpc,
+        destinationRpc,
         prepared,
         receipt.getString("transactionHash"),
         result.getString("receivedAtoms"),

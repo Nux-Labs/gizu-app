@@ -13,6 +13,7 @@ import { ConfidentialSettlement } from "../../../src/adapters/aurora/settlement.
 import { EarnRecoveryEnvelope } from "../../../src/adapters/earn/recovery-envelope.ts";
 import {
   monadUsdcAssetId,
+  privateUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
@@ -79,7 +80,7 @@ function setup(
                   balances: [
                     {
                       source: "private",
-                      tokenId: monadUsdcAssetId,
+                      tokenId: privateUsdcAssetId,
                       available: balance,
                     },
                   ],
@@ -87,12 +88,12 @@ function setup(
               : {
                   tokens: [
                     {
-                      assetId: monadUsdcAssetId,
-                      blockchain: "monad",
+                      assetId: privateUsdcAssetId,
+                      blockchain: "base",
                       symbol: "USDC",
                       decimals: 6,
                       contractAddress:
-                        "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+                        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
                     },
                   ],
                 },
@@ -115,7 +116,7 @@ function setup(
     confidentialAccount: C,
     refundOwner: owner,
     originAsset,
-    destinationAsset: monadUsdcAssetId,
+    destinationAsset: privateUsdcAssetId,
     amountAtoms: "1000000",
     minimumCreditAtoms: "990000",
     maximumCreditAtoms: "995000",
@@ -210,7 +211,7 @@ for (const origin of [
       baselineEnvelope: baseline.baselineEnvelope,
     };
     const credited = await f.service().read(signed, expected);
-    assert.equal(credited.assetId, monadUsdcAssetId);
+    assert.equal(credited.assetId, privateUsdcAssetId);
     assert.equal(credited.creditedAtoms, "995000");
     assert.equal(credited.status, "credited");
     assert.ok(!f.calls.some((path) => path.includes("history")));
@@ -298,7 +299,7 @@ function exactHistory(originAsset = monadUsdcAssetId): Record<string, unknown> {
     createdAt: new Date(now - 10000).toISOString(),
     depositAddress: deposit,
     originAsset,
-    destinationAsset: monadUsdcAssetId,
+    destinationAsset: privateUsdcAssetId,
     recipient: C,
     refundTo: owner,
     amountInFormatted:
@@ -311,6 +312,7 @@ function exactHistory(originAsset = monadUsdcAssetId): Record<string, unknown> {
 test("better execution requires exact authenticated route history and survives consumed-balance replay", async () => {
   for (const origin of [
     monadUsdcAssetId,
+    privateUsdcAssetId,
     ethereumUsdcAssetId,
     robinhoodUsdgAssetId,
     "nep141:eth.omft.near",
@@ -538,7 +540,7 @@ test("settlement checks log only route status, balance entry kinds and credit cl
     signed = await auth(),
     baseline = await f.service().baseline(signed),
     expected = { ...f.expected, baselineEnvelope: baseline.baselineEnvelope };
-  const wrapped = "imt:" + "ab".repeat(32) + ":" + monadUsdcAssetId;
+  const wrapped = "imt:" + "ab".repeat(32) + ":" + privateUsdcAssetId;
   const fetcher: typeof fetch = async (url) => {
     const path = String(url);
     const body = path.includes("authenticate")
@@ -551,19 +553,19 @@ test("settlement checks log only route status, balance entry kinds and credit cl
                 ? [
                     {
                       source: "private",
-                      tokenId: monadUsdcAssetId,
+                      tokenId: privateUsdcAssetId,
                       available: "100",
                     },
                   ]
                 : [
                     {
                       source: "private",
-                      tokenId: monadUsdcAssetId,
+                      tokenId: privateUsdcAssetId,
                       available: "100",
                     },
                     {
                       source: "public",
-                      tokenId: monadUsdcAssetId,
+                      tokenId: privateUsdcAssetId,
                       available: "995000",
                     },
                     {
@@ -576,11 +578,11 @@ test("settlement checks log only route status, balance entry kinds and credit cl
           : {
               tokens: [
                 {
-                  assetId: monadUsdcAssetId,
-                  blockchain: "monad",
+                  assetId: privateUsdcAssetId,
+                  blockchain: "base",
                   symbol: "USDC",
                   decimals: 6,
-                  contractAddress: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+                  contractAddress: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
                 },
               ],
             };
@@ -619,12 +621,10 @@ test("Avalanche private credit requires a bound canonical source proof before an
     baseline = await f.service().baseline(signed);
   f.setBalance("995100");
   await assert.rejects(
-    f
-      .service()
-      .read(signed, {
-        ...f.expected,
-        baselineEnvelope: baseline.baselineEnvelope,
-      }),
+    f.service().read(signed, {
+      ...f.expected,
+      baselineEnvelope: baseline.baselineEnvelope,
+    }),
     /source|permit|origin/i,
   );
   assert.ok(!f.calls.some((path) => path.includes("history")));
@@ -692,15 +692,27 @@ test("Avalanche receipt gate leaves pending source uncredited then seals only bo
   assert.equal(proof.creditedAtoms, "995000");
   assert.ok(!f.calls.some((path) => path.includes("history")));
   await assert.rejects(
-    f
-      .service()
-      .read(signed, {
-        ...expected,
-        sourceProof: {
-          ...sourceProof,
-          prepared: { ...sourceProof.prepared, principalAtoms: "1000001" },
-        },
-      }),
+    f.service().read(signed, {
+      ...expected,
+      sourceProof: {
+        ...sourceProof,
+        prepared: { ...sourceProof.prepared, principalAtoms: "1000001" },
+      },
+    }),
   );
   await assert.rejects(f.service().read(signed, expected, true));
+});
+
+test("retired private collateral in an authentic saved source credit cannot become Base credit", async () => {
+  const f=setup(), envelopes=new EarnRecoveryEnvelope(key);
+  const oldBalance={confidentialAddress:C,assetId:monadUsdcAssetId,available:"100",timestampMs:now,authenticated:true,operationScoped:false};
+  const oldQuote=envelopes.open("native-quote",f.expected.quoteEnvelope) as any;
+  oldQuote.quote.destinationAsset=monadUsdcAssetId;
+  oldQuote.settlement.destinationAsset=monadUsdcAssetId;
+  const expected={...f.expected,baselineEnvelope:envelopes.seal("private-balance",oldBalance),quoteEnvelope:envelopes.seal("native-quote",oldQuote)};
+  const binding=Object.fromEntries(Object.entries(expected).filter(([k])=>k!=="revision").sort(([a],[b])=>a.localeCompare(b)));
+  const proof={operationId:expected.operationId,revision:expected.revision,confidentialAddress:C,assetId:monadUsdcAssetId,depositAddress:deposit,transactionHash:tx,timestampMs:now,authenticated:true,operationScoped:true,creditedAtoms:"995000",status:"credited",verification:"balance-delta-v1"};
+  const settlementEnvelope=envelopes.seal("source-credit",{binding,proof});
+  await assert.rejects(f.service().read(await auth(),{...expected,settlementEnvelope}));
+  assert.equal(f.calls.length,0);
 });

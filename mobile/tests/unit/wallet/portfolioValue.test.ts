@@ -1,5 +1,6 @@
 import {
   portfolioValue,
+  portfolioAssetValue,
   portfolioUsdcBalance,
   portfolioPublicUsdcAtoms,
   portfolioAvailableUsdcAtoms,
@@ -93,8 +94,8 @@ function fundingSnapshot() {
     },
     ownedAssets: [
       asset({
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         balanceAtoms: "2000000",
         observedAtoms: "2000000",
         valueUsdcAtoms: "2000000",
@@ -217,8 +218,8 @@ test.each([
     };
     value.ownedAssets = [
       asset({
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         balanceAtoms: "9900000",
         observedAtoms: "9900000",
         valueUsdcAtoms: "9900000",
@@ -238,7 +239,7 @@ test("deduplicates canonical contracts across aliases and keeps confidential USD
       asset(),
       asset({ assetId: "alias", token: earnProfiles["robinhood-usdg"].token.toUpperCase() }),
       asset({ chainId: 143, token: usd, valueUsdcAtoms: "1000000" }),
-      asset({ chainId: 143, token: "confidential:monad-usdc", valueUsdcAtoms: "4000000" }),
+      asset({ chainId: 8453, token: "confidential:base-usdc", valueUsdcAtoms: "4000000" }),
     ],
     positions: [position(), position({ assetId: "alias-vault" })],
   };
@@ -290,8 +291,8 @@ test("the USD total retains observed private USDC and USDG when reads or prices 
     ownedAssets: [
       asset({ balanceAtoms: "150000", observedAtoms: "150000", valueUsdcAtoms: null }),
       asset({
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         balanceAtoms: null,
         observedAtoms: "2430000",
         complete: false,
@@ -422,8 +423,8 @@ test("vault routing binds the exact chain and pinned vault rather than token sym
 test("deposit USDC observations reuse public and private cash without including USDG or vault value", () => {
   const cash = asset({
     assetId: "private",
-    chainId: 143,
-    token: "confidential:monad-usdc",
+    chainId: 8453,
+    token: "confidential:base-usdc",
     balanceAtoms: null,
     observedAtoms: "2430000",
     complete: false,
@@ -446,4 +447,14 @@ test("deposit USDC observations reuse public and private cash without including 
   expect(
     portfolioUsdcBalance({ ...snapshot(), balanceComplete: false, totalAtoms: "0" }),
   ).toBeNull();
+});
+
+test("public Monad token address on Base cannot inherit stablecoin face valuation", () => {
+  const baseWrong = asset({
+    chainId: 8453,
+    token: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+    valueUsdcAtoms: null,
+  });
+  expect(portfolioAssetValue(baseWrong)).toBeNull();
+  expect(portfolioAssetValue({ ...baseWrong, chainId: 143 })).toBe("2000000");
 });

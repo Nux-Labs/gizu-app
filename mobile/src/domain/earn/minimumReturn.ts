@@ -1,4 +1,4 @@
-import { monadConfidentialUsdcAssetId, earnReturnAddress, type EarnIntent } from "./types";
+import { privateUsdcAssetId, earnReturnAddress, type EarnIntent } from "./types";
 import { earnAtoms, earnObject } from "./vaultExecution";
 
 /** Public native evidence of a minimum return, never an exact credit or spending allowance. */
@@ -77,7 +77,7 @@ export function parseMinimumReturn(
     r.revision >= row.revision ||
     (!same(r.confidentialAddress, intent.confidentialAddress) &&
       !same(r.confidentialAddress, earnReturnAddress(intent))) ||
-    r.assetId !== monadConfidentialUsdcAssetId ||
+    r.assetId !== privateUsdcAssetId ||
     typeof r.depositAddress !== "string" ||
     !/^0x[0-9a-f]{40}$/i.test(r.depositAddress) ||
     /^0x0{40}$/i.test(r.depositAddress) ||

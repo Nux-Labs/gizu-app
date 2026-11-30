@@ -15,6 +15,7 @@ import {
 } from "../../../src/adapters/earn/private-payout.ts";
 import {
   monadUsdcAssetId,
+  privateUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
@@ -29,7 +30,7 @@ const C = account.address.toLowerCase(),
   hold = "0x" + "55".repeat(20),
   invest = "0x" + "66".repeat(20),
   blockHash = "0x" + "77".repeat(32),
-  privateId = "imt:" + "88".repeat(32) + ":" + monadUsdcAssetId;
+  privateId = "imt:" + "88".repeat(32) + ":" + privateUsdcAssetId;
 const qualification = {
   protocolFeeBps: 2 as const,
   appFees: [{ recipient: "actual-provider.near", fee: 2 as const }],
@@ -116,6 +117,7 @@ function balanceAttestedSource<T extends { quoteId: string; revision: number }>(
       {
         binding: canonical,
         proof: {
+          assetId: privateUsdcAssetId,
           status: "credited",
           creditedAtoms: "995001",
           ...(operationHistory ? { verification: "operation-history-v1" } : {}),
@@ -199,7 +201,7 @@ function fixture(
             createdAt: new Date(now - 1000).toISOString(),
             depositAddress: sourceDeposit,
             originAsset: monadUsdcAssetId,
-            destinationAsset: monadUsdcAssetId,
+            destinationAsset: privateUsdcAssetId,
             recipient: C,
             refundTo: sourceOwner,
             amountInFormatted: "1",
@@ -729,7 +731,7 @@ function deliveredFixture(
           refundType: "CONFIDENTIAL_INTENTS",
           createdAt: new Date(now).toISOString(),
           depositAddress: "payout-1.near",
-          originAsset: monadUsdcAssetId,
+          originAsset: privateUsdcAssetId,
           destinationAsset:
             profileChainId === 4663
               ? robinhoodUsdgAssetId
@@ -855,7 +857,7 @@ test("balance-attested payouts prepare both legs and reconcile after restart wit
     "source-credit",
     {
       binding: canonical,
-      proof: { status: "credited", creditedAtoms: "995001" },
+      proof: { assetId: privateUsdcAssetId, status: "credited", creditedAtoms: "995001" },
     },
   );
   const newSource = { ...expected, settlementEnvelope };
@@ -1440,7 +1442,7 @@ test("history-free returned credit supports a fresh Monad withdrawal and finaliz
     "source-credit",
     {
       binding: canonical,
-      proof: { status: "credited", creditedAtoms: "995001" },
+      proof: { assetId: privateUsdcAssetId, status: "credited", creditedAtoms: "995001" },
     },
   );
   const p = await f.gateway.prepareWithdrawal({
@@ -1928,4 +1930,21 @@ test('payout admission reclaims all 512 expired operation slots and their credit
   await assert.rejects(f.gateway.prepare(next(),'capacity-extra'),(error:any)=>error.code==='EARN_PAYOUT_CAPACITY');
   f.advance(86401000);base.signedData=await readAuth(f.clock());
   const reclaimed=await f.gateway.prepare(next(),'capacity-extra');assert.equal(reclaimed.quote.operationId,'capacity_512');
+});
+
+test("a genuine previous-asset prepared payout cannot restore and submit retired private USDC",async()=>{
+  const f=fixture(),current=await f.gateway.prepare(await input());
+  const envelopes=new EarnRecoveryEnvelope("11".repeat(32));
+  const old=envelopes.open("private-payout",current.recoveryEnvelope) as any;
+  const message=JSON.parse(old.prepared.intent.payload);
+  const transfer=message.intents[0];
+  transfer.tokens={ ["imt:"+"88".repeat(32)+":"+monadUsdcAssetId]:old.prepared.quote.amountAtoms };
+  const payload=JSON.stringify(message);
+  old.prepared.intent.payload=payload;
+  old.prepared.quote.privateTokenId=Object.keys(transfer.tokens)[0];
+  old.prepared.quote.payloadHash=keccak256(toHex(payload));
+  const token=envelopes.seal("private-payout",old);
+  const submitted=f.calls.filter(p=>p.includes("/submit-intent/")).length;
+  await assert.rejects(f.restart().submit({operationId:old.request.operationId,revision:old.request.revision,leg:old.request.leg,quoteId:old.prepared.quote.quoteId,recoveryEnvelope:token,signedData:{standard:"erc191",payload,signature:await signature(payload)}}));
+  assert.equal(f.calls.filter(p=>p.includes("/submit-intent/")).length,submitted);
 });
