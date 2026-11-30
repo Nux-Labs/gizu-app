@@ -31,6 +31,8 @@ Instructions for running the delivered feature belong in
 
 ## Plans
 
+- [Avalanche funding](AVALANCHE_FUNDING.md): draft source-transport plan; unsigned Biconomy permit and Aurora preparation verified, funded/device acceptance pending.
+
 - [Landing-only AWS deployment](LANDING_AWS_DEPLOYMENT_PLAN.md): implemented S3/CloudFront/ACM architecture and delivery tooling; AWS deployment and networking complete.
 
 - [AWS production deployment plan](AWS_DEPLOYMENT_PLAN.md): superseded Lightsail proposal retained for architectural context; current deployment follows the linked landing and ECS/RDS guides.
