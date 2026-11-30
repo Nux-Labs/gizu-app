@@ -295,3 +295,39 @@ test.each([
     expect(await service.fundingAvailable!()).toBe(enabled);
   },
 );
+
+test("the deposit screen's parallel payout and funding-parent reads both load; writes stay exclusive", async () => {
+  const { native } = setup();
+  const parent = {
+    createEarnFundingParent: jest.fn(),
+    listEarnFundingParents: jest.fn().mockResolvedValue([]),
+    executeEarnFundingParent: jest.fn(),
+    resumeEarnFundingParent: jest.fn(),
+    reconcileEarnFundingParent: jest.fn(),
+    cancelEarnFundingParent: jest.fn(),
+    lock: jest.fn(),
+  };
+  const service = createEarnPayoutService(
+    () => native,
+    () => parent,
+  );
+  const listed = deferred<PayoutOperation[]>();
+  native.listEarnPrivatePayoutOperations.mockReturnValueOnce(listed.promise);
+  // Same order as useLegacyEthereumDeposit.load(): payout list first, funding parents alongside it.
+  const payouts = service.list(intent);
+  await expect(service.listFunding!(intent)).resolves.toEqual([]);
+  listed.resolve([]);
+  await expect(payouts).resolves.toEqual([]);
+
+  const planned = deferred<unknown>();
+  parent.createEarnFundingParent.mockReturnValueOnce(planned.promise);
+  const first = service.planFunding!(intent, "1000000").catch((error: unknown) => error);
+  await expect(service.planFunding!(intent, "1000000")).rejects.toThrow(
+    "Another confidential funding operation is running.",
+  );
+  await expect(service.listFunding!(intent)).resolves.toEqual([]);
+  expect(parent.createEarnFundingParent).toHaveBeenCalledTimes(1);
+  service.cancel();
+  planned.resolve({});
+  await first;
+});
