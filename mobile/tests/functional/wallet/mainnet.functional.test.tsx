@@ -370,6 +370,17 @@ test("private sale history requires a completed sale and the same verified priva
       walletId,
     ),
   ).toBeDefined();
+  // Confidential funding is recorded as a buy without a sale credit, in any phase.
+  for (const phase of ["CANCELLED", "COMPLETE"])
+    expect(
+      validateMainnetPortfolio(
+        {
+          ...snapshot,
+          history: [{ ...privateSale, direction: "buy", phase, privateCreditedAtoms: "0" }],
+        } as MainnetPortfolioSnapshot,
+        walletId,
+      ),
+    ).toBeDefined();
   for (const change of [
     { privateCreditedAtoms: undefined },
     { privateCreditedAtoms: "0" },

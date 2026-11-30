@@ -56,8 +56,13 @@ export function validateMainnetPortfolio(
       throw new Error("Invalid sale completion target");
     if (item.completionTarget !== "confidential") continue;
     const credit = atoms(item.privateCreditedAtoms ?? "");
+    // Multi-network funding also targets confidential cash and is recorded as a buy without a
+    // sale credit; only confidential sales may carry one, and it must reconcile.
+    if (item.direction !== "sell") {
+      if (credit !== 0n) throw new Error("Invalid private sale credit");
+      continue;
+    }
     if (
-      item.direction !== "sell" ||
       credit !== atoms(item.receivedAtoms) ||
       (item.phase === "COMPLETE" ? credit <= 0n : item.phase !== "CANCELLED" || credit !== 0n)
     )
