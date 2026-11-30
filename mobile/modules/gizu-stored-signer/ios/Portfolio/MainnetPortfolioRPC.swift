@@ -47,6 +47,7 @@ internal final class NativeMainnetPortfolioRPC: NSObject, MainnetPortfolioRPC,
     case robinhood = "https://rpc.mainnet.chain.robinhood.com"
     case base = "https://mainnet.base.org"
     case arbitrum = "https://arb1.arbitrum.io/rpc"
+    case avalanche = "https://api.avax.network/ext/bc/C/rpc"
   }
   private let network: Network
   private let post: ((Data) async throws -> Data)?

@@ -23,7 +23,7 @@ class MainnetPortfolioInvalidationTest {
     }
   }
 
-  private class Rpc : PortfolioRpc {
+  private class Rpc(private val chain: Int = 143) : PortfolioRpc {
     var balance = "0"
     var balanceReads = 0
     var fail = false
@@ -31,20 +31,52 @@ class MainnetPortfolioInvalidationTest {
     override suspend fun call(method: String, params: JSONArray): Any {
       check(!fail)
       return when (method) {
-        "eth_chainId" -> "0x8f"
+        "eth_chainId" -> "0x" + chain.toString(16)
         "eth_getBlockByNumber" ->
           JSONObject()
-            .put("number", if (params.getString(0) == "finalized") "0x64" else params.getString(0))
+            .put(
+              "number",
+              if (params.getString(0) in setOf("finalized", "latest")) "0x64"
+              else params.getString(0),
+            )
             .put("hash", "0x" + "a".repeat(64))
         "eth_getLogs" -> JSONArray()
         "eth_call" -> {
-          check(params.getJSONObject(0).getString("to").equals(MainnetPortfolio.USDC, true))
+          val expected =
+            if (chain == 43114) "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+            else MainnetPortfolio.USDC
+          check(params.getJSONObject(0).getString("to").equals(expected, true))
           balanceReads++
           "0x" + balance.toBigInteger().toString(16).padStart(64, '0')
         }
         else -> error(method)
       }
     }
+  }
+
+  @Test
+  fun avalancheNativeSourceCacheInvalidatesBeforeSignedReservationReleaseOnlyOnce() = runBlocking {
+    val sourceFile = File()
+    val ledgerFile = File()
+    val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    val rpc = Rpc(43114).apply { balance = "10000000" }
+    val owner = "0x" + "1".repeat(40)
+    fun sync() = mainnetUsdcBalanceSync(sourceFile, { key }, "wallet", rpc, 43114)
+    assertEquals("10000000", sync().read(listOf(owner), 100_000).balances[owner])
+    val ledger = FundingReservations(ledgerFile, { key }, "wallet", "generation") { 100_000L }
+    ledger.reserveOperation("permit-root", "swap", 0, owner, 1, "5000000", "10000000", 43114)
+    ledger.markSigned("permit-root")
+    var invalidations = 0
+    ledger.complete("permit-root") {
+      assertEquals("5000000", ledger.reservedAtoms(owner, 43114))
+      sync().invalidateConfirmedFunding(owner)
+      invalidations++
+    }
+    assertEquals("0", ledger.reservedAtoms(owner, 43114))
+    rpc.fail = true
+    assertNull(sync().read(listOf(owner), 100_001).balances[owner])
+    ledger.complete("permit-root") { invalidations++ }
+    assertEquals(1, invalidations)
   }
 
   @Test

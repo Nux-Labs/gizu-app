@@ -9,12 +9,15 @@ import {
   monadUsdcAssetId,
   baseUsdcAssetId,
   arbitrumUsdcAssetId,
+  avalancheUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "./assets.ts";
 import { auroraApi, AuroraHistoryAccessRequired } from "./http.ts";
 import { EarnRecoveryEnvelope } from "../earn/recovery-envelope.ts";
+import { receiptPermitFundingSchema, type ReceiptPermitFunding, type PermitSourceFunding } from "../../ports/source-funding.port.ts";
 export type SettlementExpectation = {
+  sourceProof?: ReceiptPermitFunding;
   operationId: string;
   revision: number;
   depositAddress: string;
@@ -117,6 +120,7 @@ export class ConfidentialSettlement {
         | SettlementHistoryDiagnostic
         | PrivateBalanceDiagnostic,
     ) => void,
+    private sourceFunding?: Pick<PermitSourceFunding,"receipt">,
   ) {
     this.recovery = new EarnRecoveryEnvelope(recoveryKey);
     this.balances = new ConfidentialBalance(key, fetcher, now, diagnose);
@@ -164,17 +168,16 @@ export class ConfidentialSettlement {
       "maximumCreditAtoms",
       "baselineEnvelope",
       "quoteEnvelope",
+      "sourceProof",
     ] as const;
     return Object.fromEntries(
       fields
         .filter((k) => expected[k] !== undefined)
         .sort()
-        .map((k) => [
-          k,
-          typeof expected[k] === "string" && expected[k]!.startsWith("0x")
-            ? expected[k]!.toLowerCase()
-            : expected[k],
-        ]),
+        .map((k) => {
+          const value=expected[k];
+          return [k,typeof value === "string" && value.startsWith("0x") ? value.toLowerCase():value];
+        }),
     );
   }
 
@@ -545,6 +548,7 @@ export class ConfidentialSettlement {
           monadUsdcAssetId,
           baseUsdcAssetId,
           arbitrumUsdcAssetId,
+          avalancheUsdcAssetId,
           ethereumUsdcAssetId,
           robinhoodUsdgAssetId,
           "nep141:eth.omft.near",
@@ -560,6 +564,20 @@ export class ConfidentialSettlement {
         "INVALID_EARN_SETTLEMENT_AUTH",
         "A fresh native read authorization and saved origin operation are required.",
       );
+    }
+    if(expected.originAsset===avalancheUsdcAssetId){
+      if(!expected.sourceProof || !this.sourceFunding || (!expected.baselineEnvelope || !expected.quoteEnvelope) || allowOperationHistory)
+        throw new InfrastructureError(400,"INVALID_AVALANCHE_SOURCE_PROOF","A saved source permit, baseline and protected quote are required.");
+      const proof=receiptPermitFundingSchema.parse(expected.sourceProof),p=proof.prepared;
+      if(!same(p.owner,expected.sourceOwner)||!same(p.refundOwner,expected.sourceOwner)||!same(p.depositAddress,expected.depositAddress)||p.principalAtoms!==expected.amountAtoms||p.originAsset!==expected.originAsset)
+        throw new InfrastructureError(400,"INVALID_AVALANCHE_SOURCE_PROOF","The saved source permit binding changed.");
+      const receipt=await this.sourceFunding.receipt(proof);
+      if(receipt.status!=="confirmed"||!receipt.success||!receipt.cleanupComplete)
+        return {operationId:expected.operationId,revision:expected.revision,confidentialAddress:signer,assetId:monadUsdcAssetId,depositAddress:expected.depositAddress,transactionHash:expected.transactionHash,timestampMs:this.now(),authenticated:true as const,operationScoped:true as const,creditedAtoms:"0",status:"awaitingSettlement" as const,verification:"balance-delta-v1" as const};
+      if(!receipt.transactionHash||!same(receipt.transactionHash,expected.transactionHash)||receipt.principalAtoms!==expected.amountAtoms)
+        throw new InfrastructureError(400,"INVALID_AVALANCHE_SOURCE_PROOF","The source receipt does not match the protected route.");
+    }else if(expected.sourceProof){
+      throw new InfrastructureError(400,"INVALID_AVALANCHE_SOURCE_PROOF","Unexpected source permit proof.");
     }
     const scope = signer + ":" + expected.depositAddress.toLowerCase();
     if (this.occupied.has(scope) || this.occupied.size >= 32)

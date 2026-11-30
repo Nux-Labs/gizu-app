@@ -1,8 +1,8 @@
 # Avalanche funding: feasibility and implementation plan
 
-Status: **draft; unsigned route feasibility verified, implementation not started**. Reviewed 2026-11-30.
-Baseline: main `7048a73`, pulled locally and fast-forwarded into
-`feat/funding-expansion`. No application implementation is included in this plan.
+Status: **implementation complete; rollout qualification pending**. Reviewed 2026-11-30.
+Baseline: latest main `45461ee` pulled locally and merged into
+`feat/funding-expansion` (`33dffa5`) before implementation.
 
 ## Goal and product contract
 
@@ -151,23 +151,31 @@ permit policy used by Earn and Swap. Extend existing UI and caches.
 Deliverable: reproducible fixtures and a precise source contract based on the
 successful unsigned Avalanche quote, before wiring it into application flows.
 
-- [ ] Preserve a sanitized fixture of pinned preparation, including operations,
+- [x] Preserve a sanitized fixture of pinned preparation, including operations,
       quote/root fields, permit payload and cleanup. Reproduce the provider's hash
       and encoding from the exact SDK artifact and record its integrity digest.
       SDK 2.0.3 / MEE 2.2.3 is the measured baseline; recheck current guidance.
 - [ ] Qualify all factory/bootstrap/validator/composability/EntryPoint bytecode
       against approved artifacts and confirm deterministic companion derivation.
       Reject older defaults and silent on-chain approval fallback.
-- [ ] Freeze principal/fee calculation and fixtures inside 5/10/15-USDC budgets.
+      **Partial qualification:** six live runtime hashes are enforced; Nexus and
+      EntryPoint match independently verified compiler-output artifacts with
+      their constructor bindings. Exact approved build/audit provenance for the
+      factory, bootstrap, validator and observed node paymaster remains unavailable
+      from the queried public releases/indexes. Nexus also lacks the linked audit
+      commit/build manifest. See the recorded implementation qualification in the
+      [evidence](../internal/avalanche-funding-feasibility.json). This item remains
+      open for general rollout; no complete audited-suite claim is made.
+- [x] Freeze principal/fee calculation and fixtures inside 5/10/15-USDC budgets.
       The signed permit debit, not a provider's input amount, must fit the gross cap.
       Final exact-recipient preparation is required before signing, even if a cheaper
       probe was used for initial fee planning. Define the budget's unused-reserve
       handling consistently with the current flow.
-- [ ] Define success, pending, failed, refunded and uncertain status mappings.
+- [x] Define success, pending, failed, refunded and uncertain status mappings.
       Bind individual receipts, all source debits and returns, permit nonce/allowance,
       quote root and operation windows. Quote/session expiry alone must not release
       signed ownership. Unknown cleanup remains recoverable in the same child.
-- [ ] Define the strict version-3 source envelope from the captured operations.
+- [x] Define the strict version-3 source envelope from the captured operations.
       Gizu's own server-side `BICONOMY_API_KEY` is required for feature-funded testing
       and production. Application runtime must never fall through to the SDK demo
       key. Its absence does not block isolated implementation against fixtures.
@@ -186,13 +194,13 @@ Swift `Swap/FundingReservations.swift`, `Swap/SwapFundingBatch.swift`;
 JS `domain/wallet/{storedSigner,fundingNetworks,depositNetworks}.ts` and
 `services/wallet/fundingCapabilities.ts`.
 
-- [ ] Add source 43114, exact native token/active origin and transport
+- [x] Add source 43114, exact native token/active origin and transport
       `biconomy-permit`. Existing sources retain `pimlico-7702`; all legacy journals
       default to their original transport. Keep destination chain independent.
       Add the optional backend `AVALANCHE_RPC_URL` with the canonical C-Chain RPC
       fallback and server-only `BICONOMY_API_KEY`; retain the existing default
       enabled-chain set. Do not add user-supplied provider URLs or contract pins.
-- [ ] Add a negotiated funding contract 3, requested with
+- [x] Add a negotiated funding contract 3, requested with
       `x-gizu-funding-contract: 3`. Legacy/unversioned capability responses remain
       contract 2 with only existing supported source IDs. New clients intersect
       negotiated transports with native support; an old backend stays three-chain.
@@ -203,15 +211,15 @@ JS `domain/wallet/{storedSigner,fundingNetworks,depositNetworks}.ts` and
       Include appropriate cache variation. Existing validators reject unknown IDs
       and contract versions, so adding 43114 to every version-2 response would break
       already released clients.
-- [ ] Preserve existing v1/v2 payloads/bytes. New permit children use a strict
+- [x] Preserve existing v1/v2 payloads/bytes. New permit children use a strict
       version-3 transport envelope; do not reinterpret a permit as a UserOperation.
       Extend existing parent metadata only where needed to bind that child.
-- [ ] Tests: `same_owner_four_sources_distinct`, wrong/native-vs-bridged token,
+- [x] Tests: `same_owner_four_sources_distinct`, wrong/native-vs-bridged token,
       deprecated-origin rejection, legacy capability response unchanged, new-native
       versus old-backend intersection, old-native versus enabled-43114 compatibility,
       native request-header and old-backend/404 fallback tests, unchanged Ethereum
       private-funding qualification, and source 43114 with unchanged action target.
-- [ ] Run focused source/config/capability tests and both TypeScript checks;
+- [x] Run focused source/config/capability tests and both TypeScript checks;
       commit the additive identities and negotiation separately.
 
 ## Task 2 — Reuse funding routes with one provider adapter
@@ -222,23 +230,23 @@ Create `backend/src/adapters/biconomy/source-funding.ts` and a small
 only at their shared types, `app.ts`, `adapters/earn/native-gateway.ts`,
 `adapters/aurora/settlement.ts` and `http/routes/earn-native.routes.ts`.
 
-- [ ] Keep `/v1/funding/:chainId/{plan,prepare,submit,receipt}` and existing native
+- [x] Keep `/v1/funding/:chainId/{plan,prepare,submit,receipt}` and existing native
       source preview/binding routes. Dispatch 43114 to the permit adapter; do not
       instantiate a Pimlico adapter for it or weaken existing UserOperation schemas.
-- [ ] Port results distinguish legacy prepared UserOperation from prepared permit
+- [x] Port results distinguish legacy prepared UserOperation from prepared permit
       quote, and pending/confirmed/failed/refunded source receipt. The strict permit
       result binds owner, companion, source/token, active origin, Aurora deposit,
       principal, maximum source debit, fee cap, quote root, nonce, execution windows,
       cleanup and the pinned contract suite. Final field definitions come from the
       qualified Task-0 fixture, not a guessed provider response.
-- [ ] Adapter remains watch-only. SDK signer methods throw; provider credentials
+- [x] Adapter remains watch-only. SDK signer methods throw; provider credentials
       remain backend-only. Accept only exact native-approved signed bytes on submit.
       Prepare inside the existing total budget with bounded quote attempts; no fees
       on top and no `onchain`/7702 or sponsored-fee fallback.
-- [ ] Extend existing receipt evidence to prove the original Account-1 debit,
+- [x] Extend existing receipt evidence to prove the original Account-1 debit,
       companion-to-Aurora transfer, fee ceiling and Account-1 refund. Preserve shared
       settlement envelope signing, replay and bounded private credit logic.
-- [ ] Tests: altered recipient/root/fee/chain/suite rejected, actual debit cannot
+- [x] Tests: altered recipient/root/fee/chain/suite rejected, actual debit cannot
       exceed budget, provider acceptance not completion, duplicate submit exact
       replay, multi-hop receipt binding, genuine refund, and all three old providers'
       request/response fixtures unchanged. Run full backend suite/typecheck and gas
@@ -251,25 +259,25 @@ Modify `core/src/earn_sponsored.rs`, `swap/{engine,funding}.rs`; Android
 `earn/{EarnSponsoredEngine,EarnSponsoredRpc,EarnSourceReplanner}.kt` and existing
 native bridge; Swift `Swap/{SwapEngine,SwapFundingBatch}.swift`.
 
-- [ ] Shared native policy reconstructs the qualified MEE operation/root and
+- [x] Shared native policy reconstructs the qualified MEE operation/root and
       USDC permit digest. Bind Account 1, native token/domain/chain, fresh nonce,
       deterministic companion/init code, exact allowed transfers/cleanup, fees and
       operation windows. Derive signatures natively after existing approval.
-- [ ] Reuse the current funding child's prepare/review, fresh private baseline,
+- [x] Reuse the current funding child's prepare/review, fresh private baseline,
       save-before-sign/submit, receipt, credit and reconciliation transitions. Persist
       transport, immutable root, permit bytes, nonce, debit and execution/cleanup
       evidence before release to the network. No standalone funding engine or
       generic JS typed-data signer.
-- [ ] Quote-hash permit deadlines are not local expiry timestamps. Do not refresh
+- [x] Quote-hash permit deadlines are not local expiry timestamps. Do not refresh
       a baseline, create a replacement permit or free a signed reservation merely
       because an approval session/quote timed out. Reauthentication preserves the
       saved evidence. Reconcile permit use, accepted/executed receipts and cleanup
       through the same Resume action before a new conflicting spend.
-- [ ] Tests: independently generated EIP-712/hash vectors; changed fees,
+- [x] Tests: independently generated EIP-712/hash vectors; changed fees,
       recipient, calldata, expiry, init code and cleanup fail; nonce consumed
       elsewhere; crash before/after signature persistence; ambiguous submit;
       completion/refund after restart; no double credit or repeated payout.
-- [ ] Run full pinned Rust suite/Clippy, regenerate bindings/artifacts, run Android
+- [x] Run full pinned Rust suite/Clippy, regenerate bindings/artifacts, run Android
       Debug/Release tests and iOS native tests. Existing v1/v2 signed fixture replay
       must remain unchanged; commit the native transport integration.
 
@@ -284,32 +292,32 @@ by the additive transport response. Update both hosts' existing
 `GizuStoredSignerModule` capability maps and `services/wallet/nativeBridge.ts`
 when the tested native transport is available.
 
-- [ ] Extend existing per-chain reads/cache/reservations to 43114, using Account 1
+- [x] Extend existing per-chain reads/cache/reservations to 43114, using Account 1
       only. USDC-only token admission; no companion balance counted as user cash.
       Keep public/private observations counted once and invalidate the original
       source observation before releasing a completed reservation.
-- [ ] Reuse private-first allocation, economical source selection and parallel
+- [x] Reuse private-first allocation, economical source selection and parallel
       reads/preparation. Credit source children sequentially without `/history`.
       Existing canonical-private handoff remains the approved private amount plus
       unique confirmed credits, with the same recipients and downstream action.
-- [ ] Advertise native contract-3/43114 support only after the native permit
+- [x] Advertise native contract-3/43114 support only after the native permit
       implementation and persistence/recovery checks pass on that platform.
       Defining pins alone must not expose an unimplemented signing path.
-- [ ] Display Avalanche only in existing funding selection/review/recovery.
+- [x] Display Avalanche only in existing funding selection/review/recovery.
       Preserve gross-budget/net-minimum copy, haptics, signing authority and current
       iOS Earn availability. Unknown/unqualified Avalanche does not block qualified
       existing sources or already-private spending.
-- [ ] Tests: 10 Monad + 10 Avalanche can budget 15 including fees; private-only
+- [x] Tests: 10 Monad + 10 Avalanche can budget 15 including fees; private-only
       makes no Biconomy preparation request; mixed return/restart/cancel; a sufficient
       existing source avoids the new provider; disabled/unavailable Avalanche leaves
       old networks usable; private credit/source observation never double-counted.
-- [ ] Run full mobile tests/typecheck/lint/format, both native hosts' relevant
+- [x] Run full mobile tests/typecheck/lint/format, both native hosts' relevant
       suites and Android app assembly. Report full iOS app/toolchain qualification
       separately. Commit the existing-flow integration.
 
 ## Task 5 — Feature testing, rollback and general enablement
 
-- [ ] Default to the current enabled networks. A compatible feature environment
+- [x] Default to the current enabled networks. A compatible feature environment
       can explicitly enable 43114 after Task 0 and implementation checks; this is how
       funded tests are performed before general rollout.
 - [ ] Test actual first-use/deployed companion cost, native-USDC-paid gas,
@@ -321,10 +329,10 @@ when the tested native transport is available.
 - [ ] Preserve the existing legacy-source regression journeys. Measure source
       preparation and time-to-private-credit separately; bounded preparatory work
       does not turn pending settlement into failure.
-- [ ] Disabling new Avalanche starts retains submit/status/receipt/cleanup,
+- [x] Disabling new Avalanche starts retains submit/status/receipt/cleanup,
       native journal decoding and recovery. Do not roll back to a client/backend
       unable to decode a signed permit child.
-- [ ] Update the existing runtime, gas, signer, portfolio and verification docs
+- [x] Update the existing runtime, gas, signer, portfolio and verification docs
       with qualified version, fee/refund limits and measured results. General
       enablement follows funded/device acceptance; no transaction/deployment is
       authorized by this plan.
@@ -342,10 +350,16 @@ component.
 
 ## Readiness decision
 
-Public token/domain, safe-suite deployment presence, matching Aurora route and
-unsigned Avalanche permit preparation passed. The proposed implementation can
-reuse the current flow with a new source transport. Freeze the measured protocol
-and conservative recovery rules in Task 0, then implement Tasks 1–4. Actual charged
-gas, full private settlement, cleanup/refunds and interruption handling remain
-funded/device acceptance in Task 5. No new product decision changes the agreed
-Account-1 address, gross budget, shared private USDC or downstream behavior.
+The Avalanche source transport and Tasks 1–4 are implemented on the requested
+feature branch. Existing approval, encrypted journals, caches, reservations,
+private credit and downstream execution are reused. The independent final review
+verified fixes for uncertain first delivery, bounded exact resubmission and final
+recipient fee convergence. See the [dated verification record](../internal/NATIVE_SIGNER_VERIFICATION.md#avalanche-funding-verification-2026-11-30)
+for passing suites, artifacts and existing toolchain limitations.
+
+Backend admission still defaults to Monad. An explicit feature environment and
+own Biconomy key provide the testing path. Actual charged gas, full private
+settlement, cleanup/refunds and interrupted device acceptance remain Task 5.
+Task 0 also retains the exact approved build/audit provenance gap documented
+above; complete audited-suite qualification is not claimed. General enablement
+follows those checks. No transaction, deployment or push was performed.

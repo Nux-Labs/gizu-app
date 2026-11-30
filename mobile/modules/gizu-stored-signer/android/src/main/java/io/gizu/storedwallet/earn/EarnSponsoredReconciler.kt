@@ -2,6 +2,7 @@ package io.gizu.storedwallet
 
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.gizu_stored_signer_core.avalanchePermitReceipt
 
 private fun sponsoredLogs(receipt: JSONObject): List<JSONObject> =
   receipt.getJSONArray("logs").let { rows ->
@@ -89,6 +90,10 @@ internal suspend fun reconcileEarnSponsoredOperations(
     )
       continue
     val p = op.getJSONObject("proposal")
+    if (p.getInt("chainId") == 43114) {
+      reconcileEarnPermitOperation(journal, op, chainRpc, bundler)
+      continue
+    }
     // A terminal route checkpoints its confirmed origin/predecessors. A refund is not private
     // credit.
     // Later lookups and later investment balances cannot reopen those steps.
@@ -319,6 +324,117 @@ internal suspend fun reconcileEarnSponsoredOperations(
       }
   }
   closeCompetingRequestedWithdrawals(journal)
+}
+
+/** Provider progress is only a hint; fixed-RPC receipts and shared Rust policy prove the debit. */
+internal suspend fun reconcileEarnPermitOperation(
+  journal: EarnSponsoredJournal,
+  op: JSONObject,
+  rpc: TransferRpc,
+  relay: TransferRpc,
+  verify: (String, String) -> String = ::avalanchePermitReceipt,
+) {
+  val p = op.getJSONObject("proposal")
+  check(
+    p.getInt("chainId") == 43114 &&
+      p.getString("kind") == "sourceFunding" &&
+      !op.has("authorization")
+  )
+  // Confirmed final source evidence is an immutable checkpoint. Private credit uses its saved
+  // baseline.
+  if (op.getString("status") in setOf("finalized", "reverted")) return
+  check(quantity(rpc.text("eth_chainId")) == 43114.toBigInteger())
+  val signed = JSONObject(op.getString("signedUserOperation"))
+  val prepared = signed.getJSONObject("prepared")
+  check(nativeJsonEqual(prepared, op.getJSONObject("unsignedUserOperation")))
+  val hash = earnHash(op.getString("userOperationHash"))
+  val request = JSONObject().put("prepared", prepared).put("quoteHash", hash)
+  val reported = relay.call("gizu_getPermitReceipt", JSONArray().put(request)) as JSONObject
+  check(
+    reported.getInt("version") == 3 &&
+      reported.getString("transport") == "biconomy-permit" &&
+      reported.getInt("sourceChainId") == 43114 &&
+      reported.getString("quoteHash").equals(hash, true)
+  )
+  val receipts = reported.getJSONArray("receipts")
+  check(receipts.length() <= 3)
+  val fresh = JSONArray()
+  val identities = mutableSetOf<String>()
+  var canonical = true
+  if (receipts.length() > 0) {
+    val final =
+      rpc.call("eth_getBlockByNumber", JSONArray().put("finalized").put(false)) as JSONObject
+    for (i in 0 until receipts.length()) {
+      val tx = earnHash(receipts.getJSONObject(i).getString("transactionHash"))
+      check(identities.add(tx))
+      val receipt = rpc.call("eth_getTransactionReceipt", JSONArray().put(tx))
+      if (receipt !is JSONObject) {
+        canonical = false
+        break
+      }
+      check(earnHash(receipt.getString("transactionHash")) == tx)
+      val block =
+        rpc.call(
+          "eth_getBlockByNumber",
+          JSONArray().put(receipt.getString("blockNumber")).put(false),
+        ) as JSONObject
+      if (
+        !block.getString("hash").equals(receipt.getString("blockHash"), true) ||
+          quantity(final.getString("number")) < quantity(receipt.getString("blockNumber"))
+      ) {
+        canonical = false
+        break
+      }
+      val logs = receipt.getJSONArray("logs")
+      check(logs.length() <= 512)
+      for (j in 0 until logs.length()) {
+        val log = logs.getJSONObject(j)
+        val index = log.get("logIndex")
+        if (index is String) log.put("logIndex", quantity(index).longValueExact())
+      }
+      fresh.put(receipt)
+    }
+  }
+  val verified =
+    if (canonical)
+      JSONObject(
+        verify(
+          prepared.toString(),
+          JSONObject(reported.toString()).put("receipts", fresh).toString(),
+        )
+      )
+    else null
+  val status = verified?.getString("status")
+  val complete =
+    verified?.optBoolean("cleanupComplete") == true &&
+      status in setOf("confirmed", "refunded", "failed")
+  if (complete) {
+    // Close the canonical-block check after validating the exact execution events.
+    for (i in 0 until fresh.length()) {
+      val receipt = fresh.getJSONObject(i)
+      val block =
+        rpc.call(
+          "eth_getBlockByNumber",
+          JSONArray().put(receipt.getString("blockNumber")).put(false),
+        ) as JSONObject
+      check(block.getString("hash").equals(receipt.getString("blockHash"), true))
+    }
+  }
+  journal.update(op.getString("operationId"), op.getInt("revision")) {
+    it
+      .put("conflict", false)
+      .put(
+        "status",
+        if (complete) {
+          if (status == "confirmed") "finalized" else "reverted"
+        } else if (reported.getBoolean("found")) "pending" else "signed",
+      )
+    if (complete) {
+      it.put("transactionHash", earnHash(checkNotNull(verified).getString("transactionHash")))
+      it.put("actualTokenFeeAtoms", verified.getString("feeAtoms"))
+      it.put("sourceReceipt", verified)
+    }
+  }
 }
 
 internal fun requireSponsoredReceiptSemantics(

@@ -35,7 +35,7 @@ final class MainnetPortfolioTests: WalletTestCase {
       XCTAssertEqual(
         try FundingAtoms.add(publicAtoms, privateRows.first?["balanceAtoms"] as? String ?? "0"),
         "15000000")
-      XCTAssertEqual((snapshot["fundingSources"] as? [[String: Any]])?.count, 3)
+      XCTAssertEqual((snapshot["fundingSources"] as? [[String: Any]])?.count, 4)
     }
   }
 
@@ -226,7 +226,7 @@ final class MainnetPortfolioTests: WalletTestCase {
     XCTAssertEqual(count, 8191)
   }
 
-  func testFundingCashReadsThreeNativeTokensAndKeepsLegacyMonadTotal() async throws {
+  func testFundingCashReadsFourNativeTokensAndKeepsLegacyMonadTotal() async throws {
     let store = try storage()
     let record = try record(verified: true)
     defer { record.close() }
@@ -238,11 +238,38 @@ final class MainnetPortfolioTests: WalletTestCase {
     let snapshot = try await portfolio.read(store: store)
     XCTAssertEqual(snapshot["totalAtoms"] as? String, "20000000")
     let cash = snapshot["fundingCash"] as? [String: Any]
-    XCTAssertEqual(cash?["observedAtoms"] as? String, "25000000")
-    XCTAssertEqual(cash?["availableAtoms"] as? String, "25000000")
+    XCTAssertEqual(cash?["observedAtoms"] as? String, "35000000")
+    XCTAssertEqual(cash?["availableAtoms"] as? String, "35000000")
     XCTAssertEqual(
       (snapshot["fundingSources"] as? [[String: Any]])?.map { $0["sourceChainId"] as! Int },
-      [143, 8453, 42161])
+      [143, 8453, 42161, 43114])
+  }
+
+  func testAvalancheReadsOnlySameAccountOneNativeUsdcAndKeepsItsCacheChainQualified() async throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    defer { wallet.close() }
+    try store.create(wallet)
+    let owner = try deriveAccountAddressRange(entropy: wallet.entropy, start: 1, count: 1)[0]
+    let portfolio = MainnetPortfolio(
+      rpc: ChainPortfolioRPC(chain: 143, amount: 0),
+      fundingRPC: { ChainPortfolioRPC(chain: $0, amount: $0 == 43114 ? 10_000_000 : 0) },
+      reservedAtoms: { chain, _ in chain == 43114 ? "4000000" : "0" }, clock: { 123 })
+    let snapshot = try await portfolio.read(store: store)
+    let rows = try XCTUnwrap(snapshot["fundingSources"] as? [[String: Any]])
+    let avalanche = try XCTUnwrap(rows.first { $0["sourceChainId"] as? Int == 43114 })
+    XCTAssertEqual(avalanche["accountIndex"] as? UInt32, 1)
+    XCTAssertEqual((avalanche["owner"] as? String)?.lowercased(), owner.lowercased())
+    XCTAssertEqual(avalanche["token"] as? String, try fundingUsdc(43114))
+    XCTAssertEqual(avalanche["observedAtoms"] as? String, "10000000")
+    XCTAssertEqual(avalanche["availableAtoms"] as? String, "6000000")
+    let cache = FundingPortfolioCache(store: store, walletId: wallet.id, generation: wallet.journalId)
+    XCTAssertEqual(try cache.load(chain: 43114)?.balances.count, 1)
+    XCTAssertEqual(try cache.load(chain: 43114)?.balances[owner.lowercased()], "10000000")
+    try MainnetPortfolio.invalidateConfirmedFunding(store: store, sourceChainId: 43114, owner: owner)
+    XCTAssertNil(try cache.load(chain: 43114)?.balances[owner.lowercased()])
+    XCTAssertEqual(try cache.load(chain: 43114)?.invalidated, true)
+    XCTAssertEqual(try cache.load(chain: 143)?.invalidated, false)
   }
 
   func testFailedSourceRetainsItsCacheWhileOtherChainsRefresh() async throws {
@@ -260,7 +287,7 @@ final class MainnetPortfolioTests: WalletTestCase {
       clock: { 131_000 })
     let snapshot = try await changed.read(store: store)
     let cash = snapshot["fundingCash"] as? [String: Any]
-    XCTAssertEqual(cash?["observedAtoms"] as? String, "20000000")
+    XCTAssertEqual(cash?["observedAtoms"] as? String, "25000000")
     XCTAssertTrue(cash?["availableAtoms"] is NSNull)
     XCTAssertEqual(cash?["complete"] as? Bool, false)
     let base = (snapshot["fundingSources"] as! [[String: Any]])[1]
@@ -284,13 +311,13 @@ final class MainnetPortfolioTests: WalletTestCase {
       reservedAtoms: { chain, _ in chain == 8453 ? "2000000" : "0" }, clock: { 100_001 })
     let cached = try await changed.read(store: store)
     XCTAssertEqual(
-      (cached["fundingCash"] as? [String: Any])?["observedAtoms"] as? String, "30000000")
+      (cached["fundingCash"] as? [String: Any])?["observedAtoms"] as? String, "40000000")
     try MainnetPortfolio.invalidate(store: store)
     let refreshed = try await changed.read(store: store)
     XCTAssertEqual(
-      (refreshed["fundingCash"] as? [String: Any])?["observedAtoms"] as? String, "15000000")
+      (refreshed["fundingCash"] as? [String: Any])?["observedAtoms"] as? String, "20000000")
     XCTAssertEqual(
-      (refreshed["fundingCash"] as? [String: Any])?["availableAtoms"] as? String, "13000000")
+      (refreshed["fundingCash"] as? [String: Any])?["availableAtoms"] as? String, "18000000")
   }
 
   func testFailedForcedRefreshCannotReviveFreshCachedFunds() async throws {
@@ -310,7 +337,7 @@ final class MainnetPortfolioTests: WalletTestCase {
     XCTAssertEqual((later["fundingCash"] as? [String: Any])?["complete"] as? Bool, false)
     XCTAssertTrue((later["fundingCash"] as? [String: Any])?["availableAtoms"] is NSNull)
     XCTAssertEqual(
-      (later["fundingCash"] as? [String: Any])?["observedAtoms"] as? String, "30000000")
+      (later["fundingCash"] as? [String: Any])?["observedAtoms"] as? String, "40000000")
   }
 
   func testConfirmedFundingCreditSuppressesOnlyItsPreCreditSourceWhenRPCFails() async throws {
@@ -418,6 +445,7 @@ private struct ChainPortfolioRPC: MainnetPortfolioRPC {
         switch chain {
         case 143: expected = "0x754704bc059f8c67012fed69bc8a327a5aafb603"
         case 8453: expected = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        case 43114: expected = "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
         default: expected = "0xaf88d065e77c8cc2239327c5edb3a432268e5831"
         }
         XCTAssertEqual((request.params[0] as? [String: String])?["to"], expected)

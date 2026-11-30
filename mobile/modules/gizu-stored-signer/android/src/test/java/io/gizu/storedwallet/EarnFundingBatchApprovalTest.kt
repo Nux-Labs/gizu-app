@@ -37,6 +37,61 @@ class EarnFundingBatchApprovalTest {
     } catch (_: IllegalStateException) {}
   }
 
+  @Test
+  fun avalancheBatchApprovesPreparedRootAndRejectsAnyChangedOpaquePayload() {
+    val rows = listOf(row(0), permitRow())
+    val ledger = ledger(rows)
+    ledger
+      .getJSONArray("legs")
+      .getJSONObject(1)
+      .put("sourceChainId", 43114)
+      .put("token", fundingNetwork(43114).token)
+    val grant = approval(rows, ledger)
+    grant.approveAfterPasskey(1000)
+    record().use { wallet ->
+      grant.assertAuthorized(wallet, rows[1], 1001)
+      val changed = JSONObject(rows[1].toString())
+      changed
+        .getJSONObject("unsignedUserOperation")
+        .getJSONObject("quote")
+        .put("hash", "0x" + "c".repeat(64))
+      assertThrows(IllegalStateException::class.java) {
+        grant.assertAuthorized(wallet, changed, 1002)
+      }
+    }
+    val changed = JSONObject(rows[1].toString())
+    changed.getJSONObject("unsignedUserOperation").put("maximumSourceDebitAtoms", "1000001")
+    assertThrows(IllegalStateException::class.java) { approval(listOf(rows[0], changed), ledger) }
+  }
+
+  private fun permitRow() =
+    row(1).also { row ->
+      val p =
+        row
+          .getJSONObject("proposal")
+          .put("chainId", 43114)
+          .put("token", fundingNetwork(43114).token)
+          .put("recipient", "0x" + "d".repeat(40))
+      row.put(
+        "unsignedUserOperation",
+        JSONObject()
+          .put("version", 3)
+          .put("transport", "biconomy-permit")
+          .put("chainId", 43114)
+          .put("owner", p.getString("expectedFrom"))
+          .put("refundOwner", p.getString("expectedFrom"))
+          .put("token", fundingNetwork(43114).token)
+          .put("originAsset", fundingNetwork(43114).originAsset)
+          .put("depositAddress", p.getString("recipient"))
+          .put("principalAtoms", p.getString("amountAtoms"))
+          .put("budgetAtoms", p.getString("budgetAtoms"))
+          .put("maximumFeeAtoms", "100")
+          .put("maximumSourceDebitAtoms", "990000")
+          .put("permitNonce", "0")
+          .put("quote", JSONObject().put("hash", "0x" + "a".repeat(64))),
+      )
+    }
+
   private val wallet = "7aafcc2e-0891-4e31-a7d4-03780d7b4f12"
   private val registry = "{\"version\":1,\"nextRecipient\":5}"
 

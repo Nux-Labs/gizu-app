@@ -4,6 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FundingChainCapabilitiesTest {
+  private val v3 =
+    """{"fundingContractVersion":3,"fundingChainIds":[143,8453,42161,43114],"fundingTransports":{"143":"pimlico-7702","8453":"pimlico-7702","42161":"pimlico-7702","43114":"biconomy-permit"},"ethereumEnabled":"unrelated"}"""
+
+  @Test
+  fun versionThreeIntersectsNativeSupportAndRejectsWrongOrMissingTransport() {
+    assertEquals(listOf(143, 8453, 42161, 43114), enabledFundingChains(200, v3))
+    assertEquals(
+      listOf(143, 8453, 42161, 43114),
+      enabledFundingChains(200, v3, listOf(143, 8453, 42161, 43114)),
+    )
+    assertEquals(listOf(43114), enabledFundingChains(200, v3, listOf(43114)))
+    for (bad in
+      listOf(
+        v3.replace("biconomy-permit", "pimlico-7702"),
+        v3.replace(",\"43114\":\"biconomy-permit\"", ""),
+        v3.replace("[143,8453,42161,43114]", "[143,143,42161,43114]"),
+        v3.replace("[143,8453,42161,43114]", "[143,8453,42161,true]"),
+        v3.replace("[143,8453,42161,43114]", "[143,8453,42161,1]"),
+        v3.replace("\"fundingTransports\":{", "\"fundingTransports\":{\"1\":\"pimlico-7702\","),
+        """{"fundingContractVersion":2,"fundingChainIds":[43114]}""",
+      )) {
+      assertThrows(Exception::class.java) { enabledFundingChains(200, bad) }
+    }
+  }
+
   @Test
   fun explicitFeatureOptInAdmitsOnlyDeclaredFundingOrigins() {
     assertEquals(

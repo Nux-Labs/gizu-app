@@ -121,6 +121,180 @@ class EarnSponsoredEngineTest {
     }
   }
 
+  @Test
+  fun permitFundingSavesOriginalPrivateBaselineAndSignedBytesBeforeRelayWithout7702() =
+    runBlocking {
+      val journal = setup()
+      val confidential = "0x" + "2".repeat(40)
+      val recipient = "0x" + "5".repeat(40)
+      val prepared =
+        JSONObject()
+          .put("version", 3)
+          .put("transport", "biconomy-permit")
+          .put("chainId", 43114)
+          .put("owner", owner)
+          .put("refundOwner", owner)
+          .put("token", fundingNetwork(43114).token)
+          .put("originAsset", fundingNetwork(43114).originAsset)
+          .put("depositAddress", recipient)
+          .put("permitNonce", "0")
+          .put("principalAtoms", "1000000")
+          .put("maximumFeeAtoms", "1000")
+          .put("maximumSourceDebitAtoms", "1001000")
+          .put("budgetAtoms", "1011000")
+      journal.update("hood-1", 1) {
+        it
+          .getJSONObject("proposal")
+          .put("kind", "sourceFunding")
+          .put("chainId", 43114)
+          .put("sourceAccountIndex", 1)
+          .put("token", fundingNetwork(43114).token)
+          .put("confidentialAccount", confidential)
+          .put("recipient", recipient)
+          .put("refundOwner", owner)
+          .put("quoteId", hash)
+          .put("budgetAtoms", "1011000")
+          .put("withdrawalReserveAtoms", "10000")
+        it.put("unsignedUserOperation", prepared)
+      }
+      val order = mutableListOf<String>()
+      val state =
+        JSONObject()
+          .put("owner", owner)
+          .put("observedAt", 100)
+          .put("blockNumber", 10)
+          .put("blockHash", hash)
+          .put("parentHash", hash)
+          .put("permitNonce", "0")
+          .put("tokenBalanceAtoms", "10000000")
+      val route =
+        NativeEarnRouteProof(
+          NativeEarnQuoteBinding(
+            "hood-1",
+            7uL,
+            hash,
+            43114uL,
+            fundingNetwork(43114).token,
+            recipient,
+            "1000000",
+            confidential,
+            owner,
+            (System.currentTimeMillis() / 1000 + 300).toULong(),
+            hash,
+            null,
+          ),
+          "990000",
+          fundingNetwork(43114).originAsset,
+          "sealed-quote",
+          "995000",
+        )
+      val fake =
+        object : NativeSponsoredSigner {
+          override fun prepare(
+            revision: ULong,
+            userOperation: String,
+            state: NativeSponsoredState,
+            quote: NativeEarnQuoteBinding?,
+            authorization: NativeSignedEarnAuthorization?,
+          ): String = error("No UserOp prepare")
+
+          override fun sign(
+            revision: ULong,
+            state: NativeSponsoredState,
+          ): NativeSignedEarnUserOperation = error("No UserOp signature")
+
+          override fun preparePermit(
+            revision: ULong,
+            prepared: String,
+            current: String,
+            quote: NativeEarnQuoteBinding,
+          ) = "exact permit review"
+
+          override fun signPermit(revision: ULong, current: String): NativeSignedEarnUserOperation {
+            order.add("sign")
+            signatures++
+            return NativeSignedEarnUserOperation(
+              hash,
+              "permit-signature",
+              JSONObject()
+                .put("prepared", prepared)
+                .put("signedQuote", JSONObject().put("signature", "permit-signature"))
+                .toString(),
+              "hood-1",
+              revision,
+              hash,
+            )
+          }
+
+          override fun reviewHash() = hash
+
+          override fun approve(revision: ULong, hash: String) {}
+
+          override fun close() {}
+        }
+      val rpc =
+        object : TransferRpc {
+          override suspend fun call(method: String, params: JSONArray): Any {
+            check(method == "gizu_submitPermit") { "Unexpected $method" }
+            check(journal.get("hood-1").has("signedUserOperation"))
+            assertEquals(
+              journal.get("hood-1").getString("signedUserOperation"),
+              params.getJSONObject(0).toString(),
+            )
+            order.add("submit")
+            error("response lost")
+          }
+        }
+      EarnSponsoredEngine(
+          store(),
+          journal,
+          rpc,
+          rpc,
+          { _, _ -> fake },
+          { error("No 7702 state read") },
+          { route },
+          baselineReader = { _, _ ->
+            order.add("baseline")
+            JSONObject()
+              .put("confidentialAddress", confidential)
+              .put("authenticated", true)
+              .put("operationScoped", false)
+              .put("baselineEnvelope", "original-baseline")
+          },
+          permitStateReader = { _, _ ->
+            order.add("state")
+            state
+          },
+        )
+        .use { engine ->
+          val review = engine.prepare("hood-1", 2)
+          assertEquals("permit", review.kind)
+          order.clear()
+          assertThrows(IllegalStateException::class.java) {
+            runBlocking { engine.execute(review) {} }
+          }
+        }
+      assertEquals(listOf("baseline", "state", "sign", "submit"), order)
+      val saved = journal.get("hood-1")
+      assertEquals(1, signatures)
+      assertFalse(saved.has("authorization"))
+      assertEquals(
+        "original-baseline",
+        saved
+          .getJSONObject("stateBinding")
+          .getJSONObject("privateBaseline")
+          .getString("baselineEnvelope"),
+      )
+      val expected =
+        sponsoredSettlementExpected(
+          JSONObject(saved.toString()).put("status", "finalized").put("transactionHash", hash)
+        )
+      assertTrue(
+        nativeJsonEqual(prepared, expected.getJSONObject("sourceProof").getJSONObject("prepared"))
+      )
+      assertEquals(hash, expected.getJSONObject("sourceProof").getString("quoteHash"))
+    }
+
   private val wallet = "7aafcc2e-0891-4e31-a7d4-03780d7b4f12"
   private val owner = "0x" + "1".repeat(40)
   private val hash = "0x" + "a".repeat(64)

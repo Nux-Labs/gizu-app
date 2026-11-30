@@ -29,7 +29,7 @@ internal struct MainnetPortfolio {
     let cache = FundingPortfolioCache(store: store, walletId: walletId, generation: generation)
     let snapshots = try await withThrowingTaskGroup(of: (Int, FundingNetworkSnapshot).self) {
       group in
-      for chain in [143, 8453, 42161] {
+      for chain in [143, 8453, 42161, 43114] {
         let selected = accounts.filter { chain == 143 || $0.accountIndex == 1 }
         group.addTask {
           try Task.checkCancellation()
@@ -83,7 +83,7 @@ internal struct MainnetPortfolio {
         stale: !complete, syncPending: !complete)
     ).publicValue
     let funding = try fundingPortfolio(
-      [143, 8453, 42161].flatMap { chain in
+      [143, 8453, 42161, 43114].flatMap { chain in
         let snapshot = snapshots[chain]!
         return accounts.filter { chain == 143 ? $0.accountIndex != 0 : $0.accountIndex == 1 }.map {
           account in
@@ -198,7 +198,14 @@ internal struct MainnetPortfolio {
     } else if chain == 143 {
       upstream = rpc
     } else {
-      upstream = NativeMainnetPortfolioRPC(network: chain == 8453 ? .base : .arbitrum)
+      let network: NativeMainnetPortfolioRPC.Network
+      switch chain {
+      case 8453: network = .base
+      case 42161: network = .arbitrum
+      case 43114: network = .avalanche
+      default: throw WalletFailure.invalid
+      }
+      upstream = NativeMainnetPortfolioRPC(network: network)
     }
     let transport = BudgetedPortfolioRPC(upstream: upstream)
     let header = try await transport.calls([
@@ -275,7 +282,7 @@ internal struct MainnetPortfolio {
     defer { record.close() }
     let cache = FundingPortfolioCache(
       store: store, walletId: record.id, generation: record.journalId)
-    for chain in [0, 143, 8453, 42161] {
+    for chain in [0, 143, 8453, 42161, 43114] {
       if var old = try cache.load(chain: chain) {
         old.invalidated = true
         try cache.save(old, chain: chain)
@@ -283,7 +290,7 @@ internal struct MainnetPortfolio {
     }
   }
 
-  /// Only after durable verification of private credit from this exact public source.
+  /// Only after durable native verification of settlement from this exact public source.
   static func invalidateConfirmedFunding(store: WalletStorage, sourceChainId: Int, owner: String)
     throws
   {

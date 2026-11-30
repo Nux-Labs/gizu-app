@@ -1,16 +1,19 @@
 import { defineChain, getAddress, type Address, type Chain } from "viem";
 import {
   arbitrumUsdcAssetId,
+  avalancheUsdcAssetId,
   baseUsdcAssetId,
   monadUsdcAssetId,
 } from "../aurora/assets.ts";
 
-export type FundingChainId = 143 | 8453 | 42161;
+export type PimlicoFundingChainId = 143 | 8453 | 42161;
+export type FundingChainId = PimlicoFundingChainId | 43114;
 export type FundingChain = Readonly<{
   id: FundingChainId;
   token: Address;
   originAsset: string;
   decimals: 6;
+  transport: "pimlico-7702" | "biconomy-permit";
   rpcUrl: string;
   chain: Chain;
 }>;
@@ -28,6 +31,7 @@ function source(
     token: getAddress(token),
     originAsset,
     decimals: 6,
+    transport: id === 43114 ? "biconomy-permit" : "pimlico-7702",
     rpcUrl,
     chain: defineChain({
       id,
@@ -39,6 +43,14 @@ function source(
 }
 
 const sources: Readonly<Record<FundingChainId, FundingChain>> = Object.freeze({
+  43114: source(
+    43114,
+    "Avalanche",
+    "AVAX",
+    "https://api.avax.network/ext/bc/C/rpc",
+    "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E",
+    avalancheUsdcAssetId,
+  ),
   143: source(
     143,
     "Monad",
@@ -67,7 +79,7 @@ const sources: Readonly<Record<FundingChainId, FundingChain>> = Object.freeze({
 
 /** Funding origins only. Trading/vault destination chains have separate admission. */
 export function fundingChain(id: number): FundingChain {
-  if (id !== 143 && id !== 8453 && id !== 42161)
+  if (id !== 143 && id !== 8453 && id !== 42161 && id !== 43114)
     throw new Error("Unsupported funding chain");
   return sources[id];
 }

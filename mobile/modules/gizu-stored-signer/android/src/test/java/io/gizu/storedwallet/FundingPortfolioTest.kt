@@ -26,6 +26,50 @@ class FundingPortfolioTest {
     )
 
   @Test
+  fun avalancheNativeUsdcCountsSameAccountOneOwnerOnceAndOnlyItsReservation() {
+    val value =
+      fundingPortfolio(
+        listOf(
+          observation(143, "10000000"),
+          observation(8453, "0"),
+          observation(42161, "0"),
+          observation(43114, "10000000", reserved = "5000000"),
+        )
+      )
+    val rows = value["fundingSources"] as List<Map<String, Any?>>
+    val cash = value["fundingCash"] as Map<String, Any?>
+    assertEquals("20000000", cash["observedAtoms"])
+    assertEquals("15000000", cash["availableAtoms"])
+    assertEquals(owner, rows[3]["owner"])
+    assertNotEquals(rows[0]["sourceId"], rows[3]["sourceId"])
+    assertEquals("0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e", rows[3]["token"])
+    assertThrows(IllegalArgumentException::class.java) {
+      fundingPortfolio(listOf(observation(43114, "1").copy(accountIndex = 3)))
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      fundingPortfolio(listOf(observation(43114, "1"), observation(43114, "1")))
+    }
+    assertEquals(
+      "10000000",
+      fundingIncludedAtoms(
+        43114,
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        mapOf(owner to "10000000"),
+        setOf(owner),
+      ),
+    )
+    assertEquals(
+      "0",
+      fundingIncludedAtoms(
+        43114,
+        "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664",
+        mapOf(owner to "10000000"),
+        setOf(owner),
+      ),
+    )
+  }
+
+  @Test
   fun sameOwnerOnThreeChainsCountsEachNativeUsdcOnce() {
     val value =
       fundingPortfolio(

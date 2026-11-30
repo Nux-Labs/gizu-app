@@ -371,7 +371,10 @@ test("production catalog shows featured vaults alongside executable vaults and h
         </OpportunityServiceContext.Provider>
       </SafeAreaProvider>,
     );
-    await waitFor(() => expect(screen.getAllByText("Pendle USDC")).toHaveLength(2));
+    // Both catalog consumers finish independently; allow coverage runs to render both views.
+    await waitFor(() => expect(screen.getAllByText("Pendle USDC")).toHaveLength(2), {
+      timeout: 5000,
+    });
     expect(screen.getAllByText("Steakhouse USDG")).toHaveLength(2);
     expect(screen.getAllByText("Gizu Prime AUSD")).toHaveLength(2);
     expect(screen.getAllByText("Featured")).toHaveLength(2);

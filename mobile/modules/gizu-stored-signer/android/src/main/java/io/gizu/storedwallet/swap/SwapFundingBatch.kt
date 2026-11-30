@@ -1,5 +1,6 @@
 package io.gizu.storedwallet.swap
 
+import io.gizu.storedwallet.fundingNetwork
 import java.math.BigInteger
 import org.json.JSONArray
 import org.json.JSONObject
@@ -197,9 +198,9 @@ internal class SwapFundingBatch private constructor(val json: JSONObject) {
 
   companion object {
     /**
-     * Every saved plan field must reappear unchanged in the engine's exported plan. The Rust
-     * engine re-exports addresses in lowercase, and plans saved before SwapEngine lowercased the
-     * target still hold the checksummed form of the same address, so only `target` ignores case.
+     * Every saved plan field must reappear unchanged in the engine's exported plan. The Rust engine
+     * re-exports addresses in lowercase, and plans saved before SwapEngine lowercased the target
+     * still hold the checksummed form of the same address, so only `target` ignores case.
      */
     internal fun checkExecutedPlan(saved: JSONObject, executed: JSONObject) {
       for (key in saved.keys()) {
@@ -312,13 +313,7 @@ internal class SwapFundingBatch private constructor(val json: JSONObject) {
         val child = children.getJSONObject(index)
         check(ids.add(child.getString("operationId")))
         val chain = child.getInt("sourceChainId")
-        val token =
-          when (chain) {
-            143 -> "0x754704bc059f8c67012fed69bc8a327a5aafb603"
-            8453 -> "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
-            42161 -> "0xaf88d065e77c8cc2239327c5edb3a432268e5831"
-            else -> error("Unsupported source")
-          }
+        val token = fundingNetwork(chain).token
         check(child.getString("token").equals(token, true))
         val source = child.getInt("sourceIndex")
         check(source >= 0 && source != 2 && (chain == 143 || source == 1))

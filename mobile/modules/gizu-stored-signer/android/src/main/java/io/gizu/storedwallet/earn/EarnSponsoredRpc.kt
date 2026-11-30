@@ -21,7 +21,8 @@ internal class EarnSponsoredChainRpc(chain: Int) : TransferRpc {
       when (chain) {
         143,
         8453,
-        42161 -> fundingNetwork(chain).rpc
+        42161,
+        43114 -> fundingNetwork(chain).rpc
         4663 -> "https://rpc.mainnet.chain.robinhood.com"
         else -> error("Unsupported chain")
       }
@@ -31,14 +32,24 @@ internal class EarnSponsoredChainRpc(chain: Int) : TransferRpc {
     nativeEarnRpc(transport, method, params)
 }
 
-internal class EarnSponsoredBundlerRpc(chain: Int) : TransferRpc {
+internal class EarnSponsoredBundlerRpc(private val chain: Int) : TransferRpc {
   init {
-    check(chain in setOf(143, 8453, 42161, 4663))
+    check(chain in setOf(143, 8453, 42161, 43114, 4663))
   }
 
   private val transport = NativeRpcTransport("$EARN_NATIVE_BACKEND/bundler/$chain")
 
   override suspend fun call(method: String, params: JSONArray): Any {
+    if (chain == 43114) {
+      check(method in setOf("gizu_submitPermit", "gizu_getPermitReceipt") && params.length() == 1)
+      val route = if (method == "gizu_submitPermit") "submit" else "receipt"
+      return JSONObject(
+        NativeRpcTransport(
+            EARN_NATIVE_BACKEND.removeSuffix("/earn/native") + "/funding/43114/$route"
+          )
+          .post(params.getJSONObject(0).toString())
+      )
+    }
     check(
       method in
         setOf(
@@ -334,8 +345,116 @@ internal class EarnSponsoredStateLoader(
   private val rpc: TransferRpc,
   private val hashCode: (String) -> String = ::earnContractCodeHash,
 ) {
+  /** Fixed native RPC reads bind the existing ceremony to Circle USDC and the pinned MEE suite. */
+  suspend fun loadPermit(p: JSONObject, prepared: JSONObject? = null): JSONObject {
+    check(
+      p.getInt("chainId") == 43114 &&
+        p.getString("kind") == "sourceFunding" &&
+        p.getString("token").equals(fundingNetwork(43114).token, true)
+    )
+    check(quantity(rpc.text("eth_chainId")) == 43114.toBigInteger())
+    val owner = p.getString("expectedFrom")
+    val token = fundingNetwork(43114).token
+    val block = rpc.call("eth_getBlockByNumber", JSONArray().put("latest").put(false)) as JSONObject
+    requireFreshEarnBlock(block)
+    val blockHash = earnHash(block.getString("hash"))
+    val pinned = earnPinnedBlock(blockHash)
+    suspend fun read(method: String, first: Any) =
+      rpc.call(method, JSONArray().put(first).put(pinned)) as String
+    suspend fun call(to: String, data: String) =
+      read("eth_call", JSONObject().put("to", to).put("data", data))
+    val query = JSONObject(avalanchePermitCompanionQuery(owner))
+    val companion =
+      "0x" +
+        call(query.getString("to"), query.getString("data")).also { earnAbiWord(it) }.takeLast(40)
+    val code = read("eth_getCode", companion)
+    val word = earnAddressWord(owner)
+    val hashes = JSONObject()
+    for ((name, address) in
+      mapOf(
+        "implementation" to "0x0000B1c01cB3b5770D8806f0D214d50131a08a5B",
+        "factory" to "0x0000b1C08f1418dA76B5E99c1Bf5718486cf8c53",
+        "bootstrap" to "0x0000B1c0A80cb7DD166a15e7390b8A4Ced4500C6",
+        "validator" to "0x0000B1C0790E5a28293276C320d2B95D651dBaD6",
+        "entryPoint" to "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+        "paymaster" to "0x00e13d60ac6d8DBC9786f77ef9F6696e8E2a075F",
+      )) {
+      hashes.put(name, hashCode(read("eth_getCode", address).also { check(it != "0x") }))
+    }
+    val result =
+      JSONObject()
+        .put("chainId", 43114)
+        .put("owner", owner)
+        .put("observedAt", System.currentTimeMillis() / 1000)
+        .put("blockNumber", quantity(block.getString("number")).longValueExact())
+        .put("blockHash", blockHash)
+        .put("parentHash", earnHash(block.getString("parentHash")))
+        .put("tokenBalanceAtoms", earnAbiWord(call(token, "0x70a08231$word")).toString())
+        .put("tokenDecimals", earnAbiWord(call(token, "0x313ce567")).intValueExact())
+        .put(
+          "permitNonce",
+          earnAbiWord(call(token, earnEventTopic("nonces(address)").take(10) + word)).toString(),
+        )
+        .put("domainSeparator", earnHash(call(token, "0x3644e515")))
+        .put("companion", companion)
+        .put("companionCode", code)
+        .put(
+          "factoryImplementation",
+          "0x" +
+            call(query.getString("to"), earnEventTopic("ACCOUNT_IMPLEMENTATION()").take(10))
+              .also { earnAbiWord(it) }
+              .takeLast(40),
+        )
+        .put("contractCodeHashes", hashes)
+    if (code != "0x") {
+      val slot = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+      val implementation =
+        rpc.call("eth_getStorageAt", JSONArray().put(companion).put(slot).put(pinned)) as String
+      result.put(
+        "companionImplementation",
+        "0x" + implementation.also { earnAbiWord(it) }.takeLast(40),
+      )
+      result.put(
+        "validatorOwner",
+        "0x" +
+          call(
+              "0x0000B1C0790E5a28293276C320d2B95D651dBaD6",
+              earnEventTopic("getOwner(address)").take(10) + earnAddressWord(companion),
+            )
+            .also { earnAbiWord(it) }
+            .takeLast(40),
+      )
+    }
+    val nonces = JSONArray()
+    if (prepared != null) {
+      val ops = prepared.getJSONObject("quote").getJSONArray("userOps")
+      check(ops.length() == 3)
+      for (i in 0 until ops.length()) {
+        val nonce = ops.getJSONObject(i).getJSONObject("userOp").getString("nonce").toBigInteger()
+        check(nonce.signum() >= 0 && nonce.bitLength() <= 256)
+        val key = nonce.shiftRight(64).toString()
+        nonces.put(
+          earnAbiWord(
+              call(
+                "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+                "0x35567e1a" + earnAddressWord(companion) + earnNumberWord(key),
+              )
+            )
+            .toString()
+        )
+      }
+    }
+    result.put("userOperationNonces", nonces)
+    val checked =
+      rpc.call("eth_getBlockByNumber", JSONArray().put(block.getString("number")).put(false))
+        as JSONObject
+    check(earnHash(checked.getString("hash")) == blockHash)
+    return result
+  }
+
   suspend fun load(p: JSONObject): NativeSponsoredState {
     val chain = p.getLong("chainId")
+    if (chain == 43114L) return permitSponsoredState(loadPermit(p))
     check(
       chain in setOf(143L, 8453L, 42161L, 4663L) &&
         quantity(rpc.text("eth_chainId")) == chain.toBigInteger()
@@ -475,3 +594,77 @@ internal fun nativeEarnFeeMap(p: JSONObject): Map<String, Any?> =
         mapOf("recipient" to f.getString("recipient"), "fee" to f.getInt("fee"))
       },
   )
+
+/** Existing journey witnesses consume public source state; permit-only details stay native. */
+internal fun permitSponsoredState(s: JSONObject) =
+  NativeSponsoredState(
+    43114uL,
+    s.getString("owner"),
+    s.getLong("observedAt").toULong(),
+    s.getLong("blockNumber").toULong(),
+    s.getString("blockHash"),
+    s.getString("parentHash"),
+    "0x" + s.getString("permitNonce").toBigInteger().toString(16),
+    0uL,
+    0uL,
+    s.getString("tokenBalanceAtoms"),
+    "0",
+    "0",
+    "0",
+    "0",
+    fundingNetwork(43114).token,
+    6u,
+    "0x",
+    "0x",
+    "0",
+    zeroPermitHash,
+    zeroPermitHash,
+    zeroPermitHash,
+    zeroPermitHash,
+    zeroPermitHash,
+    zeroPermitHash,
+  )
+
+private val zeroPermitHash = "0x" + "0".repeat(64)
+
+/** The encrypted journal keeps one opaque source preparation, qualified by its proposal chain. */
+internal fun requireUnsignedSponsoredSource(p: JSONObject, unsigned: JSONObject) {
+  check(
+    !unsigned.has("eip7702Auth") &&
+      (!unsigned.has("signature") || unsigned.getString("signature") == "0x")
+  )
+  if (p.getInt("chainId") != 43114) return
+  check(p.getString("kind") == "sourceFunding" && p.getInt("sourceAccountIndex") == 1)
+  val source = fundingNetwork(43114)
+  check(
+    unsigned.getInt("version") == 3 &&
+      unsigned.getString("transport") == "biconomy-permit" &&
+      unsigned.getInt("chainId") == 43114
+  )
+  check(
+    unsigned.getString("owner").equals(p.getString("expectedFrom"), true) &&
+      unsigned.getString("refundOwner").equals(p.getString("expectedFrom"), true)
+  )
+  check(
+    unsigned.getString("token").equals(source.token, true) &&
+      p.getString("token").equals(source.token, true) &&
+      unsigned.getString("originAsset") == source.originAsset
+  )
+  check(
+    unsigned.getString("depositAddress").equals(p.getString("recipient"), true) &&
+      unsigned.getString("principalAtoms") == p.getString("amountAtoms") &&
+      unsigned.getString("budgetAtoms") == p.getString("budgetAtoms")
+  )
+  check(quantity(p.getString("nonce")) == unsigned.getString("permitNonce").toBigInteger())
+  val principal = depositAtoms(unsigned.getString("principalAtoms"), true)
+  val fee = depositAtoms(unsigned.getString("maximumFeeAtoms"), true)
+  val debit = depositAtoms(unsigned.getString("maximumSourceDebitAtoms"), true)
+  check(
+    principal.signum() > 0 &&
+      fee.signum() > 0 &&
+      fee <= depositAtoms(p.getString("maximumTokenFeeAtoms"), true) &&
+      principal + fee == debit &&
+      debit + depositAtoms(p.getString("withdrawalReserveAtoms"), true) <=
+        depositAtoms(p.getString("budgetAtoms"), true)
+  )
+}

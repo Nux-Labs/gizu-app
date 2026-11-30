@@ -12,6 +12,7 @@ internal data class FundingNetwork(val chainId: Int, val token: String, val rpc:
         143 -> "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
         8453 -> "nep141:base-$token.omft.near"
         42161 -> "nep141:arb-$token.omft.near"
+        43114 -> "nep141:avax-$token.omdep.near"
         else -> error("Unsupported funding network")
       }
 }
@@ -29,12 +30,18 @@ internal fun fundingNetwork(chainId: Int): FundingNetwork =
         "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
         "https://arb1.arbitrum.io/rpc",
       )
+    43114 ->
+      FundingNetwork(
+        43114,
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "https://api.avax.network/ext/bc/C/rpc",
+      )
     else -> error("Unsupported funding network")
   }
 
 /** New networks spend Account 1 only; existing Monad return accounts stay eligible. */
 internal fun fundingCandidate(index: Int, sourceChainId: Int = 143): Boolean =
-  if (sourceChainId == 143) index != 0 else sourceChainId in setOf(8453, 42161) && index == 1
+  if (sourceChainId == 143) index != 0 else sourceChainId in setOf(8453, 42161, 43114) && index == 1
 
 internal fun fundingSourceId(chainId: Int, owner: String): String =
   "${chainId}:${fundingNetwork(chainId).token}:${owner.lowercase()}"
@@ -205,6 +212,7 @@ internal class FundingReservations(
     sourceChainId: Int = 143,
   ) =
     synchronized(globalLock) {
+      check(sourceChainId == 143 || fundingCandidate(index, sourceChainId))
       val rows = read()
       val existing = operation(rows, id)
       val found = existing?.second

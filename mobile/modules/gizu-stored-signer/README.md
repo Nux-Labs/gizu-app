@@ -4,6 +4,18 @@ The active local Expo module is `GizuStoredSigner`, under native package
 `io.gizu.storedwallet`. The retained `gizu-signer` module is inactive and excluded
 from app linking. This module supports Android 9+ development and release builds and iOS 18+ development and release builds; physical-iPhone testing is complete. See the [verification record](../../../docs/internal/NATIVE_SIGNER_VERIFICATION.md#current-maintainer-confirmed-status).
 
+## Avalanche source funding
+
+Installed funding contract 3 adds Account 1 Circle-native Avalanche USDC through
+pinned MEE 2.2.3 permit execution. Monad/Base/Arbitrum retain their existing
+transaction transport. Backend capability negotiation controls feature admission;
+credentials and enablement stay server-side. Both hosts reuse the same funding
+child, exact native review, encrypted saved bytes, private-credit reconciliation
+and cache/reservation paths. Android Earn uses the existing sponsored engine's
+permit methods; iOS guided Earn availability is unchanged. See the
+[implementation plan](../../../docs/feature-plans/AVALANCHE_FUNDING.md) and
+[runtime setup](../../../docs/internal/BACKEND_RUNTIME.md#funding-network-enablement).
+
 ## Implemented boundary
 
 - Native `createWallet` requires a native confirmation and Credential Manager

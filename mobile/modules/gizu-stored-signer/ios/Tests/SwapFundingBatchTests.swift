@@ -6,6 +6,117 @@ final class SwapFundingBatchTests: WalletTestCase {
   private let target = "0x12f190a9f9d7d37a250758b26824b97ce941bf54"
   private let gateway = "https://api.gizu.io"
 
+  /// Synthetic permit/root/receipt vectors, never a funded execution or provider signature.
+  private func avalancheParent(_ fixture: String, extraSource: Bool = false) throws -> (
+    WalletStorage, WalletRecord, StoredSwapFile, SwapFundingBatch
+  ) {
+    let store = try storage()
+    let wallet = try WalletRecord(id: id, credential: credential(), entropy: Data(repeating: 7, count: 32),
+      verified: true, roleRegistry: #"{"version":1,"nextRecipient":6}"#)
+    try store.create(wallet)
+    let path = try XCTUnwrap(Bundle.module.url(forResource: "avalanche-synthetic-" + fixture,
+      withExtension: "json", subdirectory: "Fixtures"))
+    let state = String(decoding: try Data(contentsOf: path), as: UTF8.self)
+    let root = try swapObject(state)
+    let owner = root["source"] as! String
+    var sources = [SwapFundingChild(sourceId: "43114:\(owner)", sourceChainId: 43114,
+      token: try fundingUsdc(43114), sourceIndex: 1, address: owner, budgetAtoms: "10000000",
+      balanceAtoms: "10000000", state: state, operationId: root["id"] as? String)]
+    if extraSource {
+      sources.append(SwapFundingChild(sourceId: "8453:\(owner)", sourceChainId: 8453,
+        token: try fundingUsdc(8453), sourceIndex: 1, address: owner,
+        budgetAtoms: "1000000", balanceAtoms: "10000000"))
+    }
+    let parent = SwapFundingBatch(operationId: "avalanche_parent", generation: wallet.journalId,
+      target: target, chainId: 4663, budgetAtoms: extraSource ? "16000000" : "15000000",
+      approvedExistingPrivateAtoms: "5000000", recipientIndices: [3, 4, 5],
+      weights: [3000, 3000, 4000], sources: sources, reviewed: true)
+    let ledger = FundingReservations(store: store, record: wallet)
+    try ledger.reserve(parentId: parent.operationId, sources: sources.map {
+      ["sourceId": $0.sourceId, "sourceChainId": $0.sourceChainId, "token": $0.token,
+        "address": $0.address, "budgetAtoms": $0.budgetAtoms, "balanceAtoms": $0.balanceAtoms]
+    })
+    let saved = StoredSwapFile(store: store, record: wallet)
+    try saved.saveBatch(parent, state: state, fundingAddress: owner)
+    return (store, wallet, saved, parent)
+  }
+
+  func testAvalanchePendingPermitRootAndBaselineStayStickyAfterRestartAndCancel() throws {
+    let (store, wallet, saved, parent) = try avalancheParent("signed")
+    defer { wallet.close() }
+    let source = parent.sources[0]
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try engine.restore()
+    try engine.cancel()
+    XCTAssertEqual(try FundingReservations(store: store, record: wallet).reservedAtoms(
+      chainId: 43114, owner: source.address), "10000000")
+    let after = try saved.load()!["state"] as! String
+    let beforeData = try swapObject(source.state!)["data"] as! NSDictionary
+    let afterData = try swapObject(after)["data"] as! NSDictionary
+    for key in ["signedOperation", "privateBaseline", "preparedPermit", "permitState"] {
+      XCTAssertEqual(afterData[key] as? NSObject, beforeData[key] as? NSObject)
+    }
+    XCTAssertNotEqual(try engine.view()["phase"] as? String, "CANCELLED")
+  }
+
+  func testAvalancheCanonicalFailedSourceRetiresWithoutPrivateCreditOrUnsignedSibling() throws {
+    let (store, wallet, saved, parent) = try avalancheParent("reverted", extraSource: true)
+    defer { wallet.close() }
+    let source = parent.sources[0]
+    let cache = FundingPortfolioCache(store: store, walletId: wallet.id, generation: wallet.journalId)
+    try cache.save(FundingNetworkSnapshot(balances: [source.address: "10000000"],
+      checkedAt: 123, block: "0x1"), chain: 43114)
+    try cache.save(FundingNetworkSnapshot(balances: [source.address: "3000000"],
+      checkedAt: 123, block: "0x1"), chain: 143)
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try engine.restore()
+    XCTAssertEqual(try engine.view()["phase"] as? String, "CANCELLED")
+    XCTAssertEqual(try engine.view()["pausedCode"] as? String, "FUNDING_FAILED")
+    XCTAssertEqual(try engine.view()["sourceReverted"] as? Bool, true)
+    let ledger = FundingReservations(store: store, record: wallet)
+    XCTAssertEqual(try ledger.reservedAtoms(chainId: 43114, owner: source.address), "0")
+    XCTAssertEqual(try ledger.reservedAtoms(chainId: 8453, owner: source.address), "0")
+    XCTAssertNil(try cache.load(chain: 43114)?.balances[source.address])
+    XCTAssertEqual(try cache.load(chain: 143)?.balances[source.address], "3000000")
+    let persisted = try saved.load()!["batch"] as! [String: Any]
+    XCTAssertNil(persisted["downstreamState"])
+    let child = (persisted["sources"] as! [[String: Any]])[0]
+    XCTAssertNil(child["creditedAtoms"])
+    XCTAssertEqual(child["state"] as? String, source.state)
+    try cache.save(FundingNetworkSnapshot(balances: [source.address: "2000000"],
+      checkedAt: 456, block: "0x2"), chain: 43114)
+    let resumed = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try resumed.restore()
+    try resumed.cancel()
+    XCTAssertEqual(try cache.load(chain: 43114)?.balances[source.address], "2000000")
+    XCTAssertNil((try saved.load()!["batch"] as! [String: Any])["downstreamState"])
+  }
+
+  func testAvalancheConfirmedCreditUsesTheSameSinglePrivateHandoff() async throws {
+    let (store, wallet, saved, parent) = try avalancheParent("completed")
+    defer { wallet.close() }
+    var requested = false
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway,
+      transport: { _, _, _ in
+        let batch = try! saved.load()!["batch"] as! [String: Any]
+        let plan = try! swapObject(batch["downstreamState"] as! String)["plan"] as! [String: Any]
+        XCTAssertEqual(plan["kind"] as? String, "confidentialPayout")
+        XCTAssertEqual(plan["amountAtoms"] as? String, "13976577")
+        XCTAssertEqual(plan["recipientIndices"] as? [UInt32], parent.recipientIndices)
+        XCTAssertEqual(plan["weights"] as? [UInt32], parent.weights)
+        requested = true
+        withUnsafeCurrentTask { $0?.cancel() }
+        return (0, "")
+      })
+    try engine.restore()
+    let task = Task { try await engine.advance() }
+    do { _ = try await task.value; XCTFail("Cancelled after the saved private handoff") }
+    catch is CancellationError {}
+    XCTAssertTrue(requested)
+    XCTAssertEqual(try FundingReservations(store: store, record: wallet).reservedAtoms(
+      chainId: 43114, owner: parent.sources[0].address), "0")
+  }
+
   func testCrashAfterReservationBeforeParentSaveDoesNotStrandUnsignedSources() async throws {
     let store = try storage()
     let wallet = try record(verified: true)
@@ -52,6 +163,36 @@ final class SwapFundingBatchTests: WalletTestCase {
     XCTAssertEqual(requested, gateway + "/v1/earn/monad/funding-plan")
   }
 
+  func testAvalancheFeePlanningRejectsDeprecatedOriginAndWrongTransport() async throws {
+    let owner = "0x" + String(repeating: "1", count: 40)
+    let recipient = "0x" + String(repeating: "2", count: 40)
+    for mutation in 0..<4 {
+      let body: [String: Any] = [
+        "sourceChainId": 43114, "chainId": 43114, "owner": owner,
+        "token": try fundingUsdc(43114), "feeCap": "200000",
+        "version": 3, "transport": mutation == 1 ? "pimlico-7702" : "biconomy-permit",
+        "originAsset": mutation == 0
+          ? "nep245:v2_1.omni.hot.tg:43114_3atVJH3r5c4GqiSYmg9fECvjc47o"
+          : "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+        "amount": "9800000", "principalAtoms": "9800000", "budget": "10000000",
+      ]
+      var response = body
+      if mutation == 2 { response["budget"] = "11000000" }
+      let api = SwapFundingServices.native(gateway: gateway, transport: { method, url, _ in
+        XCTAssertEqual(method, "POST")
+        XCTAssertEqual(url, self.gateway + "/v1/funding/43114/plan")
+        return (200, String(decoding: try! JSONSerialization.data(withJSONObject: response), as: UTF8.self))
+      })
+      do {
+        let fee = try await api.fee(43114, owner, recipient, "10000000")
+        if mutation != 3 { XCTFail("Changed Avalanche source identity or gross budget admitted") }
+        XCTAssertEqual(fee, "200000")
+      } catch {
+        if mutation == 3 { throw error }
+      }
+    }
+  }
+
   func testReviewedFifteenUsdcInputIsNotArtificiallyCappedAtTen() throws {
     let store = try storage()
     let wallet = try record(verified: true)
@@ -84,6 +225,33 @@ final class SwapFundingBatchTests: WalletTestCase {
         ]
       }, fee: { _, _, _, _ in "100000" })
   }
+  func testFifteenUsdcBudgetCombinesMonadAndAvalancheOnTheSameAccountOne() async throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    defer { wallet.close() }
+    try store.create(wallet)
+    let owner = try deriveAccountAddressRange(entropy: wallet.entropy, start: 1, count: 1)[0]
+    var api = services("0", owner: owner)
+    let read = api.sources
+    api.sources = { storage in
+      var rows = try await read(storage)
+      rows[1]["sourceChainId"] = 43114
+      rows[1]["token"] = try fundingUsdc(43114)
+      return rows
+    }
+    let saved = StoredSwapFile(store: store, record: wallet)
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try await engine.startFunding(record: wallet, target: target, amountAtoms: "15000000",
+      chainId: 4663, services: api)
+    let batch = try saved.load()!["batch"] as! [String: Any]
+    let sources = batch["sources"] as! [[String: Any]]
+    XCTAssertEqual(sources.map { $0["sourceChainId"] as! Int }, [143, 43114])
+    XCTAssertEqual(sources.map { $0["budgetAtoms"] as! String }, ["10000000", "5000000"])
+    XCTAssertEqual(sources.map { ($0["address"] as! String).lowercased() }, [owner.lowercased(), owner.lowercased()])
+    XCTAssertEqual(batch["budgetAtoms"] as? String, "15000000")
+    XCTAssertNil(batch["downstreamState"])
+  }
+
   func testFifteenUsdcSwapUsesTwoAccountOneSourcesAndRestoresSavedRecipients() async throws {
     let store = try storage()
     let wallet = try record(verified: true)
@@ -126,9 +294,12 @@ final class SwapFundingBatchTests: WalletTestCase {
     let owner = try deriveAccountAddressRange(entropy: wallet.entropy, start: 1, count: 1)[0]
     let saved = StoredSwapFile(store: store, record: wallet)
     let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    var api = services("50000000", owner: owner)
+    api.sources = { _ in XCTFail("Private-only spending must not discover public funding"); return [] }
+    api.fee = { _, _, _, _ in XCTFail("Private-only spending must not prepare a funding provider"); return "0" }
     try await engine.startFunding(
       record: wallet, target: target, amountAtoms: "15000000", chainId: 4663,
-      services: services("50000000", owner: owner))
+      services: api)
     let root = try saved.load()!
     let batch = root["batch"] as! [String: Any]
     XCTAssertEqual(batch["approvedExistingPrivateAtoms"] as? String, "15000000")
@@ -466,14 +637,21 @@ final class SwapFundingBatchTests: WalletTestCase {
         "sourceChainId": 42161, "token": try fundingUsdc(42161), "decimals": 6, "accountIndex": 1,
         "owner": owner, "balanceAtoms": "20000000", "complete": true, "stale": false,
       ])
+      rows.append([
+        "sourceChainId": 43114, "token": try fundingUsdc(43114), "decimals": 6, "accountIndex": 1,
+        "owner": owner, "balanceAtoms": "10000000", "complete": true, "stale": false,
+      ])
       return rows
     }
+    var probedChains: [Int] = []
+    api.fee = { chain, _, _, _ in probedChains.append(chain); return "100000" }
     let saved = StoredSwapFile(store: store, record: wallet)
     let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
     try await engine.startFunding(
       record: wallet, target: target, amountAtoms: "15000000", chainId: 4663, services: api)
     let batch = try saved.load()!["batch"] as! [String: Any]
     let sources = batch["sources"] as! [[String: Any]]
+    XCTAssertEqual(probedChains, [42161])
     XCTAssertEqual(sources.count, 1)
     XCTAssertEqual(sources.first?["sourceChainId"] as? Int, 42161)
     XCTAssertEqual(sources.first?["budgetAtoms"] as? String, "15000000")

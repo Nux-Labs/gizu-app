@@ -24,31 +24,33 @@ const address = "0x" + "1".repeat(40);
 const walletId = "7aafcc2e-0891-4e31-a7d4-03780d7b4f12";
 function multiFunding(partial = false) {
   const at = Date.now();
-  const sources = depositNetworks.map((network) => ({
-    sourceChainId: network.chainId,
-    token: network.token,
-    accountIndex: 1,
-    owner: address,
-    decimals: 6 as const,
-    balanceAtoms:
-      partial && network.chainId === 8453
-        ? null
-        : network.chainId === 42161
-          ? "5000000"
-          : "10000000",
-    observedAtoms: network.chainId === 42161 ? "5000000" : "10000000",
-    reservedAtoms: "0",
-    availableAtoms:
-      partial && network.chainId === 8453
-        ? null
-        : network.chainId === 42161
-          ? "5000000"
-          : "10000000",
-    checkedAt: at,
-    complete: !(partial && network.chainId === 8453),
-    stale: partial && network.chainId === 8453,
-    syncPending: partial && network.chainId === 8453,
-  }));
+  const sources = depositNetworks
+    .filter((network) => network.chainId !== 43114)
+    .map((network) => ({
+      sourceChainId: network.chainId,
+      token: network.token,
+      accountIndex: 1,
+      owner: address,
+      decimals: 6 as const,
+      balanceAtoms:
+        partial && network.chainId === 8453
+          ? null
+          : network.chainId === 42161
+            ? "5000000"
+            : "10000000",
+      observedAtoms: network.chainId === 42161 ? "5000000" : "10000000",
+      reservedAtoms: "0",
+      availableAtoms:
+        partial && network.chainId === 8453
+          ? null
+          : network.chainId === 42161
+            ? "5000000"
+            : "10000000",
+      checkedAt: at,
+      complete: !(partial && network.chainId === 8453),
+      stale: partial && network.chainId === 8453,
+      syncPending: partial && network.chainId === 8453,
+    }));
   return {
     ...mainnetPortfolio(walletId, address, "10000000"),
     fundingSources: sources,
@@ -263,6 +265,13 @@ test("qualified funding networks retain Account 1 and display the selected nativ
   expect(
     screen.getByLabelText("USDC token contract: 0xaf88d065e77c8cc2239327c5edb3a432268e5831"),
   ).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Network: Arbitrum. Change network" }));
+  await userEvent.press(screen.getByRole("radio", { name: "Avalanche, USDC" }));
+  expect(
+    screen.getByLabelText("USDC token contract: 0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"),
+  ).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Copy address" }));
+  expect(clipboard.copy).toHaveBeenLastCalledWith(address);
   expect(screen.getByLabelText(`Wallet address: ${address}`)).toBeVisible();
 });
 

@@ -109,7 +109,7 @@ test("source funding binds actual quote and budget while removing SDK authorizat
     refundOwner: owner,
     recipient,
   });
-  expect(request.userOperation.signature).toBe("0x");
+  expect(request.userOperation!.signature).toBe("0x");
   expect(request.userOperation).not.toHaveProperty("eip7702Auth");
 });
 test.each([
@@ -415,3 +415,87 @@ test("active withdrawal attention takes precedence over missing historical confi
     ),
   ).toBe("confirming");
 });
+
+const avalancheSource = {
+  sourceChainId: 43114 as const,
+  token: "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+  owner,
+  accountIndex: 1,
+};
+function avalancheFee() {
+  const preparedFunding = {
+    version: 3,
+    transport: "biconomy-permit",
+    chainId: 43114,
+    owner,
+    token: avalancheSource.token,
+    originAsset: "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+    depositAddress: recipient,
+    refundOwner: owner,
+    principalAtoms: "989900",
+    budgetAtoms: "1000000",
+    maximumSourceDebitAtoms: "990000",
+    maximumFeeAtoms: "100",
+    permitNonce: "0",
+    companion: "0x" + "7".repeat(40),
+    meeVersion: "2.2.3",
+    quote: { hash: "0x" + "a".repeat(64) },
+    trigger: {},
+  };
+  return {
+    version: 3,
+    transport: "biconomy-permit",
+    sourceChainId: 43114,
+    chainId: 43114,
+    owner,
+    token: avalancheSource.token,
+    originAsset: preparedFunding.originAsset,
+    amount: "989900",
+    budget: "1000000",
+    feeCap: "100",
+    maximumFeeAtoms: "100",
+    principalAtoms: "989900",
+    remainingBudget: "10000",
+    expiresAtMs: now + 60000,
+    preparedFunding,
+  };
+}
+test("Avalanche review keeps the gross budget and passes an unsigned permit envelope to the same native ceremony", () => {
+  const q = parseSourceQuote(
+    { ...quote(), chainId: 43114, token: avalancheSource.token },
+    intent,
+    "fund_1",
+    1,
+    "989900",
+    now,
+    avalancheSource,
+  );
+  const fees = parseSourceFeePlan(
+    avalancheFee(),
+    intent,
+    recipient,
+    "989900",
+    "1000000",
+    now,
+    avalancheSource,
+  );
+  const request = sourceFundingProposal(intent, q, fees, "1000000", now, 1, avalancheSource);
+  expect(request.proposal).toMatchObject({
+    chainId: 43114,
+    nonce: "0x0",
+    budgetAtoms: "1000000",
+    withdrawalReserveAtoms: "10000",
+  });
+  expect(request).toHaveProperty("preparedFunding", avalancheFee().preparedFunding);
+  expect(request).not.toHaveProperty("userOperation");
+});
+test.each(["originAsset", "budgetAtoms", "refundOwner", "maximumSourceDebitAtoms", "meeVersion"])(
+  "Avalanche rejects changed permit %s before review",
+  (field) => {
+    const raw = avalancheFee();
+    Object.assign(raw.preparedFunding, { [field]: "bad" });
+    expect(() =>
+      parseSourceFeePlan(raw, intent, recipient, "989900", "1000000", now, avalancheSource),
+    ).toThrow();
+  },
+);

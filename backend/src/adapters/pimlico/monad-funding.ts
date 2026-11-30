@@ -107,6 +107,7 @@ export class PimlicoMonadFunding {
     sourceChainId: FundingChainId = 143,
   ) {
     this.source = fundingChain(sourceChainId);
+    if(this.source.transport!=="pimlico-7702") throw new Error("Unsupported Pimlico funding transport");
     this.rpc = `https://api.pimlico.io/v2/${this.source.id}/rpc?apikey=${encodeURIComponent(key)}`;
     this.client = createPublicClient({
       chain: this.source.chain,

@@ -391,9 +391,9 @@ test("execution binds the final budget and strips SDK signature and authorizatio
     }),
   );
   const request = native.executeEarnSponsored.mock.calls[0]![0] as SponsoredRequest;
-  expect(request.userOperation.signature).toBe("0x");
-  expect(request.userOperation.factory).toBe("0x7702");
-  expect(request.userOperation.factoryData).toBe("0x");
+  expect(request.userOperation!.signature).toBe("0x");
+  expect(request.userOperation!.factory).toBe("0x7702");
+  expect(request.userOperation!.factoryData).toBe("0x");
   for (const field of ["eip7702Auth", "authorization", "providerOnly"])
     expect(request.userOperation).not.toHaveProperty(field);
   expect(funded.status).toBe("sourceFunded");
@@ -789,4 +789,111 @@ test("multi-account funding executes the persisted native batch once and cannot 
     "updated native batch signer",
   );
   expect(funding.executeEarnSponsored).not.toHaveBeenCalled();
+});
+
+test("Avalanche refreshes its Aurora quote when the provider reduces principal to fit the same gross budget", async () => {
+  const { native, fetcher } = setup();
+  const source = {
+    sourceChainId: 43114 as const,
+    token: "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+    accountIndex: 1,
+    owner,
+  };
+  jest.mocked(getSignerCapabilities).mockResolvedValue({
+    contractVersion: 1,
+    available: true,
+    walletStorage: true,
+    backup: true,
+    transfers: true,
+    swaps: true,
+    earnSponsoredExecution: true,
+    fundingContractVersion: 3,
+    fundingChainIds: [143, 8453, 42161, 43114],
+    fundingTransports: {
+      143: "pimlico-7702",
+      8453: "pimlico-7702",
+      42161: "pimlico-7702",
+      43114: "biconomy-permit",
+    },
+  });
+  const funding = {
+    ...native,
+    prepareEarnSourceQuoteForSource: jest
+      .fn()
+      .mockImplementation(async (_wallet, _source, amount, id, revision) => ({
+        ...quote(amount, id, revision),
+        chainId: 43114,
+        token: source.token,
+      })),
+  };
+  let reads = 0;
+  fetcher.mockImplementation(async (_url, init) => {
+    const input = JSON.parse(String(init?.body));
+    const fee = ++reads === 1 ? 100n : 20000n;
+    const requested = BigInt(input.amount),
+      budget = BigInt(input.budget),
+      actual = requested + fee > budget ? budget - fee : requested;
+    const preparedFunding = {
+      version: 3,
+      transport: "biconomy-permit",
+      chainId: 43114,
+      owner,
+      refundOwner: owner,
+      token: source.token,
+      originAsset: "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+      depositAddress: input.recipient,
+      principalAtoms: actual.toString(),
+      budgetAtoms: input.budget,
+      maximumFeeAtoms: fee.toString(),
+      maximumSourceDebitAtoms: (actual + fee).toString(),
+      permitNonce: "0",
+      companion: "0x" + "7".repeat(40),
+      meeVersion: "2.2.3",
+      quote: { hash: "0x" + "a".repeat(64) },
+      trigger: {},
+    };
+    return {
+      ok: true,
+      json: async () => ({
+        version: 3,
+        transport: "biconomy-permit",
+        sourceChainId: 43114,
+        chainId: 43114,
+        owner,
+        token: source.token,
+        originAsset: preparedFunding.originAsset,
+        amount: actual.toString(),
+        principalAtoms: actual.toString(),
+        budget: input.budget,
+        feeCap: fee.toString(),
+        maximumFeeAtoms: fee.toString(),
+        remainingBudget: (budget - actual - fee).toString(),
+        expiresAtMs: now + 60000,
+        preparedFunding,
+      }),
+    } as Response;
+  });
+  const service = createEarnSourceFundingService(
+    "https://backend.example/",
+    () => funding,
+    () => now,
+  );
+  const plan = await service.plan(intent, "1000000", "2000000", signal(), 1, source);
+  expect(
+    funding.prepareEarnSourceQuoteForSource.mock.calls.map((args) => [args[2], args[4]]),
+  ).toEqual([
+    ["989900", 1],
+    ["970000", 2],
+  ]);
+  expect(plan).toMatchObject({
+    budget: "1000000",
+    quote: { amountAtoms: "970000", revision: 2, recipient: recipients[1] },
+    fees: {
+      amount: "970000",
+      feeCap: "20000",
+      remainingBudget: "10000",
+      preparedFunding: { principalAtoms: "970000", depositAddress: recipients[1] },
+    },
+  });
+  expect(native.executeEarnSponsored).not.toHaveBeenCalled();
 });

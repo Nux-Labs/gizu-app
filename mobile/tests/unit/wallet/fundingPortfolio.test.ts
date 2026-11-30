@@ -1,3 +1,4 @@
+import type { FundingSourceObservation } from "@/domain/wallet/storedSigner";
 import { validateMainnetPortfolio } from "@/features/wallet/MainnetWalletProvider";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
 
@@ -23,7 +24,7 @@ function snapshot() {
       stale: false,
       syncPending: false,
       checkedAt: 123,
-    })),
+    })) as FundingSourceObservation[],
     fundingCash: {
       observedAtoms: "30000000",
       availableAtoms: "30000000",
@@ -50,3 +51,17 @@ test.each(["duplicate", "token", "precision", "owner", "unavailable", "total"])(
     expect(() => validateMainnetPortfolio(value, "wallet")).toThrow();
   },
 );
+
+test("Avalanche Account 1 cash is counted once alongside the same owner on existing chains", () => {
+  const value = snapshot();
+  value.fundingSources.push({
+    ...value.fundingSources[0]!,
+    sourceChainId: 43114,
+    token: "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+  });
+  value.fundingCash.observedAtoms = "40000000";
+  value.fundingCash.availableAtoms = "40000000";
+  expect(validateMainnetPortfolio(value, "wallet")).toBe(value);
+  value.fundingSources[3]!.token = "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664";
+  expect(() => validateMainnetPortfolio(value, "wallet")).toThrow();
+});

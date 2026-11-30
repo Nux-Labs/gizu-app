@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ConfidentialSettlement } from "../../adapters/aurora/settlement.ts";
 import type { MinimumReturnVerifier } from "../../adapters/aurora/minimum-return.ts";
 import { InfrastructureError } from "../../domain/errors/infrastructure-error.ts";
+import { receiptPermitFundingSchema } from "../../ports/source-funding.port.ts";
 const address = z.string().regex(/^0x[0-9a-f]{40}$/i),
   amount = z
     .string()
@@ -31,6 +32,7 @@ export function registerEarnSettlementRoutes(
               .strict(),
             expected: z
               .object({
+                sourceProof: receiptPermitFundingSchema.optional(),
                 operationId: z
                   .string()
                   .min(1)

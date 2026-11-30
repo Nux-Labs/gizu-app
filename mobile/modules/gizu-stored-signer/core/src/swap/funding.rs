@@ -147,6 +147,9 @@ pub fn fee_cap_on(
     op: &UserOperation,
     now_secs: u64,
 ) -> Result<U256, SignerError> {
+    if source_chain_id == 43114 {
+        return Err(SignerError::InvalidInput);
+    }
     let terms = paymaster_terms(op, source_chain_id)?;
     if terms.valid_until != 0 && terms.valid_until <= now_secs {
         return Err(SignerError::Expired);
@@ -185,6 +188,9 @@ pub fn readiness_code_on(
     op: &UserOperation,
     now_secs: u64,
 ) -> Result<Option<&'static str>, SignerError> {
+    if source_chain_id == 43114 {
+        return Err(SignerError::InvalidInput);
+    }
     let terms = paymaster_terms(op, source_chain_id)?;
     if terms.valid_after > now_secs {
         return Ok(Some("PAYMASTER_NOT_YET_VALID"));
@@ -321,7 +327,9 @@ pub fn check_funding_on(
     chain: &FundingChain,
     now_secs: u64,
 ) -> Result<CheckedFunding, SignerError> {
-    let config = funding_source(source_chain_id).ok_or(SignerError::InvalidInput)?;
+    let config = funding_source(source_chain_id)
+        .filter(|c| c.transport == "pimlico-7702")
+        .ok_or(SignerError::InvalidInput)?;
     if evm::addr(&op.sender)? != source || evm::addr(&op.paymaster)? != PIMLICO_ERC20_PAYMASTER {
         return Err(SignerError::InvalidInput);
     }

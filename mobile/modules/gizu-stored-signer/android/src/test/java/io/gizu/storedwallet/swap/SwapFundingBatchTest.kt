@@ -139,6 +139,39 @@ class SwapFundingBatchTest {
   }
 
   @Test
+  fun avalancheChildRestoresGrossBudgetAndPrivateHandoffWithoutNewRecipients() {
+    val json = JSONObject(pooled().json.toString())
+    val child = json.getJSONArray("children").getJSONObject(1)
+    child
+      .put("sourceChainId", 43114)
+      .put("token", "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e")
+      .put("sourceId", "43114:" + child.getString("fundingAddress"))
+    val batch = SwapFundingBatch.restore(json)
+    assertEquals("17000000", batch.budgetAtoms)
+    complete(batch, "9900000")
+    assertTrue(batch.advanceIfComplete())
+    complete(batch, "4800000")
+    val restored = SwapFundingBatch.restore(JSONObject(batch.json.toString()))
+    val plan = restored.executionPlan()
+    assertEquals("16700000", plan.getString("amountAtoms"))
+    assertEquals("[3,4,5]", plan.getJSONArray("recipientIndices").toString())
+    assertEquals("[3,3,4]", plan.getJSONArray("weights").toString())
+    assertEquals(
+      43114,
+      restored.json.getJSONArray("children").getJSONObject(1).getInt("sourceChainId"),
+    )
+    assertThrows(IllegalStateException::class.java) {
+      SwapFundingBatch.restore(
+        JSONObject(json.toString()).apply {
+          getJSONArray("children")
+            .getJSONObject(1)
+            .put("token", "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664")
+        }
+      )
+    }
+  }
+
+  @Test
   fun mixedNetworkSwapWaitsForAllCreditsThenExecutesOnlyOnce() {
     val batch = pooled()
     assertFalse(batch.needsExecution)

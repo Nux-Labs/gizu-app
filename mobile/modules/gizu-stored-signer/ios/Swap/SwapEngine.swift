@@ -408,10 +408,22 @@ internal final class StoredSwapEngine {
     }
   }
 
+  private func revertedFundingSource(_ state: String, status: [String: Any]) throws -> Bool {
+    let root = try swapObject(state)
+    let plan = try EarnValues.object(root["plan"] as Any)
+    let data = try EarnValues.object(root["data"] as Any)
+    return plan["kind"] as? String == "confidentialFunding"
+      && plan["sourceChainId"] as? Int == 43114
+      && data["fundingSourceReverted"] as? Bool == true
+      && data["signedOperation"] != nil && !(data["signedOperation"] is NSNull)
+      && status["sourceReverted"] as? Bool == true
+  }
+
   private func adoptSavedSourceOwnership(
     _ parent: SwapFundingBatch, record: WalletRecord, state: String
   ) throws -> SwapFundingBatch {
     var recovered = parent
+    var retiredSource = false
     let ledger = FundingReservations(store: storage, record: record)
     for index in recovered.sources.indices {
       let source = recovered.sources[index]
@@ -419,11 +431,20 @@ internal final class StoredSwapEngine {
       let data = try EarnValues.object(swapObject(savedState)["data"] as Any)
       guard data["signedOperation"] != nil && !(data["signedOperation"] is NSNull) else { continue }
       guard let operationId = source.operationId else { throw WalletFailure.invalid }
+      let restored = try SwapOperation.restore(state: savedState, gateway: gateway)
+      let reverted = try revertedFundingSource(savedState, status: statusObject(restored.publicStatus()))
+      if reverted {
+        retiredSource = true
+        try require(source.creditedAtoms == nil && recovered.downstreamState == nil)
+        recovered.cancelRequested = true
+        recovered.paused = false
+        recovered.terminal = "CANCELLED"
+      }
       try ledger.adoptSigned(
         parentId: parent.operationId, sourceId: source.sourceId,
         chainId: source.sourceChainId, token: source.token, owner: source.address,
         budgetAtoms: source.budgetAtoms, operationId: operationId)
-      if source.creditedAtoms != nil {
+      if source.creditedAtoms != nil || reverted {
         if source.originObservationInvalidated != true {
           try MainnetPortfolio.invalidateConfirmedFunding(
             store: storage,
@@ -437,6 +458,11 @@ internal final class StoredSwapEngine {
           parentId: parent.operationId, sourceId: source.sourceId, operationId: operationId)
       }
     }
+    if retiredSource {
+      try ledger.releaseUnsigned(parentId: recovered.operationId)
+      guard let fundingAddress else { throw WalletFailure.invalid }
+      try saved.saveBatch(recovered, state: state, fundingAddress: fundingAddress)
+    }
     return recovered
   }
 
@@ -448,6 +474,10 @@ internal final class StoredSwapEngine {
     while true {
       let op = try current()
       try Task.checkCancellation()
+      if batch != nil, try revertedFundingSource(op.exportState(), status: statusObject(op.publicStatus())) {
+        try persist()
+        return .done(try view())
+      }
       await onProgress(try view())
       try Task.checkCancellation()
       switch try op.nextStep(nowMs: now()) {
@@ -538,6 +568,10 @@ internal final class StoredSwapEngine {
   }
 
   func cancel() throws {
+    if batch != nil, try revertedFundingSource(current().exportState(), status: statusObject(current().publicStatus())) {
+      try persist()
+      return
+    }
     if var parent = batch {
       parent.cancelRequested = true
       parent.paused = true
@@ -580,6 +614,7 @@ internal final class StoredSwapEngine {
     var result: [String: Any] = [
       "operationId": status["operationId"] as Any, "phase": status["phase"] as Any,
       "step": status["step"] as Any, "pausedCode": status["pausedCode"] as Any,
+      "sourceReverted": status["sourceReverted"] as Any,
       "targetSymbol": status["targetSymbol"] as Any,
       "targetDecimals": status["targetDecimals"] as Any,
       "sourceAtoms": status["sourceAtoms"] as Any, "creditedAtoms": status["creditedAtoms"] as Any,
@@ -603,7 +638,7 @@ internal final class StoredSwapEngine {
             ? "REVIEW"
             : (parent.downstreamState == nil
               ? "FUNDING" : (status["phase"] as? String ?? "PLANNING"))))
-      result["fundingContractVersion"] = 2
+      result["fundingContractVersion"] = FundingCapabilities.contractVersion
       result["budgetAtoms"] = parent.budgetAtoms
       result["fundedAtoms"] = parent.fundedAtoms ?? "0"
       result["confirmedFundingSources"] = parent.sources.filter { $0.creditedAtoms != nil }.count
@@ -648,6 +683,12 @@ internal final class StoredSwapEngine {
       }
       batch = parent
       try saved.saveBatch(parent, state: state, fundingAddress: fundingAddress)
+      if try revertedFundingSource(state, status: statusObject(op.publicStatus())) {
+        let record = try storage.load()
+        defer { record.close() }
+        batch = try adoptSavedSourceOwnership(parent, record: record, state: state)
+        return
+      }
       if let index = parent.sources.firstIndex(where: { $0.operationId == op.operationId() }),
         parent.sources[index].creditedAtoms == nil
       {
@@ -678,38 +719,5 @@ internal final class StoredSwapEngine {
       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { throw WalletFailure.invalid }
     return object
-  }
-}
-
-internal enum StoredSwapHTTP {
-  static func allowed(_ url: String) -> Bool {
-    let local =
-      url.hasPrefix("http://127.0.0.1:") || url.hasPrefix("http://localhost:")
-      || url.hasPrefix("http://10.0.2.2:")
-    return (url.hasPrefix("https://") || local) && !url.contains("?") && !url.contains("#")
-      && url.count <= 300
-  }
-
-  static func execute(_ method: String, _ url: String, _ body: String?) async -> (UInt16, String) {
-    guard allowed(url), method == "GET" || method == "POST", let endpoint = URL(string: url) else {
-      return (0, "")
-    }
-    var request = URLRequest(url: endpoint)
-    request.httpMethod = method
-    request.timeoutInterval = 30
-    if method == "POST" {
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      request.httpBody = Data((body ?? "").utf8)
-    }
-    let config = URLSessionConfiguration.ephemeral
-    config.urlCache = nil
-    config.httpCookieStorage = nil
-    do {
-      let (data, response) = try await URLSession(configuration: config).data(for: request)
-      guard data.count <= 1_048_576, let http = response as? HTTPURLResponse else { return (0, "") }
-      return (UInt16(http.statusCode), String(decoding: data, as: UTF8.self))
-    } catch {
-      return (0, "")
-    }
   }
 }

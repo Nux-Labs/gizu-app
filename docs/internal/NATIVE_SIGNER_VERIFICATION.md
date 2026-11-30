@@ -1,5 +1,65 @@
 # Native signer verification
 
+## Avalanche funding verification (2026-11-30)
+
+Implemented on `feat/funding-expansion` after pulling main `45461ee` and merging
+it before feature edits. Account 1 native USDC on Avalanche joins the existing
+private Account 2 balance; the entered amount remains the total budget including
+fees. Earn, Swap, recipient distribution, private returns and public withdrawals
+reuse their existing flows. iOS guided Earn availability is unchanged.
+
+Recorded checks against the reviewed implementation:
+
+- Rust 1.94.1: **305 tests passed**; all-target Clippy with warnings denied and
+  formatting passed. Host, Android arm64 and iOS device/simulator libraries and
+  UniFFI bindings were rebuilt from the final reviewed source.
+- Backend: **573 passed, 13 skipped, zero failures** (586 tests); both TypeScript
+  configurations and both offline gas-policy checks passed. Skipped existing
+  provider/Postgres cases do not prove funded execution or database deployment.
+- Mobile: **1,203 tests passed across 116 suites with coverage**; TypeScript,
+  lint, Prettier and maintained Kotlin formatting passed. A catalog test's
+  one-second wait raced two independent views under coverage; its bounded wait
+  now allows five seconds, and the complete coverage run passes.
+- Android: **654 Debug and 654 Release signer tests passed**, with zero failures,
+  errors or skips. Both library variants and the arm64 Debug app built.
+  APK inspection includes the active stored-signer core and
+  excludes the retired signer. APK SHA-256:
+  `75ebe7616619e10d2855dc3ed412a84b91d44b1a6e9f75e18fedb2f571b08855`.
+- Swift: **128 portable XCTest cases passed against the reviewed Rust library**;
+  iPhoneOS 18.4 SDK host typechecking passed. The existing EarnVault actor warning
+  remains. The portable harness excludes Apple-service/Expo-dependent app code;
+  this is not a complete iOS app or physical-device run. Installed Xcode supplies
+  Swift 6.1; the existing Expo app dependency requires Swift tools 6.2.
+- Expo Doctor remains **20/21**, reporting the same existing patch mismatches:
+  Expo 57.0.33 versus 57.0.34, dev-client 57.0.21 versus 57.0.22, and splash-screen
+  57.0.11 versus 57.0.12. These dependencies were not changed.
+
+Independent review found three issues and verified their fixes: exact saved
+permit redelivery after an uncertain first send, bounded native resubmission of
+an unobserved permit, and final-recipient fee convergence within the original
+budget and approval limits. No actionable findings remain in that fix review.
+Synthetic fixtures cover retained signatures/baselines, no duplicate private
+handoff, pending cleanup, proven final source failure, exact cache invalidation
+and restart. They contain no live user signatures or funded transactions.
+
+Six live runtime hashes are pinned. Nexus and EntryPoint runtime bytes match
+independently verified compiler-output artifacts with constructor bindings; the
+SDK archive integrity matches npm. Full approved audit-to-build provenance is
+still open for the factory, bootstrap, validator and observed node paymaster,
+and the linked Nexus audit/build manifest. See the exact public checks in the
+[feasibility evidence](avalanche-funding-feasibility.json). Do not read runtime
+pinning as complete audited-suite qualification.
+
+Both hosts advertise contract 3 and its four installed source transports.
+Backend admission still defaults to Monad. Feature testing can configure
+`FUNDING_CHAIN_IDS=143,8453,42161,43114` with an explicit server-only
+`BICONOMY_API_KEY`. Signed-work recovery remains available after disabling new
+starts. No deployment, push, funded transfer or device acceptance is claimed.
+Actual gas, settlement, refunds/cleanup, interrupted device recovery and the
+remaining provenance checks precede general enablement. See
+[configuration and rollback](BACKEND_RUNTIME.md#funding-network-enablement) and
+[implementation plan](../feature-plans/AVALANCHE_FUNDING.md).
+
 ## Funding expansion verification (2026-11-26)
 
 Implementation revision: `1bf739d` on `feat/funding-expansion`.

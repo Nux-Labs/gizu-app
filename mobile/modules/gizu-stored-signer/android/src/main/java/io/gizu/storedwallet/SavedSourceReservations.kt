@@ -65,9 +65,24 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
         ) {
           val operation =
             uniffi.gizu_stored_signer_core.SwapOperation.restore(raw, "https://api.gizu.io")
-          val complete =
-            operation.use { JSONObject(it.publicStatus()).getString("phase") == "COMPLETE" }
-          if (complete)
+          val status = operation.use { JSONObject(it.publicStatus()) }
+          val complete = status.getString("phase") == "COMPLETE"
+          val reverted = revertedFundingSource(state, status)
+          if ((complete || reverted) && p.optInt("sourceChainId", 143) == 43114) {
+            val index = p.getInt("sourceIndex")
+            val owner = publicAccountAddress(record, index)
+            check(state.getString("source").equals(owner, true))
+            ledger.adoptSavedSource(
+              state.getString("id"),
+              owner,
+              index,
+              p.getString("amountAtoms"),
+              0,
+              "swap",
+              43114,
+            )
+          }
+          if (complete || reverted)
             ledger.complete(state.getString("id")) {
               io.gizu.storedwallet.swap
                 .MainnetPortfolio(context)
@@ -77,7 +92,7 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
                   state.getString("source"),
                 )
             }
-          if (!complete) {
+          if (!complete && !reverted) {
             val index = p.optInt("sourceIndex", 1)
             val owner = publicAccountAddress(record, index)
             check(state.getString("source").equals(owner, true))
@@ -100,4 +115,17 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
     }
   }
   return ledger
+}
+
+/**
+ * Both facts must originate from a restored native operation; a transport response is insufficient.
+ */
+internal fun revertedFundingSource(state: JSONObject, status: JSONObject): Boolean {
+  val plan = state.getJSONObject("plan")
+  val data = state.getJSONObject("data")
+  return plan.optString("kind") == "confidentialFunding" &&
+    plan.optInt("sourceChainId", 143) == 43114 &&
+    data.opt("fundingSourceReverted") == true &&
+    !data.isNull("signedOperation") &&
+    status.opt("sourceReverted") == true
 }

@@ -43,7 +43,7 @@ internal class NativeFundingPlanner(
     require(
       allowedSourceChainIds == null ||
         (allowedSourceChainIds.isNotEmpty() &&
-          allowedSourceChainIds.all { it in setOf(143, 8453, 42161) })
+          allowedSourceChainIds.all { it in setOf(143, 8453, 42161, 43114) })
     )
     val enabledChains =
       enabledFundingChains().filter { allowedSourceChainIds == null || it in allowedSourceChainIds }
@@ -131,7 +131,7 @@ internal class NativeFundingPlanner(
         if (failure is CancellationException) throw failure
         null
       }
-    // Independent source reads are bounded to the three Account 1 network contexts.
+    // Independent source reads are bounded to the enabled Account 1 network contexts.
     val observations = coroutineScope {
       enabledChains.map { chainId -> async { observe(1, chainId) } }.awaitAll()
     }
@@ -190,13 +190,7 @@ internal class NativeFundingPlanner(
           null
         } ?: continue
       val fees = JSONObject(raw)
-      check(
-        fees.getInt("chainId") == sourceChainId &&
-          fees.getString("owner").equals(address, true) &&
-          fees.getString("token").equals(network.token, true)
-      )
-      val cap = fees.getString("feeCap")
-      check(cap.matches(Regex("[0-9]+")))
+      val cap = checkedFundingFeeCap(fees, sourceChainId, address, free.toString())
       if (free <= cap.toBigInteger() + reserve.toBigInteger() + BigInteger.TEN) continue
       sources.put(
         JSONObject()
@@ -252,4 +246,37 @@ internal class NativeFundingPlanner(
       else result.get(field)
     }
   }
+}
+
+/** Fee-plan metadata is source identity; a fee probe never expands the gross budget. */
+internal fun checkedFundingFeeCap(
+  fees: JSONObject,
+  chainId: Int,
+  owner: String,
+  budget: String,
+): String {
+  val network = fundingNetwork(chainId)
+  check(
+    fees.get("chainId") == chainId &&
+      fees.getString("owner").equals(owner, true) &&
+      fees.getString("token").equals(network.token, true)
+  )
+  val cap = fees.getString("feeCap")
+  check(cap.matches(Regex("0|[1-9][0-9]{0,77}")) && cap.toBigInteger().bitLength() <= 256)
+  if (chainId == 43114) {
+    check(
+      fees.get("version") == 3 &&
+        fees.get("sourceChainId") == 43114 &&
+        fees.getString("transport") == "biconomy-permit" &&
+        fees.getString("originAsset") == network.originAsset &&
+        fees.getString("budget") == budget
+    )
+    val principal = fees.getString("principalAtoms")
+    check(
+      principal.matches(Regex("[1-9][0-9]{0,77}")) && principal.toBigInteger().bitLength() <= 256
+    )
+    check(fees.getString("amount") == principal)
+    check(principal.toBigInteger() + cap.toBigInteger() <= budget.toBigInteger())
+  }
+  return cap
 }

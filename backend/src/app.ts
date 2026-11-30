@@ -53,7 +53,9 @@ import { PimlicoMonadFunding } from "./adapters/pimlico/monad-funding.ts";
 import {
   fundingChain,
   type FundingChainId,
+  type PimlicoFundingChainId,
 } from "./adapters/pimlico/funding-chains.ts";
+import { BiconomySourceFunding } from "./adapters/biconomy/source-funding.ts";
 import { registerFundingRoutes } from "./http/routes/funding.routes.ts";
 import { registerSwapRoutes } from "./http/routes/swap.routes.ts";
 import { registerTokenRoutes } from "./http/routes/tokens.routes.ts";
@@ -209,15 +211,16 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
       ];
     }),
   ) as Record<
-    FundingChainId,
+    PimlicoFundingChainId,
     { funding: PimlicoMonadFunding; planner: MonadFundingPlanner }
   >;
   const auroraFeeQualification = secret.EARN_AURORA_FEE_QUALIFICATION_JSON
     ? parseAuroraFeeQualification(secret.EARN_AURORA_FEE_QUALIFICATION_JSON)
     : observedAuroraFeeQualification;
+  const avalancheFunding = new BiconomySourceFunding({apiKey:secret.BICONOMY_API_KEY,rpcUrl:secret.AVALANCHE_RPC_URL,coordination});
   registerFundingRoutes(
     app,
-    fundingGateways,
+    {...fundingGateways,43114:avalancheFunding},
     secret.FUNDING_CHAIN_IDS,
     auroraFeeQualification,
   );
@@ -278,6 +281,7 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
             : { event: event.event, code: "EARN_SETTLEMENT_OBSERVATION" },
           "earn settlement check",
         ),
+      avalancheFunding,
     ),
     new MinimumReturnVerifier({
       key: secret.AURORA_API_KEY,

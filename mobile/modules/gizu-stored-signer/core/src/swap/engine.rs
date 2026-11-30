@@ -55,6 +55,27 @@ pub enum SwapStep {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PermitPlan {
+    version: u32,
+    transport: String,
+    chain_id: u64,
+    source_chain_id: u64,
+    owner: Address,
+    token: Address,
+    origin_asset: String,
+    amount: String,
+    principal_atoms: String,
+    budget: String,
+    fee_cap: String,
+    maximum_fee_atoms: String,
+    remaining_budget: String,
+    expires_at_ms: u64,
+    prepared_funding: crate::source_permit::Prepared,
+    execution_available: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "step", rename_all = "camelCase")]
 enum Step {
@@ -70,6 +91,10 @@ enum Step {
     FundingPrepare {
         attempt: u8,
         execute: bool,
+    },
+    FundingPermitState {
+        execute: bool,
+        sign: bool,
     },
     PayoutEstimate {
         index: usize,
@@ -333,6 +358,10 @@ struct Data {
     funding_request: Option<QuoteRequest>,
     funding_quote: Option<Quote>,
     prepared: Option<(UserOperation, Option<UnsignedAuthorization>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_permit: Option<crate::source_permit::Prepared>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permit_state: Option<crate::source_permit::State>,
     signed_operation: Option<(B256, Value)>,
     estimates: Vec<(U256, U256)>,
     rate_amount: U256,
@@ -360,6 +389,8 @@ struct Data {
     private_baseline: Option<U256>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     funding_route_confirmed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    funding_source_reverted: bool,
 }
 
 /// One sale's credit from C's balance growth, as Earn's balance-delta-v1 settlement does.
@@ -711,7 +742,64 @@ impl Engine {
         funding_source(self.m.plan.source_chain_id.unwrap_or(MONAD_CHAIN_ID))
             .expect("validated source chain")
     }
+    fn permit_source(&self) -> bool {
+        self.source_config().transport == "biconomy-permit"
+    }
+    fn checked_permit_plan(
+        &self,
+        value: &Value,
+        recipient: Address,
+        now: u64,
+    ) -> Result<crate::source_permit::Prepared, SignerError> {
+        let plan: PermitPlan =
+            serde_json::from_value(value.clone()).map_err(|_| SignerError::InvalidInput)?;
+        let p = plan.prepared_funding;
+        let checked = crate::source_permit::check_plan_binding(
+            &p,
+            self.m.source,
+            recipient,
+            self.m.data.budget,
+            now / 1000,
+        )?;
+        let principal = evm::decimal(&p.principal_atoms)?;
+        let expiry = p.quote["userOps"]
+            .as_array()
+            .ok_or(SignerError::InvalidInput)?
+            .iter()
+            .map(|op| {
+                op["upperBoundTimestamp"]
+                    .as_u64()
+                    .and_then(|n| n.checked_mul(1000))
+                    .ok_or(SignerError::InvalidInput)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .min()
+            .ok_or(SignerError::InvalidInput)?;
+        if plan.version != 3
+            || plan.transport != "biconomy-permit"
+            || plan.chain_id != 43114
+            || plan.source_chain_id != 43114
+            || plan.owner != self.m.source
+            || plan.token != self.source_config().usdc
+            || plan.origin_asset != self.source_config().origin_asset
+            || plan.execution_available
+            || evm::decimal(&plan.amount)? != principal
+            || evm::decimal(&plan.principal_atoms)? != principal
+            || evm::decimal(&plan.budget)? != self.m.data.budget
+            || evm::decimal(&plan.fee_cap)? != checked.fee
+            || evm::decimal(&plan.maximum_fee_atoms)? != checked.fee
+            || evm::decimal(&plan.remaining_budget)? != self.m.data.budget - checked.debit
+            || plan.expires_at_ms != expiry
+        {
+            return Err(SignerError::InvalidInput);
+        }
+        Ok(p)
+    }
     fn check_source_response(&self, value: &Value) -> Result<(), SignerError> {
+        if self.permit_source() {
+            return Ok(());
+        }
         if self.fund_only()
             && (((self.source_config().chain_id != MONAD_CHAIN_ID
                 || value.get("sourceChainId").is_some())
@@ -820,21 +908,124 @@ impl Engine {
             Step::Assets => self.get("/v1/swap/aurora/tokens"),
             Step::SourceChain { .. } => {
                 let (src, pm) = (self.m.source, PIMLICO_ERC20_PAYMASTER);
-                self.rpc("monad", vec![
+                self.rpc(
+                    "monad",
+                    vec![
+                        ("eth_chainId", json!([])),
+                        (
+                            "eth_call",
+                            Self::eth_call(
+                                self.source_config().usdc,
+                                call_data("balanceOf(address)", &[src]),
+                            ),
+                        ),
+                        ("eth_getCode", json!([src.to_checksum(None), "latest"])),
+                        (
+                            "eth_getTransactionCount",
+                            json!([src.to_checksum(None), "latest"]),
+                        ),
+                        (
+                            "eth_call",
+                            Self::eth_call(
+                                self.source_config().usdc,
+                                call_data("allowance(address,address)", &[src, pm]),
+                            ),
+                        ),
+                    ],
+                )
+            }
+            Step::FundingPermitState { .. } => {
+                let p = d
+                    .prepared_permit
+                    .as_ref()
+                    .ok_or(SignerError::InvalidInput)?;
+                let query: Value = serde_json::from_str(&crate::avalanche_permit_companion_query(
+                    self.m.source.to_string(),
+                )?)
+                .map_err(|_| SignerError::CryptoFailed)?;
+                let mut calls = vec![
                     ("eth_chainId", json!([])),
-                    ("eth_call", Self::eth_call(self.source_config().usdc, call_data("balanceOf(address)", &[src]))),
-                    ("eth_getCode", json!([src.to_checksum(None), "latest"])),
-                    ("eth_getTransactionCount", json!([src.to_checksum(None), "latest"])),
-                    ("eth_call", Self::eth_call(self.source_config().usdc, call_data("allowance(address,address)", &[src, pm]))),
-                ])
+                    (
+                        "eth_call",
+                        Self::eth_call(
+                            crate::source_permit::TOKEN,
+                            call_data("balanceOf(address)", &[self.m.source]),
+                        ),
+                    ),
+                    (
+                        "eth_call",
+                        Self::eth_call(
+                            crate::source_permit::TOKEN,
+                            call_data("nonces(address)", &[self.m.source]),
+                        ),
+                    ),
+                    (
+                        "eth_call",
+                        Self::eth_call(
+                            crate::source_permit::TOKEN,
+                            evm::encode_call("DOMAIN_SEPARATOR()", &[]),
+                        ),
+                    ),
+                    ("eth_call", json!([query, "latest"])),
+                    ("eth_getCode", json!([p.companion, "latest"])),
+                    (
+                        "eth_call",
+                        Self::eth_call(
+                            crate::source_permit::FACTORY,
+                            evm::encode_call("ACCOUNT_IMPLEMENTATION()", &[]),
+                        ),
+                    ),
+                    ("eth_getBlockByNumber", json!(["latest", false])),
+                ];
+                for (_, address, _) in crate::source_permit::contract_pins() {
+                    calls.push(("eth_getCode", json!([address, "latest"])));
+                }
+                calls.push((
+                    "eth_getStorageAt",
+                    json!([
+                        p.companion,
+                        "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc",
+                        "latest"
+                    ]),
+                ));
+                calls.push((
+                    "eth_call",
+                    Self::eth_call(
+                        crate::source_permit::VALIDATOR,
+                        call_data("getOwner(address)", &[p.companion]),
+                    ),
+                ));
+                for i in 0..3 {
+                    let nonce = evm::decimal(text(&p.quote["userOps"][i]["userOp"], "nonce")?)?;
+                    calls.push((
+                        "eth_call",
+                        Self::eth_call(
+                            crate::source_permit::ENTRY_POINT,
+                            evm::encode_call(
+                                "getNonce(address,uint192)",
+                                &[evm::word_address(p.companion), evm::word_u256(nonce >> 64)],
+                            ),
+                        ),
+                    ));
+                }
+                self.rpc("monad", calls)
             }
             Step::TargetChain => {
                 let t = self.m.plan.target;
-                self.rpc("target", vec![
-                    ("eth_chainId", json!([])),
-                    ("eth_call", Self::eth_call(t, evm::encode_call("symbol()", &[]))),
-                    ("eth_call", Self::eth_call(t, evm::encode_call("decimals()", &[]))),
-                ])
+                self.rpc(
+                    "target",
+                    vec![
+                        ("eth_chainId", json!([])),
+                        (
+                            "eth_call",
+                            Self::eth_call(t, evm::encode_call("symbol()", &[])),
+                        ),
+                        (
+                            "eth_call",
+                            Self::eth_call(t, evm::encode_call("decimals()", &[])),
+                        ),
+                    ],
+                )
             }
             Step::Holdings => {
                 let t = self.m.plan.target;
@@ -843,7 +1034,10 @@ impl Engine {
                 let end = (start + HOLDINGS_READ_SIZE).min(self.sales());
                 for i in start..end {
                     let h = self.m.holders[i];
-                    calls.push(("eth_call", Self::eth_call(t, call_data("balanceOf(address)", &[h]))));
+                    calls.push((
+                        "eth_call",
+                        Self::eth_call(t, call_data("balanceOf(address)", &[h])),
+                    ));
                     calls.push(("eth_getBalance", json!([h.to_checksum(None), "latest"])));
                 }
                 self.rpc("target", calls)
@@ -855,26 +1049,74 @@ impl Engine {
                 let mut calls = Vec::new();
                 for i in self.recovery_range()? {
                     let a = evm::key_address(&self.key(i)?);
-                    calls.push(("eth_call", Self::eth_call(self.chain.settlement_token, call_data("balanceOf(address)", &[a]))));
+                    calls.push((
+                        "eth_call",
+                        Self::eth_call(
+                            self.chain.settlement_token,
+                            call_data("balanceOf(address)", &[a]),
+                        ),
+                    ));
                 }
                 self.rpc("target", calls)
             }
-            Step::FundingProbe => self.post(&self.funding_path("prepare"), json!({"owner": self.m.source.to_checksum(None), "recipient": PROBE_RECIPIENT.to_checksum(None), "amount": "1"})),
+            Step::FundingProbe => {
+                if self.permit_source() {
+                    self.post(&self.funding_path("plan"),json!({"owner":self.m.source,"recipient":PROBE_RECIPIENT,"amount":d.budget.to_string(),"budget":d.budget.to_string()}))
+                } else {
+                    self.post(&self.funding_path("prepare"), json!({"owner": self.m.source.to_checksum(None), "recipient": PROBE_RECIPIENT.to_checksum(None), "amount": "1"}))
+                }
+            }
             Step::FundingQuote { .. } => {
                 let request = if self.fund_only() {
-                    QuoteRequest::funding_to_private(self.m.confidential, self.m.source, self.source_config().origin_asset, PRIVATE_USDC_ASSET, d.funding_amount)
-                } else { QuoteRequest::funding(self.m.confidential, self.m.source, &d.source_asset, d.funding_amount) };
+                    QuoteRequest::funding_to_private(
+                        self.m.confidential,
+                        self.m.source,
+                        self.source_config().origin_asset,
+                        PRIVATE_USDC_ASSET,
+                        d.funding_amount,
+                    )
+                } else {
+                    QuoteRequest::funding(
+                        self.m.confidential,
+                        self.m.source,
+                        &d.source_asset,
+                        d.funding_amount,
+                    )
+                };
                 self.m.data.funding_request = Some(request.clone());
-                self.post("/v1/swap/aurora/quote", serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?)
+                self.post(
+                    "/v1/swap/aurora/quote",
+                    serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?,
+                )
             }
             Step::FundingPrepare { .. } => {
                 let quote = d.funding_quote.as_ref().ok_or(SignerError::InvalidInput)?;
-                self.post(&self.funding_path("prepare"), json!({"owner": self.m.source.to_checksum(None), "recipient": quote.deposit_address, "amount": d.funding_amount.to_string()}))
+                let mut body = json!({"owner": self.m.source.to_checksum(None), "recipient": quote.deposit_address, "amount": d.funding_amount.to_string()});
+                if self.permit_source() {
+                    body["budget"] = json!(d.budget.to_string());
+                }
+                self.post(
+                    &self.funding_path(if self.permit_source() {
+                        "plan"
+                    } else {
+                        "prepare"
+                    }),
+                    body,
+                )
             }
             Step::PayoutEstimate { index } => {
                 let portion = self.portions(self.payout_base()?)[index];
-                let request = QuoteRequest::payout(self.m.confidential, self.m.recipients[index], &d.source_asset, &d.destination_asset, portion);
-                self.post("/v1/swap/aurora/quote", serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?)
+                let request = QuoteRequest::payout(
+                    self.m.confidential,
+                    self.m.recipients[index],
+                    &d.source_asset,
+                    &d.destination_asset,
+                    portion,
+                );
+                self.post(
+                    "/v1/swap/aurora/quote",
+                    serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?,
+                )
             }
             Step::FusionEstimate => {
                 if self.sell() {
@@ -883,7 +1125,10 @@ impl Engine {
                     self.m.data.rate_amount = amount;
                     self.fusion("/v1/swap/fusion/preview", json!({"wallet": self.holder(index).to_checksum(None), "srcToken": self.m.plan.target.to_checksum(None), "dstToken": format!("{:#x}", self.chain.settlement_token), "amount": amount.to_string(), "preset": "fast"}), None)
                 } else {
-                    let total = d.estimates.iter().fold(U256::ZERO, |sum, (_, min)| sum + *min);
+                    let total = d
+                        .estimates
+                        .iter()
+                        .fold(U256::ZERO, |sum, (_, min)| sum + *min);
                     self.m.data.rate_amount = total;
                     self.fusion("/v1/swap/fusion/preview", json!({"wallet": self.m.recipients[0].to_checksum(None), "dstToken": self.m.plan.target.to_checksum(None), "amount": total.to_string(), "preset": "fast"}), Some("srcToken"))
                 }
@@ -909,7 +1154,9 @@ impl Engine {
                     }
                     return self.next(now);
                 }
-                return Ok(SwapStep::Review { text: self.review() });
+                return Ok(SwapStep::Review {
+                    text: self.review(),
+                });
             }
             Step::FundingBaselineSaved => {
                 // Native hosts persist every yielded step, including this barrier, before signing.
@@ -919,34 +1166,60 @@ impl Engine {
             Step::FundingSign => {
                 if d.signed_operation.is_some() {
                     // A saved signature is immutable; reconcile it instead of preparing/signing again.
-                    self.go(Step::FundingReceipt { polls: 0, resubmitted: false });
+                    self.go(Step::FundingReceipt {
+                        polls: 0,
+                        resubmitted: false,
+                    });
                     return self.next(now);
                 }
                 if !self.within_funding_review()? {
                     self.request_funding_review();
                     return self.next(now);
                 }
+                if d.prepared_permit
+                    .as_ref()
+                    .is_some_and(|p| !crate::source_permit::ready(p, now / 1000))
+                {
+                    self.m.data.prepared_permit = None;
+                    self.m.data.permit_state = None;
+                    self.m.data.private_baseline = None;
+                    self.go(Step::SourceChain { execute: true });
+                    return self.next(now);
+                }
                 if let Some(op) = d.prepared.as_ref().map(|p| &p.0)
-                    && funding::readiness_code_on(self.source_config().chain_id, op, now / 1000)?.is_some()
+                    && funding::readiness_code_on(self.source_config().chain_id, op, now / 1000)?
+                        .is_some()
                 {
                     self.m.data.prepared = None;
                     self.go(Step::SourceChain { execute: true });
                     return self.next(now);
                 }
-                if d.funding_quote.as_ref().is_none_or(|q| q.deadline_ms <= now + QUOTE_MARGIN_MS) {
+                if d.funding_quote
+                    .as_ref()
+                    .is_none_or(|q| q.deadline_ms <= now + QUOTE_MARGIN_MS)
+                {
                     self.go(Step::FundingQuote { attempt: 0 });
                     return self.next(now);
                 }
-                if d.prepared.is_none() {
+                if d.prepared.is_none() && d.prepared_permit.is_none() {
                     self.go(Step::SourceChain { execute: true });
                     return self.next(now);
                 }
                 if !self.can_sign(now) {
-                    if self.fund_only() { self.m.data.private_baseline = None; }
+                    if self.fund_only() {
+                        self.m.data.private_baseline = None;
+                    }
                     return Ok(self.unlock_or_expire(now));
                 }
                 if self.fund_only() && d.private_baseline.is_none() {
                     self.go(Step::AuthSalt);
+                    return self.next(now);
+                }
+                if self.permit_source() {
+                    self.go(Step::FundingPermitState {
+                        execute: true,
+                        sign: true,
+                    });
                     return self.next(now);
                 }
                 match self.sign_funding(now) {
@@ -963,12 +1236,32 @@ impl Engine {
                 return self.next(now);
             }
             Step::FundingSubmit => {
-                let (_, rpc) = d.signed_operation.clone().ok_or(SignerError::InvalidInput)?;
-                self.post(&self.funding_path("submit"), json!({"userOperation": rpc}))
+                let (_, rpc) = d
+                    .signed_operation
+                    .clone()
+                    .ok_or(SignerError::InvalidInput)?;
+                self.post(
+                    &self.funding_path("submit"),
+                    if self.permit_source() {
+                        rpc
+                    } else {
+                        json!({"userOperation": rpc})
+                    },
+                )
             }
             Step::FundingReceipt { .. } => {
-                let (hash, _) = d.signed_operation.clone().ok_or(SignerError::InvalidInput)?;
-                self.post(&self.funding_path("receipt"), json!({"userOperationHash": format!("{hash:#x}")}))
+                let (hash, rpc) = d
+                    .signed_operation
+                    .clone()
+                    .ok_or(SignerError::InvalidInput)?;
+                self.post(
+                    &self.funding_path("receipt"),
+                    if self.permit_source() {
+                        json!({"prepared":rpc["prepared"],"quoteHash":format!("{hash:#x}")})
+                    } else {
+                        json!({"userOperationHash": format!("{hash:#x}")})
+                    },
+                )
             }
             Step::Credit => {
                 let quote = d.funding_quote.clone().ok_or(SignerError::InvalidInput)?;
@@ -978,15 +1271,25 @@ impl Engine {
             Step::Authenticate { salt } => {
                 // Planning a payout reads C's balance before approval. The ownership proof carries
                 // no intents, so it cannot move funds; spending intents still need the approval.
-                let planning = (self.payout_only() || self.private_sell()) && self.m.approved_ms.is_none() && self.seed.is_some();
+                let planning = (self.payout_only() || self.private_sell())
+                    && self.m.approved_ms.is_none()
+                    && self.seed.is_some();
                 if !planning && !self.can_sign(now) {
                     return Ok(self.unlock_or_expire(now));
                 }
                 let key = self.key(CONFIDENTIAL_ACCOUNT)?;
                 let secret = Zeroizing::new(key.private_key().to_bytes().to_vec());
-                let payload = aurora::auth_payload(self.m.confidential, &salt, now, aurora::auth_random(&secret, now, self.m.next_id))?;
+                let payload = aurora::auth_payload(
+                    self.m.confidential,
+                    &salt,
+                    now,
+                    aurora::auth_random(&secret, now, self.m.next_id),
+                )?;
                 let sig = evm::sign(&key, evm::personal_hash(payload.as_bytes()))?;
-                self.post("/v1/swap/aurora/authenticate", json!({"payload": payload, "signature": aurora::encode_signature(&sig)}))
+                self.post(
+                    "/v1/swap/aurora/authenticate",
+                    json!({"payload": payload, "signature": aurora::encode_signature(&sig)}),
+                )
             }
             Step::PrivateHistoryProbe => {
                 // Journals planned before balance-delta credit stopped here; planning no longer
@@ -996,7 +1299,10 @@ impl Engine {
                 return self.next(now);
             }
             Step::PrivateCredit { index } => {
-                let inbound = d.sale_inbounds.get(index).ok_or(SignerError::InvalidInput)?;
+                let inbound = d
+                    .sale_inbounds
+                    .get(index)
+                    .ok_or(SignerError::InvalidInput)?;
                 let token = d.access_token.clone().ok_or(SignerError::InvalidInput)?;
                 if d.private_baseline.is_some() {
                     self.post("/v1/swap/aurora/balances", json!({"accessToken": token}))
@@ -1013,24 +1319,49 @@ impl Engine {
                 if self.sell() {
                     // A pooled sell splits C's whole balance by the shares; an older one pays out
                     // the single holder's credit.
-                    let portion = if self.pooled_sell() { self.portions(d.available)[index] } else { d.available };
-                    let request = QuoteRequest::payout(self.m.confidential, self.m.recipients[index], &d.source_asset, &d.source_asset, portion);
+                    let portion = if self.pooled_sell() {
+                        self.portions(d.available)[index]
+                    } else {
+                        d.available
+                    };
+                    let request = QuoteRequest::payout(
+                        self.m.confidential,
+                        self.m.recipients[index],
+                        &d.source_asset,
+                        &d.source_asset,
+                        portion,
+                    );
                     self.m.data.payouts[index].portion = portion;
                     self.m.data.payouts[index].request = Some(request.clone());
-                    self.post("/v1/swap/aurora/quote", serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?)
+                    self.post(
+                        "/v1/swap/aurora/quote",
+                        serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?,
+                    )
                 } else {
                     let portion = self.portions(d.available)[index];
-                    let request = QuoteRequest::payout(self.m.confidential, self.m.recipients[index], &d.source_asset, &d.destination_asset, portion);
+                    let request = QuoteRequest::payout(
+                        self.m.confidential,
+                        self.m.recipients[index],
+                        &d.source_asset,
+                        &d.destination_asset,
+                        portion,
+                    );
                     self.m.data.payouts[index].portion = portion;
                     self.m.data.payouts[index].request = Some(request.clone());
-                    self.post("/v1/swap/aurora/quote", serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?)
+                    self.post(
+                        "/v1/swap/aurora/quote",
+                        serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?,
+                    )
                 }
             }
             Step::PayoutIntent { index } => {
                 if !self.can_sign(now) {
                     return Ok(self.unlock_or_expire(now));
                 }
-                let quote = d.payouts[index].quote.clone().ok_or(SignerError::InvalidInput)?;
+                let quote = d.payouts[index]
+                    .quote
+                    .clone()
+                    .ok_or(SignerError::InvalidInput)?;
                 if quote.deadline_ms <= now + QUOTE_MARGIN_MS {
                     self.go(Step::PayoutQuote { index });
                     return self.next(now);
@@ -1038,31 +1369,68 @@ impl Engine {
                 self.post("/v1/swap/aurora/generate-intent", json!({"signerId": format!("{:#x}", self.m.confidential), "depositAddress": quote.deposit_address}))
             }
             Step::PayoutSubmit { index } => {
-                let signed = d.payouts[index].signed.clone().ok_or(SignerError::InvalidInput)?;
-                self.post("/v1/swap/aurora/submit-intent", json!({"signedData": signed}))
+                let signed = d.payouts[index]
+                    .signed
+                    .clone()
+                    .ok_or(SignerError::InvalidInput)?;
+                self.post(
+                    "/v1/swap/aurora/submit-intent",
+                    json!({"signedData": signed}),
+                )
             }
             Step::PayoutStatus { index, .. } => {
-                let quote = d.payouts[index].quote.clone().ok_or(SignerError::InvalidInput)?;
+                let quote = d.payouts[index]
+                    .quote
+                    .clone()
+                    .ok_or(SignerError::InvalidInput)?;
                 self.post("/v1/swap/aurora/status", status_body(&quote))
             }
             Step::PayoutBalance { index } => {
                 if self.sell() {
                     let a = self.m.recipients[index];
-                    self.rpc("monad", vec![("eth_call", Self::eth_call(MONAD_USDC, call_data("balanceOf(address)", &[a])))])
+                    self.rpc(
+                        "monad",
+                        vec![(
+                            "eth_call",
+                            Self::eth_call(MONAD_USDC, call_data("balanceOf(address)", &[a])),
+                        )],
+                    )
                 } else {
                     let a = self.m.recipients[index];
-                    self.rpc("target", vec![
-                        ("eth_call", Self::eth_call(self.chain.settlement_token, call_data("balanceOf(address)", &[a]))),
-                    ])
+                    self.rpc(
+                        "target",
+                        vec![(
+                            "eth_call",
+                            Self::eth_call(
+                                self.chain.settlement_token,
+                                call_data("balanceOf(address)", &[a]),
+                            ),
+                        )],
+                    )
                 }
             }
             Step::FusionBalance { index } | Step::FusionAfter { index } => {
                 let a = self.holder(index);
-                self.rpc("target", vec![
-                    ("eth_call", Self::eth_call(self.chain.settlement_token, call_data("balanceOf(address)", &[a]))),
-                    ("eth_call", Self::eth_call(self.m.plan.target, call_data("balanceOf(address)", &[a]))),
-                    ("eth_getBalance", json!([a.to_checksum(None), "latest"])),
-                ])
+                self.rpc(
+                    "target",
+                    vec![
+                        (
+                            "eth_call",
+                            Self::eth_call(
+                                self.chain.settlement_token,
+                                call_data("balanceOf(address)", &[a]),
+                            ),
+                        ),
+                        (
+                            "eth_call",
+                            Self::eth_call(
+                                self.m.plan.target,
+                                call_data("balanceOf(address)", &[a]),
+                            ),
+                        ),
+                        ("eth_getBalance", json!([a.to_checksum(None), "latest"])),
+                    ],
+                )
             }
             Step::FusionPreview { index } => {
                 let amount = d.orders[index].amount;
@@ -1074,10 +1442,19 @@ impl Engine {
             }
             Step::SellQuote { index } => {
                 let amount = d.orders[index].min_out;
-                let request = QuoteRequest::sell_in(self.m.confidential, self.holder(index), &d.destination_asset, &d.source_asset, amount);
+                let request = QuoteRequest::sell_in(
+                    self.m.confidential,
+                    self.holder(index),
+                    &d.destination_asset,
+                    &d.source_asset,
+                    amount,
+                );
                 self.m.data.orders[index].inbound_request = Some(request.clone());
                 self.m.data.orders[index].inbound_quoted_ms = now;
-                self.post("/v1/swap/aurora/quote", serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?)
+                self.post(
+                    "/v1/swap/aurora/quote",
+                    serde_json::to_value(request).map_err(|_| SignerError::InvalidInput)?,
+                )
             }
             Step::FusionPermit { index } => {
                 if !self.can_sign(now) {
@@ -1086,7 +1463,11 @@ impl Engine {
                 if self.sell() {
                     self.fusion("/v1/swap/fusion/permit-context", json!({"owner": self.holder(index).to_checksum(None), "token": self.m.plan.target.to_checksum(None)}), None)
                 } else {
-                    self.fusion("/v1/swap/fusion/permit-context", json!({"owner": self.m.recipients[index].to_checksum(None)}), Some("token"))
+                    self.fusion(
+                        "/v1/swap/fusion/permit-context",
+                        json!({"owner": self.m.recipients[index].to_checksum(None)}),
+                        Some("token"),
+                    )
                 }
             }
             Step::FusionOrder { index } => {
@@ -1103,7 +1484,11 @@ impl Engine {
                 }
                 let o = &d.orders[index];
                 if now / 1000 + 60 >= o.expiration {
-                    self.go(if self.sell() { Step::FusionPreview { index } } else { Step::FusionBalance { index } });
+                    self.go(if self.sell() {
+                        Step::FusionPreview { index }
+                    } else {
+                        Step::FusionBalance { index }
+                    });
                     return self.next(now);
                 }
                 let hash = o.order_hash.ok_or(SignerError::InvalidInput)?;
@@ -1117,11 +1502,21 @@ impl Engine {
                 self.fusion("/v1/swap/fusion/submit", json!({"order": o.order, "signature": o.signature, "quoteId": o.quote_id, "extension": o.extension}), None)
             }
             Step::FusionStatus { index } => {
-                let hash = d.orders[index].order_hash.ok_or(SignerError::InvalidInput)?;
-                self.fusion("/v1/swap/fusion/status", json!({"orderHash": format!("{hash:#x}")}), None)
+                let hash = d.orders[index]
+                    .order_hash
+                    .ok_or(SignerError::InvalidInput)?;
+                self.fusion(
+                    "/v1/swap/fusion/status",
+                    json!({"orderHash": format!("{hash:#x}")}),
+                    None,
+                )
             }
             Step::FusionReceipts { index } => {
-                let calls = d.orders[index].fills.iter().map(|(tx, _)| ("eth_getTransactionReceipt", json!([tx]))).collect::<Vec<_>>();
+                let calls = d.orders[index]
+                    .fills
+                    .iter()
+                    .map(|(tx, _)| ("eth_getTransactionReceipt", json!([tx])))
+                    .collect::<Vec<_>>();
                 if calls.is_empty() {
                     self.go(Step::FusionAfter { index });
                     return self.next(now);
@@ -1337,10 +1732,27 @@ impl Engine {
                         143 => "monad",
                         8453 => "base",
                         42161 => "arb",
+                        43114 => "avax",
                         _ => unreachable!(),
                     };
                     if self.m.data.source_asset != PRIVATE_USDC_ASSET
-                        || find(blockchain, config.usdc)? != config.origin_asset
+                        || if self.permit_source() {
+                            tokens
+                                .iter()
+                                .filter(|t| {
+                                    t["assetId"] == config.origin_asset
+                                        && t["blockchain"] == blockchain
+                                        && t["decimals"] == 6
+                                        && t["contractAddress"]
+                                            .as_str()
+                                            .and_then(|v| evm::addr(v).ok())
+                                            == Some(config.usdc)
+                                })
+                                .count()
+                                != 1
+                        } else {
+                            find(blockchain, config.usdc)? != config.origin_asset
+                        }
                     {
                         return Err(SignerError::InvalidInput);
                     }
@@ -1516,6 +1928,32 @@ impl Engine {
                 }
             }
             (Step::FundingProbe, None) => {
+                if self.permit_source() {
+                    if value["version"] != 3
+                        || value["transport"] != "biconomy-permit"
+                        || value["chainId"] != 43114
+                        || evm::addr(text(&value, "owner")?)? != self.m.source
+                        || evm::addr(text(&value, "token")?)? != self.source_config().usdc
+                        || value["originAsset"] != self.source_config().origin_asset
+                        || evm::decimal(text(&value, "budget")?)? != self.m.data.budget
+                    {
+                        return Err(SignerError::InvalidInput);
+                    }
+                    let fee = evm::decimal(text(&value, "maximumFeeAtoms")?)?;
+                    let amount = evm::decimal(text(&value, "principalAtoms")?)?;
+                    if amount.is_zero()
+                        || fee.is_zero()
+                        || amount
+                            .checked_add(fee)
+                            .is_none_or(|sum| sum > self.m.data.budget)
+                    {
+                        return Err(SignerError::InvalidInput);
+                    }
+                    self.m.data.funding_fee = fee;
+                    self.m.data.funding_amount = amount;
+                    self.go(Step::FundingQuote { attempt: 0 });
+                    return Ok(());
+                }
                 self.check_source_response(&value)?;
                 let op: UserOperation = serde_json::from_value(value["userOperation"].clone())
                     .map_err(|_| SignerError::InvalidInput)?;
@@ -1555,7 +1993,190 @@ impl Engine {
                     execute: self.m.approved_ms.is_some(),
                 });
             }
+            (Step::FundingPermitState { execute, sign }, None) => {
+                let p = self
+                    .m
+                    .data
+                    .prepared_permit
+                    .clone()
+                    .ok_or(SignerError::InvalidInput)?;
+                if !crate::source_permit::ready(&p, now / 1000)
+                    && self.m.data.signed_operation.is_none()
+                {
+                    self.m.data.prepared_permit = None;
+                    self.m.data.permit_state = None;
+                    self.m.data.private_baseline = None;
+                    self.go(Step::SourceChain { execute: true });
+                    return Ok(());
+                }
+                let block = rpc_result(&value, 7)?;
+                let block_num = evm::quantity(text(block, "number")?)?
+                    .try_into()
+                    .map_err(|_| SignerError::InvalidInput)?;
+                let companion =
+                    Address::from_word(B256::from(rpc_uint(&value, 4)?.to_be_bytes::<32>()));
+                let current = crate::source_permit::State {
+                    chain_id: rpc_quantity(&value, 0)?
+                        .try_into()
+                        .map_err(|_| SignerError::InvalidInput)?,
+                    owner: self.m.source,
+                    observed_at: now / 1000,
+                    block_number: block_num,
+                    block_hash: text(block, "hash")?
+                        .parse()
+                        .map_err(|_| SignerError::InvalidInput)?,
+                    parent_hash: text(block, "parentHash")?
+                        .parse()
+                        .map_err(|_| SignerError::InvalidInput)?,
+                    token_balance_atoms: rpc_uint(&value, 1)?.to_string(),
+                    token_decimals: 6,
+                    permit_nonce: rpc_uint(&value, 2)?.to_string(),
+                    domain_separator: B256::from(rpc_uint(&value, 3)?.to_be_bytes::<32>()),
+                    companion,
+                    companion_code: rpc_result(&value, 5)?
+                        .as_str()
+                        .ok_or(SignerError::InvalidInput)?
+                        .into(),
+                    factory_implementation: Address::from_word(B256::from(
+                        rpc_uint(&value, 6)?.to_be_bytes::<32>(),
+                    )),
+                    user_operation_nonces: [
+                        rpc_uint(&value, 16)?.to_string(),
+                        rpc_uint(&value, 17)?.to_string(),
+                        rpc_uint(&value, 18)?.to_string(),
+                    ],
+                    contract_code_hashes: crate::source_permit::contract_pins()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, _, _))| {
+                            Ok((
+                                name.to_string(),
+                                keccak256(evm::hex_bytes(
+                                    rpc_result(&value, 8 + i as u64)?
+                                        .as_str()
+                                        .ok_or(SignerError::InvalidInput)?,
+                                )?),
+                            ))
+                        })
+                        .collect::<Result<_, SignerError>>()?,
+                    companion_implementation: Some(Address::from_word(B256::from(
+                        rpc_uint(&value, 14)?.to_be_bytes::<32>(),
+                    ))),
+                    validator_owner: Some(Address::from_word(B256::from(
+                        rpc_uint(&value, 15)?.to_be_bytes::<32>(),
+                    ))),
+                };
+                let deposit = evm::addr(
+                    &self
+                        .m
+                        .data
+                        .funding_quote
+                        .as_ref()
+                        .ok_or(SignerError::InvalidInput)?
+                        .deposit_address,
+                )?;
+                let checked = crate::source_permit::check(
+                    &p,
+                    self.m.source,
+                    deposit,
+                    self.m.data.funding_amount,
+                    self.m.data.budget,
+                    &current,
+                    now / 1000,
+                )?;
+                if sign {
+                    if !self.can_sign(now)
+                        || !self.within_funding_review()?
+                        || self.m.data.private_baseline.is_none()
+                    {
+                        return Err(SignerError::InvalidInput);
+                    }
+                    crate::source_permit::continuity(
+                        self.m
+                            .data
+                            .permit_state
+                            .as_ref()
+                            .ok_or(SignerError::InvalidInput)?,
+                        &current,
+                    )?;
+                    let key = self.key(self.m.plan.source_index)?;
+                    if evm::key_address(&key) != self.m.source {
+                        return Err(SignerError::CryptoFailed);
+                    }
+                    let (_, payload) =
+                        crate::source_permit::signed_payload(&p, evm::sign(&key, checked.digest)?)?;
+                    self.m.data.signed_operation = Some((checked.root, payload));
+                    self.go(Step::FundingSubmit);
+                } else {
+                    self.m.data.funding_fee = checked.fee;
+                    self.m.data.permit_state = Some(current);
+                    if self.m.data.signed_operation.is_none() {
+                        self.m.data.private_baseline = None;
+                    }
+                    if execute && !self.within_funding_review()? {
+                        self.request_funding_review();
+                    } else {
+                        self.go(if execute {
+                            Step::FundingSign
+                        } else {
+                            Step::Review
+                        });
+                    }
+                }
+            }
             (Step::FundingPrepare { attempt, execute }, None) => {
+                if self.permit_source() {
+                    if self.m.data.signed_operation.is_some() {
+                        return Err(SignerError::InvalidInput);
+                    }
+                    let quote = self
+                        .m
+                        .data
+                        .funding_quote
+                        .as_ref()
+                        .ok_or(SignerError::InvalidInput)?;
+                    let p =
+                        self.checked_permit_plan(&value, evm::addr(&quote.deposit_address)?, now)?;
+                    let principal = evm::decimal(&p.principal_atoms)?;
+                    let fee = evm::decimal(&p.maximum_fee_atoms)?;
+                    if principal > self.m.data.funding_amount
+                        || quote.amount_in != self.m.data.funding_amount
+                    {
+                        return Err(SignerError::InvalidInput);
+                    }
+                    if principal < self.m.data.funding_amount {
+                        if attempt + 1 >= MAX_FUNDING_ATTEMPTS {
+                            self.m.paused = Some("FEE_UNSTABLE".into());
+                            return Ok(());
+                        }
+                        let reserved = fee
+                            .checked_add(fee / U256::from(4))
+                            .ok_or(SignerError::InvalidInput)?;
+                        let next = self
+                            .m
+                            .data
+                            .budget
+                            .checked_sub(reserved)
+                            .filter(|n| !n.is_zero())
+                            .ok_or(SignerError::InvalidInput)?
+                            .min(principal);
+                        self.m.data.funding_amount = next;
+                        self.m.data.funding_fee = fee;
+                        self.m.data.prepared_permit = None;
+                        self.m.data.permit_state = None;
+                        self.m.data.private_baseline = None;
+                        self.go(Step::FundingQuote {
+                            attempt: attempt + 1,
+                        });
+                        return Ok(());
+                    }
+                    self.m.data.prepared_permit = Some(p);
+                    self.go(Step::FundingPermitState {
+                        execute,
+                        sign: false,
+                    });
+                    return Ok(());
+                }
                 self.check_source_response(&value)?;
                 let op: UserOperation = serde_json::from_value(value["userOperation"].clone())
                     .map_err(|_| SignerError::InvalidInput)?;
@@ -1679,7 +2300,16 @@ impl Engine {
                     .signed_operation
                     .clone()
                     .ok_or(SignerError::InvalidInput)?;
-                if !text(&value, "userOperationHash")?.eq_ignore_ascii_case(&format!("{hash:#x}")) {
+                if !text(
+                    &value,
+                    if self.permit_source() {
+                        "quoteHash"
+                    } else {
+                        "userOperationHash"
+                    },
+                )?
+                .eq_ignore_ascii_case(&format!("{hash:#x}"))
+                {
                     return Err(SignerError::InvalidInput);
                 }
                 self.go(Step::FundingReceipt {
@@ -1703,6 +2333,62 @@ impl Engine {
                         != Some(self.source_config().chain_id)
                 {
                     return Err(SignerError::InvalidInput);
+                }
+                if self.permit_source() {
+                    let (root, _) = self
+                        .m
+                        .data
+                        .signed_operation
+                        .as_ref()
+                        .ok_or(SignerError::InvalidInput)?;
+                    if value["version"] != 3
+                        || value["transport"] != "biconomy-permit"
+                        || text(&value, "quoteHash")? != format!("{root:#x}")
+                    {
+                        return Err(SignerError::InvalidInput);
+                    }
+                    let facts: Value = serde_json::from_str(&crate::avalanche_permit_receipt(
+                        serde_json::to_string(
+                            self.m
+                                .data
+                                .prepared_permit
+                                .as_ref()
+                                .ok_or(SignerError::InvalidInput)?,
+                        )
+                        .map_err(|_| SignerError::InvalidInput)?,
+                        value.to_string(),
+                    )?)
+                    .map_err(|_| SignerError::InvalidInput)?;
+                    match text(&facts, "status")? {
+                        "confirmed" if facts["cleanupComplete"] == true => {
+                            self.go(Step::Credit);
+                        }
+                        "refunded" | "failed" if facts["cleanupComplete"] == true => {
+                            self.m.data.funding_source_reverted = true;
+                            self.m.paused = Some(format!(
+                                "FUNDING_{}",
+                                text(&facts, "status")?.to_ascii_uppercase()
+                            ));
+                        }
+                        "pending"
+                            if value["found"] == false
+                                && value["status"] == "pending"
+                                && polls >= RESUBMIT_AFTER_POLLS
+                                && self.m.resubmits < 3 =>
+                        {
+                            self.m.resubmits += 1;
+                            self.m.step = Step::FundingSubmit;
+                        }
+                        "failed" | "uncertain" | "pending" | "confirmed" | "refunded" => {
+                            self.m.step = Step::FundingReceipt {
+                                polls: polls + 1,
+                                resubmitted,
+                            };
+                        }
+                        _ => return Err(SignerError::InvalidInput),
+                    }
+                    self.wait(now, POLL_MS);
+                    return Ok(());
                 }
                 if value["found"] == json!(true) {
                     if value["success"] != json!(true) {
@@ -3083,6 +3769,7 @@ impl Engine {
                 | Step::FundingPrepare { .. }
                 | Step::FundingSign
                 | Step::FundingBaselineSaved
+                | Step::FundingPermitState { .. }
                 | Step::FundingSubmit
                 | Step::FundingReceipt { .. } => "FUNDING",
                 Step::AuthSalt | Step::Authenticate { .. } | Step::Balances
@@ -3114,6 +3801,7 @@ impl Engine {
             "targetDecimals": d.target_decimals,
             "sourceAtoms": d.funding_amount.to_string(),
             "sourceChainId": self.source_config().chain_id,
+            "sourceReverted": d.funding_source_reverted,
             "budgetAtoms": d.budget.to_string(),
             "originAsset": self.source_config().origin_asset,
             "privateAsset": PRIVATE_USDC_ASSET,
@@ -3397,53 +4085,86 @@ impl SwapOperation {
                 return Err(SignerError::InvalidInput);
             }
             if let Some((saved_hash, rpc)) = &m.data.signed_operation {
-                let mut fields = rpc.clone();
-                let fields_obj = fields.as_object_mut().ok_or(SignerError::InvalidInput)?;
-                let signature = fields_obj
-                    .remove("signature")
-                    .ok_or(SignerError::InvalidInput)?;
-                let authorization = fields_obj.remove("eip7702Auth");
-                let op: UserOperation =
-                    serde_json::from_value(fields).map_err(|_| SignerError::InvalidInput)?;
-                let auth = authorization
-                    .as_ref()
-                    .map(|a| -> Result<UnsignedAuthorization, SignerError> {
-                        let chain_id = evm::quantity(text(a, "chainId")?)?
-                            .try_into()
-                            .map_err(|_| SignerError::InvalidInput)?;
-                        let address = evm::addr(text(a, "address")?)?;
-                        if chain_id != source_id || address != SIMPLE_7702 {
-                            return Err(SignerError::InvalidInput);
-                        }
-                        Ok(UnsignedAuthorization {
-                            chain_id,
-                            address,
-                            nonce: evm::quantity(text(a, "nonce")?)?
+                if source_id == 43114 {
+                    let prepared = m
+                        .data
+                        .prepared_permit
+                        .as_ref()
+                        .ok_or(SignerError::InvalidInput)?;
+                    crate::source_permit::verify_saved(
+                        prepared,
+                        m.data
+                            .permit_state
+                            .as_ref()
+                            .ok_or(SignerError::InvalidInput)?,
+                        rpc,
+                        m.source,
+                        evm::addr(
+                            &m.data
+                                .funding_quote
+                                .as_ref()
+                                .ok_or(SignerError::InvalidInput)?
+                                .deposit_address,
+                        )?,
+                        m.data.funding_amount,
+                        m.data.budget,
+                        *saved_hash,
+                    )?;
+                } else {
+                    let mut fields = rpc.clone();
+                    let fields_obj = fields.as_object_mut().ok_or(SignerError::InvalidInput)?;
+                    let signature = fields_obj
+                        .remove("signature")
+                        .ok_or(SignerError::InvalidInput)?;
+                    let authorization = fields_obj.remove("eip7702Auth");
+                    let op: UserOperation =
+                        serde_json::from_value(fields).map_err(|_| SignerError::InvalidInput)?;
+                    let auth = authorization
+                        .as_ref()
+                        .map(|a| -> Result<UnsignedAuthorization, SignerError> {
+                            let chain_id = evm::quantity(text(a, "chainId")?)?
+                                .try_into()
+                                .map_err(|_| SignerError::InvalidInput)?;
+                            let address = evm::addr(text(a, "address")?)?;
+                            if chain_id != source_id || address != SIMPLE_7702 {
+                                return Err(SignerError::InvalidInput);
+                            }
+                            Ok(UnsignedAuthorization {
+                                chain_id,
+                                address,
+                                nonce: evm::quantity(text(a, "nonce")?)?
+                                    .try_into()
+                                    .map_err(|_| SignerError::InvalidInput)?,
+                            })
+                        })
+                        .transpose()?;
+                    let computed = funding::user_operation_hash_on(source_id, &op, auth.as_ref())?;
+                    let sig = evm::hex_bytes(signature.as_str().ok_or(SignerError::InvalidInput)?)?;
+                    if computed != *saved_hash
+                        || sig.len() != 65
+                        || !(27..=28).contains(&sig[64])
+                        || evm::recover(
+                            computed,
+                            sig[..32]
                                 .try_into()
                                 .map_err(|_| SignerError::InvalidInput)?,
-                        })
-                    })
-                    .transpose()?;
-                let computed = funding::user_operation_hash_on(source_id, &op, auth.as_ref())?;
-                let sig = evm::hex_bytes(signature.as_str().ok_or(SignerError::InvalidInput)?)?;
-                if computed != *saved_hash
-                    || sig.len() != 65
-                    || !(27..=28).contains(&sig[64])
-                    || evm::recover(
-                        computed,
-                        sig[..32]
-                            .try_into()
-                            .map_err(|_| SignerError::InvalidInput)?,
-                        sig[32..64]
-                            .try_into()
-                            .map_err(|_| SignerError::InvalidInput)?,
-                        sig[64] - 27,
-                    )? != m.source
-                {
-                    return Err(SignerError::InvalidInput);
+                            sig[32..64]
+                                .try_into()
+                                .map_err(|_| SignerError::InvalidInput)?,
+                            sig[64] - 27,
+                        )? != m.source
+                    {
+                        return Err(SignerError::InvalidInput);
+                    }
                 }
             } else {
                 m.data.private_baseline = None;
+                if source_id == 43114
+                    && matches!(m.step, Step::FundingPermitState { sign: true, .. })
+                {
+                    m.step = Step::FundingSign;
+                    m.pending = None;
+                }
             }
         } else if m.plan.source_chain_id.is_some() {
             return Err(SignerError::InvalidInput);
@@ -3592,7 +4313,7 @@ impl SwapOperation {
                 if e.m.step == Step::Done {
                     return;
                 }
-                if e.m.data.signed_operation.is_some() {
+                if e.m.data.signed_operation.is_some() && !e.m.data.funding_source_reverted {
                     e.m.paused = Some("FUNDING_PAUSED_SAVED_PROGRESS".into());
                     e.seed = None;
                     return;

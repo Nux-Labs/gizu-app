@@ -22,6 +22,7 @@ internal class NativePortfolioRpc(endpoint: String, post: (suspend (String) -> S
       "https://rpc.mainnet.chain.robinhood.com" -> 4663L
       "https://mainnet.base.org" -> 8453L
       "https://arb1.arbitrum.io/rpc" -> 42161L
+      "https://api.avax.network/ext/bc/C/rpc" -> 43114L
       "https://ethereum-rpc.publicnode.com" -> 1L
       else -> null
     }
@@ -537,7 +538,7 @@ internal class TokenBalanceSync(
      * Rollups whose `finalized` tag trails by many minutes (L1 finality); they are observed at
      * `latest`, pinned by block hash with `requireCanonical`. Shared with [OwnedPortfolio].
      */
-    internal val LATEST_CHAINS = setOf(4663L, 8453L, 42161L)
+    internal val LATEST_CHAINS = setOf(4663L, 8453L, 42161L, 43114L)
 
     private fun stageMethod(stage: PortfolioDiagnostics.Stage) =
       when (stage) {

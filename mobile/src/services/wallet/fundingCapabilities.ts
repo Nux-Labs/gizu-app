@@ -3,30 +3,14 @@ import {
   depositNetworks,
   type DepositNetwork,
 } from "@/domain/wallet/depositNetworks";
-import { isFundingChain } from "@/domain/wallet/fundingNetworks";
+import { fundingCapabilityChains } from "@/domain/wallet/fundingNetworks";
 import { getSignerCapabilities } from "./nativeBridge";
 
 export function supportedFundingNetworks(
   native: unknown,
   backend: unknown,
 ): readonly DepositNetwork[] {
-  const chains = (raw: unknown): readonly number[] => {
-    if (
-      raw === null ||
-      typeof raw !== "object" ||
-      !("fundingContractVersion" in raw) ||
-      raw.fundingContractVersion !== 2
-    )
-      return [143];
-    if (
-      !("fundingChainIds" in raw) ||
-      !Array.isArray(raw.fundingChainIds) ||
-      !raw.fundingChainIds.every(isFundingChain) ||
-      new Set(raw.fundingChainIds).size !== raw.fundingChainIds.length
-    )
-      return [];
-    return raw.fundingChainIds;
-  };
+  const chains = (raw: unknown) => fundingCapabilityChains(raw) ?? [143];
   const local = chains(native),
     remote = chains(backend);
   return depositNetworks.filter(
@@ -48,25 +32,17 @@ async function backendCapabilities(): Promise<unknown> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(url, { signal: controller.signal });
+      const response = await fetch(url, {
+        signal: controller.signal,
+        headers: { "x-gizu-funding-contract": "3" },
+      });
       if (response.status === 404) {
         cached = { url, observedAt: Date.now(), value: undefined };
         return undefined;
       }
       if (!response.ok) throw new Error("Funding availability is unavailable");
       const raw: unknown = await response.json();
-      if (
-        !raw ||
-        typeof raw !== "object" ||
-        !("fundingContractVersion" in raw) ||
-        raw.fundingContractVersion !== 2 ||
-        !("fundingChainIds" in raw) ||
-        !Array.isArray(raw.fundingChainIds) ||
-        raw.fundingChainIds.length === 0 ||
-        !raw.fundingChainIds.every(isFundingChain) ||
-        new Set(raw.fundingChainIds).size !== raw.fundingChainIds.length
-      )
-        throw new Error("Invalid funding availability");
+      if (!fundingCapabilityChains(raw)?.length) throw new Error("Invalid funding availability");
       cached = { url, observedAt: Date.now(), value: raw };
       return raw;
     } finally {
@@ -84,7 +60,8 @@ async function backendCapabilities(): Promise<unknown> {
 export const fundingCapabilityService = {
   async networks(): Promise<readonly DepositNetwork[]> {
     const native = await getSignerCapabilities();
-    if (native.fundingContractVersion !== 2) return [defaultDepositNetwork];
+    if (native.fundingContractVersion !== 2 && native.fundingContractVersion !== 3)
+      return [defaultDepositNetwork];
     return supportedFundingNetworks(native, await backendCapabilities());
   },
   async ethereumPrivateFundingAvailable(): Promise<boolean> {

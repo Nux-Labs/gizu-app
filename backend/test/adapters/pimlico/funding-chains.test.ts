@@ -25,6 +25,32 @@ test("funding source selection pins each exact USDC origin independently of the 
     fundingChain(143).originAsset,
     "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
   );
-  for (const id of [1, 4663, 43114, 196, 84532, NaN])
+  for (const id of [1, 4663, 196, 84532, NaN])
     assert.throws(() => fundingChain(id));
+});
+
+test("Avalanche pins native USDC and the active Aurora origin", () => {
+  const source = fundingChain(43114);
+  assert.equal(source.transport, "biconomy-permit");
+  assert.equal(
+    source.token.toLowerCase(),
+    "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+  );
+  assert.equal(
+    source.originAsset,
+    "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+  );
+});
+
+import { PimlicoFunding } from "../../../src/adapters/pimlico/monad-funding.ts";
+import { FundingPlanner } from "../../../src/adapters/pimlico/source-funding.ts";
+test("Avalanche can never instantiate the legacy Pimlico 7702 transport", () => {
+  assert.throws(
+    () => new PimlicoFunding("key", undefined, Date.now, 43114),
+    /transport/,
+  );
+  assert.throws(
+    () => new FundingPlanner("key", undefined, Date.now, 43114),
+    /transport/,
+  );
 });

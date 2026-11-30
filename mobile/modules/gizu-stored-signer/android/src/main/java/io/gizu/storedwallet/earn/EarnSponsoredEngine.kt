@@ -58,9 +58,12 @@ internal fun sponsoredPublicProposal(
   profile: Int,
   request: Map<String, Any?>,
 ): Pair<JSONObject, JSONObject> {
+  val permit =
+    (request["proposal"] as? Map<*, *>)?.get("chainId") == 43114 ||
+      ((request["proposal"] as? Map<*, *>)?.get("chainId") as? Number)?.toLong() == 43114L
+  val payloadField = if (permit) "preparedFunding" else "userOperation"
   check(
-    request.keys == setOf("walletId", "proposal", "userOperation") &&
-      request["walletId"] == walletId
+    request.keys == setOf("walletId", "proposal", payloadField) && request["walletId"] == walletId
   )
   val p = JSONObject(request["proposal"] as? Map<*, *> ?: error("Missing proposal"))
   val keys = p.keys().asSequence().toSet()
@@ -79,9 +82,9 @@ internal fun sponsoredPublicProposal(
   check(p.getLong("profileChainId") == profile.toLong())
   if (p.getString("kind") == "sourceFunding")
     check(p.getString("withdrawalReserveAtoms") == "10000")
-  val op = JSONObject(request["userOperation"] as? Map<*, *> ?: error("Missing user operation"))
-  check(!op.has("eip7702Auth") && (!op.has("signature") || op.getString("signature") == "0x"))
-  op.put("signature", "0x")
+  val op = JSONObject(request[payloadField] as? Map<*, *> ?: error("Missing source preparation"))
+  requireUnsignedSponsoredSource(p, op)
+  if (!permit) op.put("signature", "0x")
   return p to op
 }
 
@@ -135,6 +138,16 @@ internal interface NativeSponsoredSigner : AutoCloseable {
     authorization: NativeSignedEarnAuthorization?,
   ): String
 
+  fun preparePermit(
+    revision: ULong,
+    prepared: String,
+    current: String,
+    quote: NativeEarnQuoteBinding,
+  ): String = error("Permit funding is unavailable")
+
+  fun signPermit(revision: ULong, current: String): NativeSignedEarnUserOperation =
+    error("Permit funding is unavailable")
+
   fun reviewHash(): String
 
   fun approve(revision: ULong, hash: String)
@@ -152,6 +165,15 @@ private class RustSponsoredSigner(p: String, entropy: ByteArray) : NativeSponsor
     quote: NativeEarnQuoteBinding?,
     authorization: NativeSignedEarnAuthorization?,
   ) = core.prepare(revision, userOperation, state, quote, authorization)
+
+  override fun preparePermit(
+    revision: ULong,
+    prepared: String,
+    current: String,
+    quote: NativeEarnQuoteBinding,
+  ) = core.preparePermit(revision, prepared, current, quote)
+
+  override fun signPermit(revision: ULong, current: String) = core.signPermit(revision, current)
 
   override fun reviewHash() = core.reviewHash()
 
@@ -172,6 +194,7 @@ internal data class SponsoredReview(
   val hash: String,
   val text: String,
   val kind: String,
+  val sourceState: NativeSponsoredState? = null,
 )
 
 /** Native-only ceremony engine: 7702 approval is distinct from exact UserOp approval. */
@@ -199,6 +222,10 @@ internal class EarnSponsoredEngine(
     },
   private val freshPrivateAccount: (WalletRecord, String, String) -> Unit =
     ::requireFreshEarnPrivateAccount,
+  private val permitStateReader: suspend (JSONObject, JSONObject) -> JSONObject =
+    { proposal, prepared ->
+      EarnSponsoredStateLoader(chainRpc).loadPermit(proposal, prepared)
+    },
 ) : AutoCloseable {
   private var signer: NativeSponsoredSigner? = null
   private var delegation: EarnDelegationOperation? = null
@@ -237,7 +264,7 @@ internal class EarnSponsoredEngine(
       val incoming = JSONObject(request["proposal"] as? Map<*, *> ?: error("Missing proposal"))
       val chain = incoming.getLong("chainId")
       val owner =
-        if (chain in setOf(143L, 8453L, 42161L)) {
+        if (chain in setOf(143L, 8453L, 42161L, 43114L)) {
           val index = incoming.optInt("sourceAccountIndex", 0)
           check(chain == 143L || index == 1)
           publicAccountAddress(record, index)
@@ -383,6 +410,7 @@ internal class EarnSponsoredEngine(
     }
     check(journal.public(op)["canResume"] == true)
     reservations?.assertActive(id)
+    if (p.getInt("chainId") == 43114) return preparePermit(op, p)
     val state = stateReader(p)
     requireRequestedWithdrawalAdmission(journal.all(), op, journal.walletId, journal.generation)
     requireWithdrawalReturnSource(
@@ -496,6 +524,51 @@ internal class EarnSponsoredEngine(
     }
   }
 
+  private suspend fun preparePermit(op: JSONObject, p: JSONObject): SponsoredReview {
+    check(p.getString("kind") == "sourceFunding" && !op.has("authorization"))
+    val revision = p.getLong("revision").toULong()
+    if (op.has("signedUserOperation")) {
+      check(op.getString("status") == "signed" && !op.optBoolean("conflict"))
+      return SponsoredReview(
+          op.getString("operationId"),
+          op.getInt("revision"),
+          revision,
+          op.getString("reviewHash"),
+          "Resubmit the exact saved permit quote. No new signature or allowance.\n" +
+            op.getString("review"),
+          "permitRetry",
+        )
+        .also { displayed = it }
+    }
+    val prepared = op.getJSONObject("unsignedUserOperation")
+    requireUnsignedSponsoredSource(p, prepared)
+    val route = checkNotNull(quoteReader(p))
+    checkNotNull(route.maximumCreditAtoms)
+    checkNotNull(route.recoveryEnvelope)
+    val current = permitStateReader(p, prepared)
+    requireSponsoredFunds(p, permitSponsoredState(current))
+    signer?.close()
+    signer =
+      store.load().use {
+        walletCheck(it, p)
+        signerFactory(p.toString(), it.entropy)
+      }
+    val core = checkNotNull(signer)
+    val text = core.preparePermit(revision, prepared.toString(), current.toString(), route.binding)
+    preparedUserOp = prepared.toString()
+    preparedQuote = route
+    return SponsoredReview(
+        op.getString("operationId"),
+        op.getInt("revision"),
+        revision,
+        core.reviewHash(),
+        text,
+        "permit",
+        permitSponsoredState(current),
+      )
+      .also { displayed = it }
+  }
+
   suspend fun execute(review: SponsoredReview, authority: () -> Unit) =
     executeBounded(review, authority) {}
 
@@ -516,7 +589,7 @@ internal class EarnSponsoredEngine(
     // the final public signing state; Rust retains its 15-second freshness bound.
     val route = preparedQuote
     val baseline =
-      if (review.kind == "operation" && route?.maximumCreditAtoms != null) {
+      if (review.kind in setOf("operation", "permit") && route?.maximumCreditAtoms != null) {
         checkNotNull(route.recoveryEnvelope)
         requireSequentialSourceCredit(
           privateCreditRows(p.getString("confidentialAccount")),
@@ -532,22 +605,43 @@ internal class EarnSponsoredEngine(
           authority()
         }
       } else null
-    val state = stateReader(p)
-    requireSponsoredFunds(p, state)
-    stateGuard(state)
+    val permitCurrent =
+      if (p.getInt("chainId") == 43114 && review.kind != "permitRetry")
+        permitStateReader(p, op.getJSONObject("unsignedUserOperation"))
+      else null
+    val state =
+      permitCurrent?.let(::permitSponsoredState)
+        ?: if (review.kind == "permitRetry") null else stateReader(p)
+    if (state != null) {
+      requireSponsoredFunds(p, state)
+      stateGuard(state)
+    }
     requireRequestedWithdrawalAdmission(journal.all(), op, journal.walletId, journal.generation)
     requireWithdrawalReturnSource(
       journal.all(),
       op,
       journal.walletId,
-      state.shares,
+      state?.shares ?: "0",
       journal.generation,
     )
     authority()
     currentCoroutineContext().ensureActive()
     check(journal.get(review.id).getInt("revision") == review.revision)
-    if (review.kind == "retry") {
-      checkSponsoredRetry(op, state)
+    if (review.kind == "permitRetry") {
+      check(p.getInt("chainId") == 43114 && op.getString("status") == "signed")
+      journal.update(review.id, review.revision) { it.put("status", "unknown") }
+      reservations?.markSigned(review.id)
+      val returned =
+        bundler.call(
+          "gizu_submitPermit",
+          JSONArray().put(JSONObject(op.getString("signedUserOperation"))),
+        ) as JSONObject
+      check(
+        returned.getInt("sourceChainId") == 43114 &&
+          returned.getString("quoteHash").equals(op.getString("userOperationHash"), true)
+      )
+    } else if (review.kind == "retry") {
+      checkSponsoredRetry(op, checkNotNull(state))
       journal.update(review.id, review.revision) { it.put("status", "unknown") }
       authority()
       currentCoroutineContext().ensureActive()
@@ -567,16 +661,19 @@ internal class EarnSponsoredEngine(
       val core =
         store.load().use { record ->
           walletCheck(record, p)
-          EarnDelegationOperation(delegationProposal(p, state).toString(), record.entropy)
+          EarnDelegationOperation(
+            delegationProposal(p, checkNotNull(state)).toString(),
+            record.entropy,
+          )
         }
       core.use {
-        val text = it.prepare(review.coreRevision, state)
+        val text = it.prepare(review.coreRevision, checkNotNull(state))
         val hash = it.reviewHash()
         check(text == review.text && hash == review.hash)
         authority()
         currentCoroutineContext().ensureActive()
         it.approve(review.coreRevision, hash)
-        val signed = it.sign(review.coreRevision, state)
+        val signed = it.sign(review.coreRevision, checkNotNull(state))
         journal.saveAuthorization(
           review.id,
           review.revision,
@@ -586,7 +683,7 @@ internal class EarnSponsoredEngine(
         )
       }
     } else {
-      check(review.kind == "operation")
+      check(review.kind in setOf("operation", "permit"))
       val userOp = checkNotNull(preparedUserOp)
       val routeProof = preparedQuote
       val quote = routeProof?.binding
@@ -599,7 +696,15 @@ internal class EarnSponsoredEngine(
           signerFactory(p.toString(), record.entropy)
         }
       core.use {
-        val text = it.prepare(review.coreRevision, userOp, state, quote, auth)
+        val text =
+          if (review.kind == "permit")
+            it.preparePermit(
+              review.coreRevision,
+              userOp,
+              checkNotNull(permitCurrent).toString(),
+              checkNotNull(quote),
+            )
+          else it.prepare(review.coreRevision, userOp, checkNotNull(state), quote, auth)
         val hash = it.reviewHash()
         check(text == review.text && hash == review.hash)
         authority()
@@ -608,13 +713,16 @@ internal class EarnSponsoredEngine(
         val signed =
           journal.withSpendSigning(review.id, review.revision) {
             reservations?.markSigned(review.id)
-            val signed = it.sign(review.coreRevision, state)
+            val signed =
+              if (review.kind == "permit")
+                it.signPermit(review.coreRevision, checkNotNull(permitCurrent).toString())
+              else it.sign(review.coreRevision, checkNotNull(state))
             check(
               signed.operationId == review.id &&
                 signed.revision == review.coreRevision &&
                 signed.reviewHash == review.hash
             )
-            val binding = sponsoredStateBinding(state)
+            val binding = sponsoredStateBinding(checkNotNull(state))
             if (baseline != null) binding.put("privateBaseline", baseline)
             if (routeProof != null)
               binding.put(
@@ -651,13 +759,23 @@ internal class EarnSponsoredEngine(
         store.load().use { record -> walletCheck(record, p) }
         currentCoroutineContext().ensureActive()
         reservations?.markSigned(review.id)
-        val returned =
-          bundler.text(
-            "eth_sendUserOperation",
-            JSONObject(signed.rpcUserOperation),
-            EARN_ENTRY_POINT,
+        if (review.kind == "permit") {
+          val returned =
+            bundler.call("gizu_submitPermit", JSONArray().put(JSONObject(signed.rpcUserOperation)))
+              as JSONObject
+          check(
+            returned.getInt("sourceChainId") == 43114 &&
+              returned.getString("quoteHash").equals(signed.userOperationHash, true)
           )
-        check(returned.equals(signed.userOperationHash, true))
+        } else {
+          val returned =
+            bundler.text(
+              "eth_sendUserOperation",
+              JSONObject(signed.rpcUserOperation),
+              EARN_ENTRY_POINT,
+            )
+          check(returned.equals(signed.userOperationHash, true))
+        }
       }
     }
     if (review.kind != "delegation")
