@@ -1,5 +1,5 @@
 # Build from the repository root: docker build --platform linux/amd64 -f backend/Dockerfile .
-FROM node:24.19.0-bookworm AS build
+FROM public.ecr.aws/docker/library/node:24.19.0-bookworm AS build
 WORKDIR /app/backend
 
 COPY backend/package.json backend/package-lock.json ./
@@ -20,7 +20,7 @@ RUN mkdir -p /app/certs && curl --fail --silent --show-error --location \
     https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
     --output /app/certs/rds-global-bundle.pem
 
-FROM node:24.19.0-bookworm-slim AS runtime
+FROM public.ecr.aws/docker/library/node:24.19.0-bookworm-slim AS runtime
 # Anvil uses the OS trust store for HTTPS fork RPCs; Node's bundled roots and
 # NODE_EXTRA_CA_CERTS do not provide system trust for that separate process.
 RUN apt-get update \
