@@ -245,6 +245,30 @@ test("deduplicates canonical contracts across aliases and keeps confidential USD
   expect(portfolioValue(native).totalAtoms).toBe("9500000");
 });
 
+test("a market-priced swapped stock completes the valuation as an estimate", () => {
+  const stock = asset({
+    chainId: 4663,
+    token: "0x" + "5".repeat(40),
+    symbol: "TSLA",
+    decimals: 18,
+    balanceAtoms: "2000000000000000000",
+    observedAtoms: "2000000000000000000",
+    valueUsdcAtoms: null,
+    valueUsdAtoms: "700000000",
+    valuationUnavailable: false,
+  });
+  expect(portfolioValue({ ...snapshot(), ownedAssets: [stock] })).toMatchObject({
+    totalAtoms: "701000000",
+    complete: true,
+    estimated: true,
+  });
+  // An expired price keeps its last display value but no longer counts as current.
+  expect(
+    portfolioValue({ ...snapshot(), ownedAssets: [{ ...stock, valuationUnavailable: true }] })
+      .complete,
+  ).toBe(false);
+});
+
 test("unpriced non-stablecoins and unknown balances preserve a partial sum", () => {
   const missing = asset({ token: "unknown", valueUsdcAtoms: null, valuationUnavailable: true });
   expect(portfolioValue({ ...snapshot(), ownedAssets: [missing] })).toMatchObject({

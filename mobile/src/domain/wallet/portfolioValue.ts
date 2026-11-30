@@ -210,12 +210,14 @@ export function portfolioValue(snapshot: MainnetPortfolioSnapshot) {
         !row.complete ||
         row.stale ||
         row.balanceAtoms === null ||
-        row.valueUsdcAtoms === null ||
+        (row.valueUsdcAtoms === null && row.valueUsdAtoms == null) ||
         row.valuationUnavailable
       ) {
         complete = false;
         estimated = true;
       }
+      // A USD market price (e.g. a swapped stock) values the row, but only as an estimate.
+      if (row.valueUsdcAtoms === null) estimated = true;
       if (vault && (row as OwnedPortfolioPosition).conversionEstimated) estimated = true;
       if (value !== null) {
         let amount = BigInt(value);

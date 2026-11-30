@@ -135,6 +135,8 @@ export function usePortfolioTokenNames<T extends OwnedPortfolioAsset>(
             ? {
                 priceUsd: entry.priceUsd!,
                 valueUsdAtoms: marketValueAtoms(atoms, decimals, entry.priceUsd!),
+                // A catalog market price values the row for display (and balance history).
+                valuationUnavailable: false,
               }
             : {}),
         };
