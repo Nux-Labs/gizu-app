@@ -20,6 +20,10 @@ phases:
         fi
         export IMAGE_TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION:0:12}-${CODEBUILD_BUILD_ID##*:}"
         export IMAGE_URI="${ECR_REPOSITORY_URI}:${IMAGE_TAG}"
+        # Private ECR login does not authenticate public.ecr.aws. Always use us-east-1
+        # for ECR Public, independently of the private repository's region.
+        aws ecr-public get-login-password --region us-east-1 |
+          docker login --username AWS --password-stdin public.ecr.aws
         aws ecr get-login-password --region "$ECR_REGION" |
           docker login --username AWS --password-stdin "${ECR_REPOSITORY_URI%%/*}"
   build:
@@ -28,9 +32,12 @@ phases:
         set -euo pipefail
         docker build --platform linux/amd64 --pull \
           --file backend/Dockerfile \
+          --build-arg NODE_BUILD_IMAGE=public.ecr.aws/docker/library/node:24.19.0-bookworm \
+          --build-arg NODE_RUNTIME_IMAGE=public.ecr.aws/docker/library/node:24.19.0-bookworm-slim \
           --label "org.opencontainers.image.revision=$CODEBUILD_RESOLVED_SOURCE_VERSION" \
           --tag "$IMAGE_URI" .
-        bash backend/scripts/smoke-container.sh "$IMAGE_URI"
+        POSTGRES_IMAGE=public.ecr.aws/docker/library/postgres:18-bookworm \
+          bash backend/scripts/smoke-container.sh "$IMAGE_URI"
   post_build:
     commands:
       - |

@@ -2,6 +2,7 @@
 # Exercises only disposable containers. No production credentials or provider calls.
 set -euo pipefail
 image=${1:?Usage: smoke-container.sh LOCAL_API_IMAGE}
+postgres_image=${POSTGRES_IMAGE:-postgres:18-bookworm}
 name="gizu-smoke-$(date +%s)-$$"
 cleanup() {
   status=$?
@@ -17,7 +18,7 @@ trap 'exit 143' TERM
 
 docker network create --internal "$name" >/dev/null
 docker run -d --name "$name-db" --network "$name" --network-alias db \
-  -e POSTGRES_PASSWORD=smoke-only -e POSTGRES_DB=gizu public.ecr.aws/docker/library/postgres:18-bookworm >/dev/null
+  -e POSTGRES_PASSWORD=smoke-only -e POSTGRES_DB=gizu "$postgres_image" >/dev/null
 for attempt in {1..30}; do
   if docker exec "$name-db" pg_isready -U postgres -d gizu >/dev/null 2>&1; then break; fi
   sleep 1

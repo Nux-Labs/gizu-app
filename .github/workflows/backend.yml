@@ -40,6 +40,8 @@ jobs:
         run: npm ci
       - name: Check source and test types
         run: npm run typecheck
+      - name: Verify container registry selection and build authentication
+        run: npm run test:container-config
       - name: Check shared gas preparation and arithmetic
         run: npm run gas:check
       - name: Run tests
