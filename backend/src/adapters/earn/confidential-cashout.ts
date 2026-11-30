@@ -1,4 +1,8 @@
 import {
+  fundingChain,
+  type FundingChainId,
+} from "../pimlico/funding-chains.ts";
+import {
   CoordinationError,
   type OperationCoordinator,
 } from "./operation-coordinator.ts";
@@ -24,7 +28,7 @@ import {
 } from "viem";
 import type { Address, Hex } from "viem";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   robinhoodUsdgAssetId,
   ethereumUsdcAssetId,
 } from "../aurora/assets.ts";
@@ -40,7 +44,6 @@ import {
   qualifyAuroraFees,
   type AuroraFeeQualification,
 } from "./fee-policy.ts";
-const USDC = "0x754704Bc059F8C67012fEd69BC8A327a5aafb603" as Address;
 const obj = (v: any): any => {
   if (!v || typeof v !== "object" || Array.isArray(v))
     throw Error("Invalid cashout evidence");
@@ -97,6 +100,10 @@ export interface CashoutProviders {
 }
 interface ConfidentialPayoutConfiguration {
   auroraApiKey?: string;
+  fundingChainIds?: readonly FundingChainId[];
+  baseRpcUrl?: string;
+  arbitrumRpcUrl?: string;
+  avalancheRpcUrl?: string;
   recoveryKey?: string;
   coordination?: Pick<OperationCoordinator, "bind">;
   robinhoodRpcUrl?: string;
@@ -105,7 +112,7 @@ interface ConfidentialPayoutConfiguration {
 }
 interface PayoutDestination {
   purpose: "confidential-cashout" | "confidential-private-funding";
-  chainId: 1 | 143 | 4663;
+  chainId: 1 | FundingChainId | 4663;
   token: Address;
   assetId: string;
   rpcUrl: string;
@@ -335,7 +342,7 @@ class ConfidentialPayoutGateway {
       balance = obj(await this.providers.balance(input.signedData));
     if (
       !same(balance.confidentialAddress, C) ||
-      balance.assetId !== monadUsdcAssetId ||
+      balance.assetId !== privateUsdcAssetId ||
       balance.authenticated !== true ||
       balance.operationScoped !== false ||
       !Number.isSafeInteger(balance.timestampMs) ||
@@ -353,7 +360,7 @@ class ConfidentialPayoutGateway {
       recipient: input.recipient,
       refundType: "CONFIDENTIAL_INTENTS",
       refundTo: C,
-      originAsset: monadUsdcAssetId,
+      originAsset: privateUsdcAssetId,
       destinationAsset: this.destination.assetId,
       amount: input.amountAtoms,
       slippageTolerance: 100,
@@ -485,7 +492,7 @@ class ConfidentialPayoutGateway {
       destinationRecipient: input.recipient,
       destinationToken: this.destination.token,
       destinationChainId: this.destination.chainId,
-      assetId: monadUsdcAssetId,
+      assetId: privateUsdcAssetId,
       destinationAssetId: this.destination.assetId,
       ...(this.destination.purpose === "confidential-private-funding"
         ? {
@@ -550,11 +557,12 @@ class ConfidentialPayoutGateway {
       ) ||
       !same(q.destinationRecipient, g.recipients[c.slot]) ||
       q.amountAtoms !== c.amountAtoms ||
-      q.destinationChainId !== 143 ||
+      q.destinationChainId !== g.plan.proposal.destinationChainId ||
+      q.destinationChainId !== this.destination.chainId ||
       !same(q.destinationToken, this.destination.token) ||
-      q.assetId !== monadUsdcAssetId ||
-      (q.destinationAssetId ?? q.assetId) !== monadUsdcAssetId ||
-      q.quoteRequest?.destinationAsset !== monadUsdcAssetId ||
+      q.assetId !== privateUsdcAssetId ||
+      q.destinationAssetId !== this.destination.assetId ||
+      q.quoteRequest?.destinationAsset !== this.destination.assetId ||
       (q.cashoutGroup &&
         cashoutGroupId(cashoutGroup(q.cashoutGroup)) !== cashoutGroupId(g))
     )
@@ -604,7 +612,7 @@ class ConfidentialPayoutGateway {
       253402300799000,
     );
     const identity = {
-      chainId: 143,
+      chainId: this.destination.chainId,
       token: this.destination.token,
       recipient: q.destinationRecipient.toLowerCase(),
     };
@@ -643,6 +651,11 @@ class ConfidentialPayoutGateway {
       index >= group.plan.children.length
     )
       throw Error("Invalid group child");
+    const admitted = (this.config.fundingChainIds ?? [143]).includes(
+      group.plan.proposal.destinationChainId,
+    );
+    if (!admitted && !input.anchor)
+      throw Error("New withdrawal on this network is not enabled");
     const child = group.plan.children[index]!;
     let anchor: any;
     if (input.anchor) {
@@ -652,12 +665,10 @@ class ConfidentialPayoutGateway {
           anchor.operationId === `${group.plan.proposal.operationId}_${i}`,
       );
       this.groupMember(group, anchor, oldIndex);
-      if (
-        !same(anchor.destinationRecipient, group.recipients[child.slot]) ||
-        anchor.initialDestinationAtoms !== "0"
-      )
-        throw Error("Changed receiving anchor");
+      if (anchor.initialDestinationAtoms !== "0") throw Error("Changed receiving anchor");
     }
+    if (!admitted && !anchor?.cashoutGroup)
+      throw Error("Saved v2 group anchor required");
     const source = await this.providers.authenticate(input.signedData);
     if (!same(source, group.plan.proposal.sources[child.source]!.address))
       throw Error("Changed group owner");
@@ -669,7 +680,12 @@ class ConfidentialPayoutGateway {
         recipient: getAddress(group.recipients[child.slot]!),
       },
       true,
-      { group, anchor },
+      {
+        group,
+        // Any sealed member proves prior group admission. Only this receiver's
+        // own seal can reuse its zero/reference; a new slot reads its own chain state.
+        anchor: anchor && same(anchor.destinationRecipient, group.recipients[child.slot]) ? anchor : undefined,
+      },
     );
   }
   /** Public delivery belongs to the complete saved plan, never to a claimed private source transaction. */
@@ -855,7 +871,7 @@ class ConfidentialPayoutGateway {
     for (const s of slots)
       for (const receipt of s.receipts) {
         const identity = {
-          chainId: 143,
+          chainId: this.destination.chainId,
           token: this.destination.token,
           transactionHash: receipt.transactionHash,
           logIndex: receipt.logIndex,
@@ -931,7 +947,7 @@ class ConfidentialPayoutGateway {
       destinationRecipient: q.destinationRecipient,
       destinationChainId: this.destination.chainId,
       destinationToken: this.destination.token,
-      assetId: monadUsdcAssetId,
+      assetId: privateUsdcAssetId,
       destinationAssetId: this.destination.assetId,
       amountAtoms: q.amountAtoms,
       minimumDestinationAtoms: q.minimumDestinationAtoms,
@@ -1030,7 +1046,7 @@ class ConfidentialPayoutGateway {
       q.destinationChainId !== this.destination.chainId ||
       !same(q.destinationToken, this.destination.token) ||
       !same(q.destinationRecipient, member.recipient) ||
-      q.assetId !== monadUsdcAssetId ||
+      q.assetId !== privateUsdcAssetId ||
       (q.destinationAssetId ?? q.assetId) !== this.destination.assetId ||
       q.quoteRequest?.destinationAsset !== this.destination.assetId ||
       saved.submittedIntent?.payload !== q.intent.payload ||
@@ -1058,7 +1074,7 @@ class ConfidentialPayoutGateway {
     if (
       q.destinationChainId !== this.destination.chainId ||
       !same(q.destinationToken, this.destination.token) ||
-      q.assetId !== monadUsdcAssetId ||
+      q.assetId !== privateUsdcAssetId ||
       (q.destinationAssetId ?? q.assetId) !== this.destination.assetId ||
       q.quoteRequest?.destinationAsset !== this.destination.assetId
     )
@@ -1092,7 +1108,7 @@ class ConfidentialPayoutGateway {
       destinationRecipient: q.destinationRecipient,
       destinationChainId: this.destination.chainId,
       destinationToken: this.destination.token,
-      assetId: monadUsdcAssetId,
+      assetId: privateUsdcAssetId,
       destinationAssetId: this.destination.assetId,
       amountAtoms: q.amountAtoms,
       minimumDestinationAtoms: q.minimumDestinationAtoms,
@@ -1174,25 +1190,68 @@ class ConfidentialPayoutGateway {
   }
 }
 
-/** Cashout always pays public Monad USDC; request data cannot select another route. */
+/** One cashout engine; the immutable group selects a pinned funding-chain domain. */
 export class ConfidentialCashoutGateway extends ConfidentialPayoutGateway {
+  private readonly domains = new Map<
+    FundingChainId,
+    ConfidentialPayoutGateway
+  >();
   constructor(
-    config: ConfidentialPayoutConfiguration,
-    providers?: CashoutProviders,
-    now = Date.now,
+    private readonly cashoutConfig: ConfidentialPayoutConfiguration,
+    private readonly cashoutProviders?: CashoutProviders,
+    private readonly cashoutClock = Date.now,
   ) {
+    const c = fundingChain(143);
     super(
-      config,
+      cashoutConfig,
       {
         purpose: "confidential-cashout",
-        chainId: 143,
-        token: USDC,
-        assetId: monadUsdcAssetId,
-        rpcUrl: "https://rpc.monad.xyz",
+        chainId: c.id,
+        token: c.token,
+        assetId: c.originAsset,
+        rpcUrl: c.rpcUrl,
       },
-      providers,
-      now,
+      cashoutProviders,
+      cashoutClock,
     );
+  }
+  private domain(chain: FundingChainId): ConfidentialPayoutGateway {
+    const c = fundingChain(chain);
+    let gateway = this.domains.get(c.id);
+    if (!gateway) {
+      const rpcUrl =
+        c.id === 8453
+          ? this.cashoutConfig.baseRpcUrl
+          : c.id === 42161
+            ? this.cashoutConfig.arbitrumRpcUrl
+            : c.id === 43114
+              ? this.cashoutConfig.avalancheRpcUrl
+              : undefined;
+      gateway = new ConfidentialPayoutGateway(
+        this.cashoutConfig,
+        {
+          purpose: "confidential-cashout",
+          chainId: c.id,
+          token: c.token,
+          assetId: c.originAsset,
+          rpcUrl: rpcUrl ?? c.rpcUrl,
+        },
+        this.cashoutProviders,
+        this.cashoutClock,
+      );
+      this.domains.set(c.id, gateway);
+    }
+    return gateway;
+  }
+  override async prepareGroup(input: any): Promise<any> {
+    const chain = cashoutGroup(input.group).plan.proposal.destinationChainId;
+    return this.domain(chain).prepareGroup(input);
+  }
+  override async groupStatus(input: any): Promise<any> {
+    // Admission may change after signing. Saved, sealed v2 members still reconcile.
+    return this.domain(
+      cashoutGroup(input.group).plan.proposal.destinationChainId,
+    ).groupStatus(input);
   }
 }
 /** Private Earn funding pays the exact native-selected recipient on a pinned Earn profile. */

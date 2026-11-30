@@ -24,7 +24,7 @@ class EarnSponsoredSettlementTest {
       .put("operationId", "fund-1")
       .put("revision", 3)
       .put("confidentialAddress", c)
-      .put("assetId", EARN_MONAD_ASSET)
+      .put("assetId", EARN_PRIVATE_ASSET)
       .put("depositAddress", deposit)
       .put("transactionHash", tx)
       .put("creditedAtoms", "990000")

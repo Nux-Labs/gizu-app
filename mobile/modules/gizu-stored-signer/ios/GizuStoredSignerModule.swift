@@ -98,6 +98,8 @@ public final class GizuStoredSignerModule: Module {
         "earnDepositJourney": false,
         "earnBalanceDeltaSettlement": false,
         "confidentialWithdrawals": Self.supported,
+        "confidentialWithdrawalContractVersion": FundingCapabilities
+          .confidentialWithdrawalContractVersion,
       ]
     }
 

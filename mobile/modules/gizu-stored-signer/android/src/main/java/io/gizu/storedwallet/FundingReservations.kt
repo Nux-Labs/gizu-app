@@ -5,7 +5,12 @@ import javax.crypto.SecretKey
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class FundingNetwork(val chainId: Int, val token: String, val rpc: String) {
+internal data class FundingNetwork(
+  val chainId: Int,
+  val token: String,
+  val rpc: String,
+  val name: String,
+) {
   val originAsset: String
     get() =
       when (chainId) {
@@ -21,20 +26,32 @@ internal data class FundingNetwork(val chainId: Int, val token: String, val rpc:
 internal fun fundingNetwork(chainId: Int): FundingNetwork =
   when (chainId) {
     143 ->
-      FundingNetwork(143, "0x754704bc059f8c67012fed69bc8a327a5aafb603", "https://rpc.monad.xyz")
+      FundingNetwork(
+        143,
+        "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+        "https://rpc.monad.xyz",
+        "Monad",
+      )
     8453 ->
-      FundingNetwork(8453, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "https://mainnet.base.org")
+      FundingNetwork(
+        8453,
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "https://mainnet.base.org",
+        "Base",
+      )
     42161 ->
       FundingNetwork(
         42161,
         "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
         "https://arb1.arbitrum.io/rpc",
+        "Arbitrum",
       )
     43114 ->
       FundingNetwork(
         43114,
         "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
         "https://api.avax.network/ext/bc/C/rpc",
+        "Avalanche",
       )
     else -> error("Unsupported funding network")
   }

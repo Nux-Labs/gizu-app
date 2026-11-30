@@ -91,7 +91,17 @@ export function registerConfidentialCashoutRoutes(
     "prepare" | "status" | "prepareGroup" | "groupStatus"
   >,
 ) {
-  registerConfidentialPayoutRoutes(app, gateway, "cashout");
+  // Only versioned grouped cashout is supported. Private-funding routes retain their contract.
+  for (const method of ["prepare", "status"])
+    app.post(
+      "/v1/earn/native/cashout/" + method,
+      { logLevel: "silent" },
+      async (_request, reply) =>
+        reply
+          .code(400)
+          .header("Cache-Control", "no-store")
+          .send({ code: "UNSUPPORTED_CASHOUT_CONTRACT" }),
+    );
   const child = z
     .object({
       recoveryEnvelope: z.string().min(1).max(180000),

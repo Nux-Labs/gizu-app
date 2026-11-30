@@ -62,7 +62,7 @@ class EarnSponsoredEngineTest {
           null,
         ),
         "990000",
-        EARN_MONAD_ASSET,
+        fundingNetwork(143).originAsset,
         "sealed-quote",
         "995000",
       )

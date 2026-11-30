@@ -12,20 +12,36 @@ internal struct FundingPortfolioCache {
   let store: WalletStorage
   let walletId: String
   let generation: String
-  private func name(_ chain: Int) -> String { "gizu-public-balances-\(generation)-\(chain).enc" }
-  private func aad(_ chain: Int) -> Data { Data("gizu-funding-observation:v1:\(walletId):\(generation):\(chain)".utf8) }
-  func load(chain: Int) throws -> FundingNetworkSnapshot? {
-    guard try store.files.exists(name(chain)) else { return nil }
+  private func name(_ chain: Int, receivers: Bool) -> String {
+    "gizu-public-balances-\(generation)-\(chain)\(receivers ? "-receivers" : "").enc"
+  }
+  private func aad(_ chain: Int, receivers: Bool) -> Data {
+    Data(
+      "gizu-funding-observation:v1:\(walletId):\(generation):\(chain)\(receivers ? ":receivers" : "")"
+        .utf8)
+  }
+  func load(chain: Int, receivers: Bool = false) throws -> FundingNetworkSnapshot? {
+    let name = name(chain, receivers: receivers)
+    guard try store.files.exists(name) else { return nil }
     guard let key = try store.keys.existing() else { throw WalletFailure.unavailable }
-    var clear = try WalletEnvelope.decrypt(store.files.read(name(chain), limit: 2 * 1024 * 1024), key: key, aad: aad(chain))
+    var clear = try WalletEnvelope.decrypt(
+      store.files.read(name, limit: 2 * 1024 * 1024), key: key,
+      aad: aad(chain, receivers: receivers))
     defer { clear.wipe() }
     return try JSONDecoder().decode(FundingNetworkSnapshot.self, from: clear)
   }
-  func save(_ snapshot: FundingNetworkSnapshot, chain: Int) throws {
+  func save(_ snapshot: FundingNetworkSnapshot, chain: Int, receivers: Bool = false) throws {
     guard let key = try store.keys.existing() else { throw WalletFailure.unavailable }
     var clear = try JSONEncoder().encode(snapshot)
     defer { clear.wipe() }
     try require(clear.count <= 2 * 1024 * 1024)
-    try store.files.write(name(chain), bytes: WalletEnvelope.encrypt(clear, key: key, aad: aad(chain)))
+    try store.files.write(
+      name(chain, receivers: receivers),
+      bytes: WalletEnvelope.encrypt(clear, key: key, aad: aad(chain, receivers: receivers)))
+  }
+  func invalidate(chain: Int, receivers: Bool = false) throws {
+    guard var old = try load(chain: chain, receivers: receivers) else { return }
+    old.invalidated = true
+    try save(old, chain: chain, receivers: receivers)
   }
 }

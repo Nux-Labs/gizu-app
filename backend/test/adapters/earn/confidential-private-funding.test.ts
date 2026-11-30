@@ -11,7 +11,8 @@ import { observedAuroraFeeQualification } from "../../../src/adapters/earn/fee-p
 const C = "0x1000000000000000000000000000000000000001";
 const R = "0x2000000000000000000000000000000000000002";
 const at = Date.parse("2026-11-05T12:00:00Z");
-const source = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+const source =
+  "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
 const destination =
   "nep141:hood-0x5fc5360d0400a0fd4f2af552add042d716f1d168.omft.near";
 const auth = {
@@ -368,7 +369,7 @@ test("private funding shares an investment recipient across sources but claims e
   assert.equal(paid.receipt.transactionHash, secondTx);
 });
 
-test("private funding and cashout recovery domains reject one another and cashout stays Monad-only", async () => {
+test("private funding and cashout recovery domains reject one another and the legacy engine domain stays distinct", async () => {
   const f = fixture(),
     cashout = new gateways.ConfidentialCashoutGateway(
       f.config,
@@ -378,7 +379,10 @@ test("private funding and cashout recovery domains reject one another and cashou
   const privateQuote = await f.gateway.prepare(f.prepare),
     publicQuote = await cashout.prepare(f.prepare);
   assert.equal(publicQuote.destinationChainId, 143);
-  assert.equal(publicQuote.quoteRequest.destinationAsset, source);
+  assert.equal(
+    publicQuote.quoteRequest.destinationAsset,
+    "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+  );
   await assert.rejects(cashout.status(f.status(privateQuote)));
   await assert.rejects(f.gateway.status(f.status(publicQuote)));
 });
@@ -760,10 +764,10 @@ for (const profile of [4663, 1, 143] as const)
             result = {
               tokens: [
                 {
-                  blockchain: "monad",
+                  blockchain: "base",
                   symbol: "USDC",
                   decimals: 6,
-                  contractAddress: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+                  contractAddress: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
                   assetId: source,
                 },
               ],

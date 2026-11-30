@@ -37,6 +37,7 @@ export type StoredSignerCapabilities = {
   confidentialWithdrawals?: boolean;
   confidentialSaleProceeds?: boolean;
   fundingContractVersion?: 2 | 3;
+  confidentialWithdrawalContractVersion?: 2;
   fundingTransports?: Partial<Record<FundingChainId, "pimlico-7702" | "biconomy-permit">>;
   fundingChainIds?: FundingChainId[];
   earnBalanceDeltaSettlement?: boolean;
@@ -265,6 +266,7 @@ export interface StoredSignerContract {
   prepareConfidentialWithdrawal?(request: {
     walletId: string;
     amountAtoms: string;
+    destinationChainId: FundingChainId;
   }): Promise<unknown>;
   executeConfidentialWithdrawal?(request: {
     walletId: string;

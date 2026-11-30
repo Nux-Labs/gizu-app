@@ -58,6 +58,21 @@ async function backendCapabilities(): Promise<unknown> {
 }
 
 export const fundingCapabilityService = {
+  async withdrawalNetworks(): Promise<readonly DepositNetwork[]> {
+    const native = await getSignerCapabilities();
+    const backend = await backendCapabilities();
+    if (
+      native.confidentialWithdrawalContractVersion !== 2 ||
+      !backend ||
+      typeof backend !== "object" ||
+      !("confidentialWithdrawalContractVersion" in backend) ||
+      backend.confidentialWithdrawalContractVersion !== 2
+    )
+      return [];
+    if (!fundingCapabilityChains(native)?.length || !fundingCapabilityChains(backend)?.length)
+      return [];
+    return supportedFundingNetworks(native, backend);
+  },
   async networks(): Promise<readonly DepositNetwork[]> {
     const native = await getSignerCapabilities();
     if (native.fundingContractVersion !== 2 && native.fundingContractVersion !== 3)

@@ -19,6 +19,8 @@ import { createConfidentialWithdrawalService } from "@/services/wallet/confident
 import { useMainnetWallet } from "./MainnetWalletProvider";
 import { PrivateBalanceRefresh } from "./PrivateBalanceRefresh";
 import { useConfidentialWithdrawal } from "./useConfidentialWithdrawal";
+import { NetworkPicker } from "./NetworkPicker";
+import { depositNetworks } from "@/domain/wallet/depositNetworks";
 import colors from "@/theme/colors.json";
 
 export const ConfidentialWithdrawalServiceContext =
@@ -41,6 +43,7 @@ export function ConfidentialWithdrawalScreen() {
   );
   const w = useConfidentialWithdrawal(service, portfolio.refreshAfterAction);
   const [amount, setAmount] = useState("");
+  const { networks, network, setNetwork, networkError, networksLoading } = w;
   let amountAtoms = "";
   let amountError = "";
   try {
@@ -49,7 +52,7 @@ export function ConfidentialWithdrawalScreen() {
     if (amount !== "") amountError = (error as Error).message;
   }
   const cash = portfolio.snapshot?.ownedAssets?.find(
-    (row) => row.chainId === 143 && row.token === "confidential:monad-usdc",
+    (row) => row.chainId === 8453 && row.token === "confidential:base-usdc",
   );
   const op = w.operation;
   const terminal = op?.status === "paid" || op?.status === "cancelled";
@@ -104,7 +107,7 @@ export function ConfidentialWithdrawalScreen() {
             <Info size={20} color={colors.muted} />
             <View className="min-w-0 flex-1 gap-1">
               <Typography variant="rowTitle">Withdrawals unavailable</Typography>
-              <Typography variant="caption">Requires an updated Android app.</Typography>
+              <Typography variant="caption">Requires an updated app.</Typography>
             </View>
           </View>
         </Surface>
@@ -132,7 +135,10 @@ export function ConfidentialWithdrawalScreen() {
                   <Typography variant="value" className="!text-[28px] !leading-9">
                     {formatUsdc(op.amountAtoms)} USDC
                   </Typography>
-                  <Typography variant="caption">Private → Public · Monad</Typography>
+                  <Typography variant="caption">
+                    Private → Public ·{" "}
+                    {depositNetworks.find((n) => n.chainId === op.destinationChainId)?.name}
+                  </Typography>
                 </View>
                 <View className="gap-3 border-t border-cardEdge pt-4">
                   {missingTerms ? (
@@ -205,6 +211,22 @@ export function ConfidentialWithdrawalScreen() {
             <Surface>
               <View className="gap-4 p-4">
                 <Typography variant="caption">Amount to withdraw</Typography>
+                {network && (
+                  <NetworkPicker
+                    network={network}
+                    options={networks}
+                    onChange={setNetwork}
+                    disabled={w.busy}
+                    description="Receive USDC on the network you choose here."
+                    accessibilityHint="Choose the network to receive public USDC"
+                  />
+                )}
+                {!networksLoading && !network && (
+                  <Typography variant="caption">
+                    {networkError ||
+                      "Withdrawals require matching network support in the updated app and service."}
+                  </Typography>
+                )}
                 <TextInput
                   accessibilityLabel="Withdrawal amount in USDC"
                   value={amount}
@@ -225,12 +247,14 @@ export function ConfidentialWithdrawalScreen() {
                 )}
                 <Button
                   label="Review withdrawal"
-                  disabled={!amountAtoms || w.busy || !!w.message}
+                  disabled={!amountAtoms || w.busy || !!w.message || networksLoading || !network}
                   loading={w.busy}
-                  onPress={() => void w.perform(() => service.prepare(amountAtoms))}
+                  onPress={() =>
+                    network && void w.perform(() => service.prepare(amountAtoms, network.chainId))
+                  }
                 />
                 <Typography variant="caption" className="text-center">
-                  To public Monad wallets · Fees apply
+                  To public {network?.name ?? "receiving"} wallets · Fees apply
                 </Typography>
               </View>
             </Surface>
@@ -245,7 +269,7 @@ export function ConfidentialWithdrawalScreen() {
       <HoldingDetails label="How withdrawals work" accessibilityLabel="About public withdrawals">
         <Typography variant="caption">
           Choose an amount to make public. Gizu distributes the payout across fresh receiving
-          wallets you own on Monad. Fees reduce the amount received.
+          wallets you own on your selected network. Fees reduce the amount received.
         </Typography>
         <Typography variant="caption">
           Incoming and existing public USDC are not used. Native review verifies fresh private

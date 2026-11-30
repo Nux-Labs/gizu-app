@@ -1067,22 +1067,13 @@ impl Engine {
                 }
             }
             Step::FundingQuote { .. } => {
-                let request = if self.fund_only() {
-                    QuoteRequest::funding_to_private(
-                        self.m.confidential,
-                        self.m.source,
-                        self.source_config().origin_asset,
-                        PRIVATE_USDC_ASSET,
-                        d.funding_amount,
-                    )
-                } else {
-                    QuoteRequest::funding(
-                        self.m.confidential,
-                        self.m.source,
-                        &d.source_asset,
-                        d.funding_amount,
-                    )
-                };
+                let request = QuoteRequest::funding_to_private(
+                    self.m.confidential,
+                    self.m.source,
+                    self.source_config().origin_asset,
+                    PRIVATE_USDC_ASSET,
+                    d.funding_amount,
+                );
                 self.m.data.funding_request = Some(request.clone());
                 self.post(
                     "/v1/swap/aurora/quote",
@@ -1328,7 +1319,7 @@ impl Engine {
                         self.m.confidential,
                         self.m.recipients[index],
                         &d.source_asset,
-                        &d.source_asset,
+                        MONAD_USDC_ASSET,
                         portion,
                     );
                     self.m.data.payouts[index].portion = portion;
@@ -1719,7 +1710,10 @@ impl Engine {
                         _ => Err(SignerError::InvalidInput),
                     }
                 };
-                self.m.data.source_asset = find("monad", MONAD_USDC)?;
+                self.m.data.source_asset = find("base", BASE_USDC)?;
+                if self.m.data.source_asset != PRIVATE_USDC_ASSET {
+                    return Err(SignerError::InvalidInput);
+                }
                 if self.payout_only()
                     && self.m.plan.amount_atoms.is_some()
                     && self.m.data.source_asset != PRIVATE_USDC_ASSET
@@ -4074,7 +4068,11 @@ impl SwapOperation {
     #[uniffi::constructor]
     pub fn restore(state: String, gateway: String) -> Result<Arc<Self>, SignerError> {
         let mut m: Machine = serde_json::from_str(&state).map_err(|_| SignerError::InvalidInput)?;
-        if m.version != STATE_VERSION {
+        // A saved asset is authority, never migration metadata. Keep the journal untouched
+        // and reject retired collateral rather than relabeling an uncertain signed operation.
+        if m.version != STATE_VERSION
+            || (!m.data.source_asset.is_empty() && m.data.source_asset != PRIVATE_USDC_ASSET)
+        {
             return Err(SignerError::InvalidInput);
         }
         let chain = target_chain(m.plan.chain_id).ok_or(SignerError::InvalidInput)?;

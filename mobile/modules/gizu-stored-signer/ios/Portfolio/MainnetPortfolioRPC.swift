@@ -48,6 +48,27 @@ internal final class NativeMainnetPortfolioRPC: NSObject, MainnetPortfolioRPC,
     case base = "https://mainnet.base.org"
     case arbitrum = "https://arb1.arbitrum.io/rpc"
     case avalanche = "https://api.avax.network/ext/bc/C/rpc"
+
+    static func funding(_ chain: Int) throws -> Self {
+      switch chain {
+      case 143: .monad
+      case 8453: .base
+      case 42161: .arbitrum
+      case 43114: .avalanche
+      default: throw WalletFailure.invalid
+      }
+    }
+
+    var displayName: String {
+      switch self {
+      case .monad: "Monad"
+      case .ethereum: "Ethereum"
+      case .robinhood: "Robinhood"
+      case .base: "Base"
+      case .arbitrum: "Arbitrum"
+      case .avalanche: "Avalanche"
+      }
+    }
   }
   private let network: Network
   private let post: ((Data) async throws -> Data)?

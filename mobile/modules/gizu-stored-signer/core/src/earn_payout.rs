@@ -605,7 +605,7 @@ fn check_credit(s: &Inner, c: &NativeEarnSourceCreditProof) -> Result<(), Signer
     if s.withdrawal_return_id.is_some() {
         check_private_token(
             &c.private_token_id,
-            "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+            "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
         )?;
         let token = addr(&c.source_token)?;
         let valid = c.source_chain_id == s.p.profile_chain_id
@@ -619,9 +619,11 @@ fn check_credit(s: &Inner, c: &NativeEarnSourceCreditProof) -> Result<(), Signer
             return Err(SignerError::InvalidInput);
         }
     } else {
-        check_private_token(&c.private_token_id, &c.source_asset_id)?;
-        if c.source_chain_id != 143
-            || addr(&c.source_token)? != addr(MONAD_USDC)?
+        check_private_token(&c.private_token_id, crate::swap::pins::PRIVATE_USDC_ASSET)?;
+        let source = crate::swap::pins::funding_source(143).ok_or(SignerError::InvalidInput)?;
+        if c.source_chain_id != source.chain_id
+            || addr(&c.source_token)? != source.usdc
+            || c.source_asset_id != source.origin_asset
             || c.source_decimals != 6
         {
             return Err(SignerError::InvalidInput);
@@ -1013,7 +1015,11 @@ mod tests {
         let chain = p["profileChainId"].as_u64().unwrap();
         let leg = p["leg"].as_str().unwrap();
         let deadline = p["deadlineMs"].as_u64().unwrap();
-        let private = format!("imt:{}:nep141:usdc.monad", "ab".repeat(32));
+        let private = format!(
+            "imt:{}:{}",
+            "ab".repeat(32),
+            crate::swap::pins::PRIVATE_USDC_ASSET
+        );
         let nonce = STANDARD.encode([0x99; 32]);
         let payload=json!({"signer_id":c(chain).to_lowercase(),"verifying_contract":"intents.far","nonce":nonce,"deadline":DateTime::from_timestamp_millis(deadline as i64).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"intents":[{"intent":"transfer","receiver_id":"deposit.example","tokens":{private.clone():p["amountAtoms"]}}]}).to_string();
         let payload_hash = format!("{:#x}", keccak256(payload.as_bytes()));
@@ -1026,7 +1032,7 @@ mod tests {
             source_transaction_hash: hash(0x11),
             source_history_id: hash(0x22),
             confidential_account: c(chain),
-            source_asset_id: "nep141:usdc.monad".into(),
+            source_asset_id: crate::swap::pins::MONAD_USDC_ASSET.into(),
             source_token: MONAD_USDC.into(),
             source_chain_id: 143,
             source_decimals: 6,
@@ -1122,6 +1128,16 @@ mod tests {
                 assert!(o.sign(7, journal).is_err());
             }
         }
+    }
+    #[test]
+    fn matching_wrong_public_origin_is_not_canonical_source_credit() {
+        let p = proposal(1, "invest");
+        let (mut credit, mut quote, payload, journal) = evidence(&p);
+        credit.source_asset_id =
+            "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near".into();
+        quote.source_asset_id = credit.source_asset_id.clone();
+        let op = EarnPayoutOperation::new(p.to_string(), vec![0; 32]).unwrap();
+        assert!(op.prepare(7, credit, quote, payload, journal).is_err());
     }
     #[test]
     fn payout_deny_altered_credit_role_asset_fee_and_journal() {
@@ -1319,7 +1335,7 @@ mod tests {
         let c = crate::derive_earn_cycle_confidential_address(vec![0; 32], chain, 2).unwrap();
         let r = crate::derive_account_address_range(vec![0; 32], 3, 1).unwrap()[0].clone();
         let private = format!(
-            "imt:{}:nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+            "imt:{}:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
             "ab".repeat(32)
         );
         credit.source_owner =

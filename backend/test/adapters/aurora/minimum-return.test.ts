@@ -13,7 +13,7 @@ import { base58 } from "@scure/base";
 import { MinimumReturnVerifier } from "../../../src/adapters/aurora/minimum-return.ts";
 import { EarnRecoveryEnvelope } from "../../../src/adapters/earn/recovery-envelope.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
@@ -99,7 +99,7 @@ function fixture(originAsset = robinhoodUsdgAssetId) {
               balances: [
                 {
                   source: "private",
-                  tokenId: monadUsdcAssetId,
+                  tokenId: privateUsdcAssetId,
                   available: balance,
                 },
               ],
@@ -107,11 +107,11 @@ function fixture(originAsset = robinhoodUsdgAssetId) {
           : {
               tokens: [
                 {
-                  assetId: monadUsdcAssetId,
-                  blockchain: "monad",
+                  assetId: privateUsdcAssetId,
+                  blockchain: "base",
                   symbol: "USDC",
                   decimals: 6,
-                  contractAddress: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+                  contractAddress: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
                 },
               ],
             };
@@ -150,7 +150,7 @@ function fixture(originAsset = robinhoodUsdgAssetId) {
     refundOwner: owner,
     confidentialAccount: C,
     originAsset,
-    destinationAsset: monadUsdcAssetId,
+    destinationAsset: privateUsdcAssetId,
     amountAtoms: "1000000",
     minimumCreditAtoms: "990000",
     maximumCreditAtoms: "995000",
@@ -385,7 +385,7 @@ test("minimum verification preserves quote, baseline, owner and asset checks and
       { minimumCreditAtoms: "990001" },
       { maximumCreditAtoms: "995001" },
       { confidentialAccount: owner },
-      { originAsset: monadUsdcAssetId },
+      { originAsset: privateUsdcAssetId },
       { settlementEnvelope: "exact-envelope" },
     ])
       await assert.rejects(

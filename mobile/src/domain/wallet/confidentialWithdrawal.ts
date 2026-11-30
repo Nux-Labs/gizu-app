@@ -1,3 +1,5 @@
+import { fundingTokens, isFundingChain } from "./fundingNetworks";
+import type { FundingChainId } from "./storedSigner";
 export const confidentialWithdrawalStatuses = [
   "review",
   "pending",
@@ -17,6 +19,8 @@ export type ConfidentialWithdrawalPayout = {
 };
 export type ConfidentialWithdrawal = {
   walletId: string;
+  destinationChainId: FundingChainId;
+  destinationToken: string;
   operationId: string;
   revision: number;
   amountAtoms: string;
@@ -32,7 +36,7 @@ export type ConfidentialWithdrawal = {
 export interface ConfidentialWithdrawalService {
   available(): Promise<boolean>;
   read(): Promise<ConfidentialWithdrawal | null>;
-  prepare(amountAtoms: string): Promise<ConfidentialWithdrawal>;
+  prepare(amountAtoms: string, destinationChainId: FundingChainId): Promise<ConfidentialWithdrawal>;
   execute(plan: ConfidentialWithdrawal): Promise<ConfidentialWithdrawal>;
   resume(plan: ConfidentialWithdrawal): Promise<ConfidentialWithdrawal>;
   cancel(plan: ConfidentialWithdrawal): Promise<ConfidentialWithdrawal>;
@@ -73,6 +77,9 @@ export function parseConfidentialWithdrawal(
   const row = object(value);
   if (
     row.walletId !== walletId ||
+    !isFundingChain(row.destinationChainId) ||
+    typeof row.destinationToken !== "string" ||
+    row.destinationToken.toLowerCase() !== fundingTokens[row.destinationChainId] ||
     row.minimumReturnReceipt !== undefined ||
     row.verifiedMinimumAtoms !== undefined ||
     row.minimumReturnEnvelope !== undefined ||
@@ -129,6 +136,8 @@ export function parseConfidentialWithdrawal(
     payouts.reduce((total, p) => total + BigInt(p[field]), 0n).toString();
   const result: ConfidentialWithdrawal = {
     walletId,
+    destinationChainId: row.destinationChainId as FundingChainId,
+    destinationToken: (row.destinationToken as string).toLowerCase(),
     operationId: row.operationId,
     revision: row.revision as number,
     walletCount: row.walletCount as number,

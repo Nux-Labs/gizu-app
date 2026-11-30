@@ -1,5 +1,96 @@
 # Native signer verification
 
+## Base-private USDC and multichain cashout (2026-11-30)
+
+Implemented on `feat/private-funding-base`, forked from `feat/funding-expansion`
+at `2cc45b1`. The original checkout and branch remain unchanged. No push,
+deployment, live financial signature or funded transfer occurred.
+
+Canonical private collateral is Base-origin USDC. Public funding origins,
+Account-1 policy on Base/Arbitrum/Avalanche, deposit defaults, trading targets,
+vault profiles, account derivation and native approval counts are unchanged.
+The existing withdrawal screen/picker, capability cache, grouped engines,
+portfolio observers, journals and receipt verifiers are extended in place.
+There are no new maintained production components or dependencies.
+
+The proposal and group commitment are version 2 and bind the selected destination.
+All four admitted funding networks use the same Aurora cashout path. Public
+source transports are never invoked for outgoing cashout. The existing
+`choose_buy_legs`, weighted rounding and recipient reservation implementations
+are unchanged. Regression vectors cover each tier boundary ±1 atom and identical
+allocation matrices for all four destination chains.
+
+The independent review identified recovery/cutover issues. Regression tests
+reproduced each before the fix:
+
+- Previously sealed private source credit must name the canonical Base asset;
+  old Monad credit cannot be relabeled during portable replay.
+- Restoring an ordinary Earn payout reuses the existing private intent validator;
+  an authentic old-asset spending payload is rejected before submission.
+- Native legacy Earn source proof independently binds the original public Monad
+  asset, chain and token while its private token binds Base collateral.
+- Android route success is monotonic across later pending responses and history
+  merge; awaiting finality cannot add approval or resend a successful child.
+- Any exact saved group's sealed member proves prior admission. An untouched
+  receiver still gets its own fresh zero/reference; a sibling's baseline is
+  never copied. Both hosts can resume interrupted multireceiver preparation
+  after new admission is disabled.
+- Missing iOS restore RPC coverage stays unknown. The existing bounded range
+  through index 50 is reserved, preserving backup high-water marks and avoiding
+  receiver reuse. Later portfolio reads can rediscover the balances.
+- Public Monad USDC's address on another chain does not gain dollar-parity
+  fallback valuation. Private Base and public Base remain separate rows.
+
+Verified local checks after the fixes:
+
+- Mobile: **1,213 tests in 116 suites passed with coverage**. Statement/branch/
+  function/line coverage: **85.05% / 82.66% / 85.86% / 87.43%**. TypeScript,
+  Prettier and lint passed; Android and iOS Hermes exports completed.
+- Backend: **581 passed, 13 optional skips, zero failures** (594 total), using
+  `npm --prefix backend test -- --test-concurrency=1` with local loopback access.
+  Typechecks, build and offline/native gas-policy checks passed. A preceding
+  run during concurrent native/export work hit the unchanged two-second
+  leftover-handle shutdown fixture deadline; no timeout or source was weakened.
+- Rust 1.94.1: **309 passed**, with the explicit native-fixture exporter ignored
+  during the ordinary suite. All-target Clippy with warnings denied passed;
+  formatting passed. Fresh synthetic Base native recovery fixtures were produced
+  through the real test signer/state transitions. Historical signed fixtures
+  remain unchanged and provide old-private-state rejection controls.
+- Android: **665 Debug and 665 Release tests passed** across 97 suites per
+  variant, zero skips/errors/failures. The arm64 debug APK assembled; APK v2
+  signature and 16 KiB ZIP alignment verified, with the active stored-signer
+  library present. The initial isolated-worktree build lacked its standard debug
+  keystore path; an ignored local link restored that build prerequisite.
+- Swift: **144 portable XCTest cases passed** against the rebuilt Rust host
+  library. The iPhoneOS 18.4 SDK maintained-host typecheck and Expo Swift frontend
+  parse passed. Fresh device and simulator release cores were packaged into the
+  local XCFramework; both archive digests match their Cargo outputs. Both SDKs
+  typechecked against regenerated bindings. Full simulator/app qualification
+  remains separate.
+
+Expo Doctor is **19/21** in this environment. The remote Expo schema request
+fails (`ECONNRESET`; the sandboxed attempt reported `ENOTFOUND exp.host`). The
+unchanged package pins remain below the SDK's currently recommended patch
+versions: Expo 57.0.33 vs 57.0.34, dev-client 57.0.21 vs 57.0.22, splash-screen
+57.0.11 vs 57.0.12. `npm run check` therefore stops at Doctor; the full coverage
+suite was executed separately. Dependencies were not upgraded in this scoped
+feature change.
+
+The iOS simulator test script cannot enumerate an iPhone simulator because
+CoreSimulatorService is unavailable. The repository's iOS registration check
+also lacks generated app CocoaPods support files. Current Expo autolinking and
+temporary provider generation select only `GizuStoredSigner`; the installed
+CocoaPods graph remains unverified. Portable XCTest and SDK host checks do not
+establish a full Expo app or device ceremony. Live provider quotes at exact
+execution bounds, funded delivery, private-read/passkey behavior, killed-process
+recovery on devices and deployed storage remain release qualification.
+
+Do not deploy this cutover until old private balances/open operations are
+resolved and matching backend/native builds are ready. Preserve the recovery
+key and signed journals; no automatic data wipe or compatibility relabel exists.
+The branch/worktree are retained for review; no integration or release is
+implicit in these local checks.
+
 ## Avalanche funding verification (2026-11-30)
 
 Implemented on `feat/funding-expansion` after pulling main `45461ee` and merging

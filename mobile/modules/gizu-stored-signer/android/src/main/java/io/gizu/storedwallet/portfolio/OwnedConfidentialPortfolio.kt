@@ -77,12 +77,20 @@ internal class NativeOwnedConfidentialPortfolio(
   private fun aad(wallet: String, generation: String) =
     "gizu-owned-confidential:v1:$wallet:$generation".toByteArray()
 
+  private fun emptyObservations() =
+    JSONObject()
+      .put("version", 1)
+      .put("assetId", PRIVATE_USDC_ASSET)
+      .put("observations", JSONObject())
+
   private fun load(wallet: String, generation: String): JSONObject {
     val stored = file("gizu-owned-confidential-$generation.enc")
-    if (!stored.exists()) return JSONObject().put("version", 1).put("observations", JSONObject())
+    if (!stored.exists()) return emptyObservations()
     val clear = CryptoEnvelope.decrypt(key(), stored.read(), aad(wallet, generation))
     try {
-      return JSONObject(String(clear, Charsets.UTF_8)).also { check(it.getInt("version") == 1) }
+      val root = JSONObject(String(clear, Charsets.UTF_8))
+      check(root.getInt("version") == 1)
+      return root.takeIf { it.optString("assetId") == PRIVATE_USDC_ASSET } ?: emptyObservations()
     } finally {
       clear.fill(0)
     }
@@ -295,7 +303,7 @@ internal class NativeOwnedConfidentialPortfolio(
       PortfolioDiagnostics.Stage.PRIVATE_REFRESH,
       if (authorized) PortfolioDiagnostics.Reason.STARTED
       else PortfolioDiagnostics.Reason.AUTH_REQUIRED,
-      143L,
+      8453L,
     )
     var stage = PortfolioDiagnostics.Stage.PRIVATE_REFRESH
     if (authorized) {
@@ -307,7 +315,7 @@ internal class NativeOwnedConfidentialPortfolio(
           // Give each phase a bounded window; all targets still share one read deadline.
           val currentSalt = withTimeoutOrNull(minOf(5_000L, timeoutMs)) { salt() }
           if (currentSalt == null) {
-            PortfolioDiagnostics.event(stage, PortfolioDiagnostics.Reason.REQUEST_TIMEOUT, 143L)
+            PortfolioDiagnostics.event(stage, PortfolioDiagnostics.Reason.REQUEST_TIMEOUT, 8453L)
             failed = true
           } else {
             stage = PortfolioDiagnostics.Stage.PRIVATE_READ
@@ -332,7 +340,7 @@ internal class NativeOwnedConfidentialPortfolio(
                             PortfolioDiagnostics.event(
                               PortfolioDiagnostics.Stage.PRIVATE_READ,
                               PortfolioDiagnostics.Reason.UNAVAILABLE,
-                              143L,
+                              8453L,
                               failure = failure,
                             )
                             failed = true
@@ -345,7 +353,7 @@ internal class NativeOwnedConfidentialPortfolio(
                 true
               }
             if (finished == null) {
-              PortfolioDiagnostics.event(stage, PortfolioDiagnostics.Reason.REQUEST_TIMEOUT, 143L)
+              PortfolioDiagnostics.event(stage, PortfolioDiagnostics.Reason.REQUEST_TIMEOUT, 8453L)
               failed = true
             }
           }
@@ -356,7 +364,7 @@ internal class NativeOwnedConfidentialPortfolio(
         PortfolioDiagnostics.event(
           stage,
           PortfolioDiagnostics.Reason.UNAVAILABLE,
-          143L,
+          8453L,
           failure = failure,
         )
         failed = true
@@ -379,7 +387,7 @@ internal class NativeOwnedConfidentialPortfolio(
         "partial" -> PortfolioDiagnostics.Reason.PARTIAL
         else -> PortfolioDiagnostics.Reason.UNAVAILABLE
       },
-      143L,
+      8453L,
     )
     return snapshot + mapOf("confidentialReadState" to state)
   }
@@ -402,9 +410,9 @@ internal class NativeOwnedConfidentialPortfolio(
     val checked = known.minOfOrNull { it.getLong("timestampMs") } ?: 0L
     val row =
       mapOf<String, Any?>(
-        "assetId" to ASSET,
-        "chainId" to 143,
-        "token" to "confidential:monad-usdc",
+        "assetId" to PRIVATE_USDC_ASSET,
+        "chainId" to 8453,
+        "token" to "confidential:base-usdc",
         "symbol" to "USDC (private)",
         "decimals" to 6,
         "observedAtoms" to observed,
@@ -429,6 +437,5 @@ internal class NativeOwnedConfidentialPortfolio(
 
   companion object {
     private val actionWrites = Any()
-    private const val ASSET = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
   }
 }

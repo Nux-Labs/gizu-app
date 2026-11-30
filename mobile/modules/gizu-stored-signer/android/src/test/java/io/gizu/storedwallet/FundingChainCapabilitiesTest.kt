@@ -74,6 +74,28 @@ class FundingChainCapabilitiesTest {
   }
 
   @Test
+  fun new_withdrawal_requires_matching_contract() {
+    val qualified =
+      org.json.JSONObject(v3).put("confidentialWithdrawalContractVersion", 2).toString()
+    assertEquals(listOf(143, 8453, 42161, 43114), enabledWithdrawalChains(200, qualified))
+    val legacyFundingWithWithdrawals =
+      """{"fundingContractVersion":2,"fundingChainIds":[143,8453,42161],"confidentialWithdrawalContractVersion":2}"""
+    assertEquals(
+      listOf(143, 8453, 42161),
+      enabledWithdrawalChains(200, legacyFundingWithWithdrawals),
+    )
+    for (body in
+      listOf(
+        v3,
+        qualified.replace("Version\":2", "Version\":1"),
+        qualified.replace("Version\":2", "Version\":2.0"),
+        qualified.replace("biconomy-permit", "pimlico-7702"),
+        legacyFundingWithWithdrawals.replace("42161", "43114"),
+      )) assertThrows(Exception::class.java) { enabledWithdrawalChains(200, body) }
+    assertThrows(Exception::class.java) { enabledWithdrawalChains(404, qualified) }
+  }
+
+  @Test
   fun ethereumPrivateFundingRequiresItsExplicitQualifiedDownstreamCapability() {
     val base = """{"fundingContractVersion":2,"fundingChainIds":[143,8453,42161]}"""
     assertFalse(qualifiedEthereumPrivateFunding(200, base))

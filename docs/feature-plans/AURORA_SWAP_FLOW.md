@@ -1,5 +1,18 @@
 # Aurora flow in the app
 
+## Current private collateral (2026-11-30)
+
+Canonical private collateral is six-decimal Base-origin USDC:
+`nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near`.
+Public funding origins, default deposit network, account derivation and existing
+trading/vault destinations are unchanged. Incoming Avalanche funding retains its
+existing permit, sourceProof, canonical receipt and cleanup barrier.
+
+Current sales and private Earn returns finish at verified Base-private credit.
+Public cashout is the existing Withdraw from Gizu flow with a selected admitted
+funding network. Older illustrations below show Monad/Robinhood public examples;
+they do not define the current private collateral or multichain cashout contract.
+
 Source reviewed 2026-11-14. This page describes the current native swap flow. The
 existing illustrations are retained historical examples. Use the updated
 [system diagrams](../diagrams/Gizu-System-Diagrams-SVG.drawio) for the system overview and flows. **F** is the Monad funding wallet; **C** is the app's confidential Aurora balance. Aurora converts between chain assets; 1inch Fusion handles the stock-token trade on Robinhood Chain.

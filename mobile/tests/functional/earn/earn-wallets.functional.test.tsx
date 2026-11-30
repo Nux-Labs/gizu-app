@@ -83,7 +83,7 @@ function setup(catalog?: OpportunityDetail) {
   const privateBalance = {
     read: jest.fn().mockResolvedValue({
       confidentialAddress: intent.confidentialAddress,
-      assetId: "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+      assetId: "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
       available: "1234567",
       timestampMs: Date.now(),
       authenticated: true,

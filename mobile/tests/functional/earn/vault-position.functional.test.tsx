@@ -762,8 +762,8 @@ function setup(
     portfolio.ownedAssets = [
       {
         assetId: "confidential-usdc",
-        chainId: 143,
-        token: "confidential:monad-usdc",
+        chainId: 8453,
+        token: "confidential:base-usdc",
         symbol: "USDC",
         decimals: 6,
         balanceAtoms: null,

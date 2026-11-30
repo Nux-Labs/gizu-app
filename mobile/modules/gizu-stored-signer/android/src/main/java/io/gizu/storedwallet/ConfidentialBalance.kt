@@ -5,6 +5,9 @@ import java.math.BigInteger
 import org.json.JSONObject
 import uniffi.gizu_stored_signer_core.EarnReadAuthentication
 
+internal const val PRIVATE_USDC_ASSET =
+  "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"
+
 /** Fixed endpoints; neither URLs nor signed auth/session credentials cross Expo. */
 internal class ConfidentialBalance {
   suspend fun salt(): ByteArray {
@@ -57,7 +60,7 @@ internal class ConfidentialBalance {
     PortfolioDiagnostics.event(
       PortfolioDiagnostics.Stage.PRIVATE_READ,
       PortfolioDiagnostics.Reason.STARTED,
-      143L,
+      8453L,
     )
     try {
       val response = NativeRpcTransport(EARN_PRIVATE_BALANCE_BACKEND).post(body.toString())
@@ -65,14 +68,14 @@ internal class ConfidentialBalance {
         PortfolioDiagnostics.event(
           PortfolioDiagnostics.Stage.PRIVATE_READ,
           PortfolioDiagnostics.Reason.READY,
-          143L,
+          8453L,
         )
       }
     } catch (failure: Exception) {
       PortfolioDiagnostics.event(
         PortfolioDiagnostics.Stage.PRIVATE_READ,
         PortfolioDiagnostics.Reason.UNAVAILABLE,
-        143L,
+        8453L,
         failure = failure,
       )
       throw failure
@@ -82,7 +85,7 @@ internal class ConfidentialBalance {
   companion object {
     private fun validate(valid: Boolean, reason: PortfolioDiagnostics.Reason) {
       if (!valid)
-        PortfolioDiagnostics.event(PortfolioDiagnostics.Stage.PRIVATE_VALIDATION, reason, 143L)
+        PortfolioDiagnostics.event(PortfolioDiagnostics.Stage.PRIVATE_VALIDATION, reason, 8453L)
       check(valid) { reason.name }
     }
 
@@ -118,10 +121,7 @@ internal class ConfidentialBalance {
         PortfolioDiagnostics.Reason.AUTH_FLAGS_INVALID,
       )
       val asset = row.getString("assetId")
-      validate(
-        asset == "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
-        PortfolioDiagnostics.Reason.ASSET_INVALID,
-      )
+      validate(asset == PRIVATE_USDC_ASSET, PortfolioDiagnostics.Reason.ASSET_INVALID)
       validate(
         row.get("available") is String &&
           row.get("assetId") is String &&

@@ -6,6 +6,7 @@ import {
   type ReadAuthentication,
 } from "./confidential-balance.ts";
 import {
+  privateUsdcAssetId,
   monadUsdcAssetId,
   baseUsdcAssetId,
   arbitrumUsdcAssetId,
@@ -251,7 +252,7 @@ export class ConfidentialSettlement {
       )
         fail("route-type");
       if (row.originAsset !== expected.originAsset) fail("origin-asset");
-      if (row.destinationAsset !== monadUsdcAssetId) fail("destination-asset");
+      if (row.destinationAsset !== privateUsdcAssetId) fail("destination-asset");
       if (!same(row.recipient, signer)) fail("recipient");
       if (!same(row.refundTo, expected.sourceOwner)) fail("refund-owner");
       if (row.depositMemo != null) fail("memo");
@@ -307,7 +308,7 @@ export class ConfidentialSettlement {
       operationId: expected.operationId,
       revision: expected.revision,
       confidentialAddress: signer,
-      assetId: monadUsdcAssetId,
+      assetId: privateUsdcAssetId,
       depositAddress: expected.depositAddress,
       transactionHash: expected.transactionHash,
       timestampMs: this.now(),
@@ -328,6 +329,7 @@ export class ConfidentialSettlement {
           ? "balance-delta-v1"
           : proof.verification;
       if (
+        proof.assetId !== privateUsdcAssetId ||
         proof.status !== "credited" ||
         !atoms(proof.creditedAtoms) ||
         BigInt(proof.creditedAtoms) < BigInt(expected.minimumCreditAtoms) ||
@@ -358,7 +360,7 @@ export class ConfidentialSettlement {
       quote = object(saved.settlement);
     if (
       !same(baseline.confidentialAddress, signer) ||
-      baseline.assetId !== monadUsdcAssetId ||
+      baseline.assetId !== privateUsdcAssetId ||
       baseline.authenticated !== true ||
       baseline.operationScoped !== false ||
       typeof baseline.available !== "string" ||
@@ -375,7 +377,7 @@ export class ConfidentialSettlement {
       refundOwner: expected.sourceOwner,
       confidentialAccount: signer,
       originAsset: expected.originAsset,
-      destinationAsset: monadUsdcAssetId,
+      destinationAsset: privateUsdcAssetId,
       amountAtoms: expected.amountAtoms,
       minimumCreditAtoms: expected.minimumCreditAtoms,
     })) {
@@ -573,7 +575,7 @@ export class ConfidentialSettlement {
         throw new InfrastructureError(400,"INVALID_AVALANCHE_SOURCE_PROOF","The saved source permit binding changed.");
       const receipt=await this.sourceFunding.receipt(proof);
       if(receipt.status!=="confirmed"||!receipt.success||!receipt.cleanupComplete)
-        return {operationId:expected.operationId,revision:expected.revision,confidentialAddress:signer,assetId:monadUsdcAssetId,depositAddress:expected.depositAddress,transactionHash:expected.transactionHash,timestampMs:this.now(),authenticated:true as const,operationScoped:true as const,creditedAtoms:"0",status:"awaitingSettlement" as const,verification:"balance-delta-v1" as const};
+        return {operationId:expected.operationId,revision:expected.revision,confidentialAddress:signer,assetId:privateUsdcAssetId,depositAddress:expected.depositAddress,transactionHash:expected.transactionHash,timestampMs:this.now(),authenticated:true as const,operationScoped:true as const,creditedAtoms:"0",status:"awaitingSettlement" as const,verification:"balance-delta-v1" as const};
       if(!receipt.transactionHash||!same(receipt.transactionHash,expected.transactionHash)||receipt.principalAtoms!==expected.amountAtoms)
         throw new InfrastructureError(400,"INVALID_AVALANCHE_SOURCE_PROOF","The source receipt does not match the protected route.");
     }else if(expected.sourceProof){
@@ -608,7 +610,7 @@ export class ConfidentialSettlement {
         operationId: expected.operationId,
         revision: expected.revision,
         confidentialAddress: signer,
-        assetId: monadUsdcAssetId,
+        assetId: privateUsdcAssetId,
         depositAddress: expected.depositAddress,
         transactionHash: expected.transactionHash,
         creditedAtoms,

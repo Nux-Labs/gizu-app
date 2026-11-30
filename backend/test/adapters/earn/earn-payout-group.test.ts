@@ -8,6 +8,7 @@ import { OperationCoordinator } from "../../../src/adapters/earn/operation-coord
 import { ConfidentialPrivateFundingGateway } from "../../../src/adapters/earn/confidential-cashout.ts";
 import { PrivatePayoutGateway } from "../../../src/adapters/earn/private-payout.ts";
 import {
+  privateUsdcAssetId,
   monadUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
@@ -91,7 +92,7 @@ async function fixture(kinds = ["private", "funded"]) {
           intent: "transfer",
           receiver_id: depositId,
           tokens: {
-            ["imt:" + "55".repeat(32) + ":" + monadUsdcAssetId]: "1000000",
+            ["imt:" + "55".repeat(32) + ":" + privateUsdcAssetId]: "1000000",
           },
         },
       ],
@@ -113,7 +114,7 @@ async function fixture(kinds = ["private", "funded"]) {
       observedAtMs: at,
       minimumDestinationAtoms: "980000",
       intent: { standard: "erc191", payload },
-      assetId: monadUsdcAssetId,
+      assetId: privateUsdcAssetId,
       destinationAssetId: robinhoodUsdgAssetId,
       quoteRequest: { destinationAsset: robinhoodUsdgAssetId },
       quoteId: "0x" + "66".repeat(32),

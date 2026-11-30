@@ -2,7 +2,6 @@ package io.gizu.storedwallet
 
 import io.gizu.storedwallet.portfolio.*
 import javax.crypto.KeyGenerator
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -85,6 +84,26 @@ class OwnedConfidentialPortfolioTest {
         "authenticated" to true,
         "operationScoped" to false,
       )
+  }
+
+  @Test
+  fun legacyPrivateObservationCannotBeRelabeledAsBaseUsdc() {
+    val f = Fixture(cycleCount = 1)
+    val previous =
+      JSONObject()
+        .put("version", 1)
+        .put(
+          "observations",
+          JSONObject()
+            .put(address(200), JSONObject().put("available", "5000000").put("timestampMs", f.now)),
+        )
+    val aad = "gizu-owned-confidential:v1:${f.record.id}:${f.record.journalId}".toByteArray()
+    f.file.write(CryptoEnvelope.encrypt(f.key, previous.toString().toByteArray(), aad))
+
+    val snapshot = f.cache().snapshot(f.record)
+    assertEquals("confidential:base-usdc", asset(snapshot)["token"])
+    assertEquals("0", asset(snapshot)["observedAtoms"])
+    assertNull(asset(snapshot)["balanceAtoms"])
   }
 
   @Test
@@ -342,7 +361,7 @@ class OwnedConfidentialPortfolioTest {
     (snapshot["ownedAssets"] as List<Map<String, Any?>>).single()
 
   companion object {
-    private const val ASSET = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
+    private const val ASSET = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"
 
     private fun address(n: Long) = "0x" + n.toString(16).padStart(40, '0')
   }

@@ -25,7 +25,8 @@ function fixture() {
     balance: async () => ({
       available: "3000000",
       confidentialAddress: C,
-      assetId: "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+      assetId:
+        "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
       timestampMs: at,
       authenticated: true,
       operationScoped: false,
@@ -81,7 +82,7 @@ function receiptOnlyFixture() {
         tokens: {
           ["imt:" +
           "a".repeat(64) +
-          ":nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"]:
+          ":nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"]:
             "1000000",
         },
       },
@@ -168,7 +169,8 @@ function receiptCompatibilityFixture() {
     depositType: "CONFIDENTIAL_INTENTS",
     recipientType: "DESTINATION_CHAIN",
     refundType: "CONFIDENTIAL_INTENTS",
-    originAsset: "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
+    originAsset:
+      "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
     destinationAsset:
       "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
     recipient: R,
@@ -392,55 +394,20 @@ test("cashout receipt mode rejects unfresh recipients, failed routes and invalid
     await assert.rejects(gateway.status(request, true), /./, change);
   }
 });
-test("cashout route explicitly negotiates public receipt evidence without changing the body", async () => {
-  const f = receiptOnlyFixture();
+test("cashout-only legacy routes reject unsupported contracts without changing private-funding routes", async () => {
   const app = Fastify({ logger: false });
-  registerConfidentialCashoutRoutes(app, f.create());
+  registerConfidentialCashoutRoutes(app, receiptOnlyFixture().create());
   try {
-    const response = await app.inject({
-      method: "POST",
-      url: "/v1/earn/native/cashout/prepare",
-      headers: { "x-gizu-payout-proof": "destination-receipt-v1" },
-      payload: {
-        operationId: "cash_route",
-        recipient: R,
-        amountAtoms: "1000000",
-        signedData: { ...auth, signature: "secp256k1:" + "1".repeat(87) },
-      },
-    });
-    assert.equal(response.statusCode, 200);
-    assert.equal(response.headers["cache-control"], "no-store");
-    f.setRoute("SUCCESS");
-    const prepared = response.json();
-    const checked = await app.inject({
-      method: "POST",
-      url: "/v1/earn/native/cashout/status",
-      headers: { "x-gizu-payout-proof": "destination-receipt-v1" },
-      payload: {
-        signedData: { ...auth, signature: "secp256k1:" + "1".repeat(87) },
-        recoveryEnvelope: prepared.recoveryEnvelope,
-        submittedIntent: {
-          ...prepared.intent,
-          signature: "secp256k1:" + "1".repeat(87),
-        },
-      },
-    });
-    assert.equal(checked.statusCode, 200);
-    assert.equal(checked.json().verification, "destination-receipt-v1");
-    assert.equal(checked.json().status, "awaitingReceipt");
-    const legacy = await app.inject({
-      method: "POST",
-      url: "/v1/earn/native/cashout/status",
-      payload: {
-        signedData: { ...auth, signature: "secp256k1:" + "1".repeat(87) },
-        recoveryEnvelope: prepared.recoveryEnvelope,
-        submittedIntent: {
-          ...prepared.intent,
-          signature: "secp256k1:" + "1".repeat(87),
-        },
-      },
-    });
-    assert.equal(legacy.statusCode, 503);
+    for (const path of ["prepare", "status"]) {
+      const r = await app.inject({
+        method: "POST",
+        url: "/v1/earn/native/cashout/" + path,
+        payload: {},
+      });
+      assert.equal(r.statusCode, 400);
+      assert.equal(r.json().code, "UNSUPPORTED_CASHOUT_CONTRACT");
+      assert.equal(r.headers["cache-control"], "no-store");
+    }
   } finally {
     await app.close();
   }
@@ -493,7 +460,7 @@ test("cashout status survives process restart and requires exact authenticated p
     recipientType: "DESTINATION_CHAIN",
     refundType: "CONFIDENTIAL_INTENTS",
     originAsset: p.assetId,
-    destinationAsset: p.assetId,
+    destinationAsset: p.destinationAssetId,
     recipient: R,
     refundTo: C,
     amountInFormatted: "1",
@@ -557,7 +524,7 @@ test("one canonical receipt event cannot pay different equal-value children acro
     recipientType: "DESTINATION_CHAIN",
     refundType: "CONFIDENTIAL_INTENTS",
     originAsset: a.assetId,
-    destinationAsset: a.assetId,
+    destinationAsset: a.destinationAssetId,
     recipient: R,
     refundTo: C,
     amountInFormatted: "1",
@@ -621,7 +588,7 @@ test("cashout rejects non-finite authenticated history timestamps", async () => 
     recipientType: "DESTINATION_CHAIN",
     refundType: "CONFIDENTIAL_INTENTS",
     originAsset: p.assetId,
-    destinationAsset: p.assetId,
+    destinationAsset: p.destinationAssetId,
     recipient: R,
     refundTo: C,
     amountInFormatted: "1",

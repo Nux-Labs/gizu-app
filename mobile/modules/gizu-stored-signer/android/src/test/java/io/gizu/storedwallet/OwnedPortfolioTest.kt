@@ -219,6 +219,53 @@ class OwnedPortfolioTest {
   }
 
   @Test
+  fun publicUsdcReceiversAreObservedWithNoSwapAssetsAndInvalidateCachedZero() = runBlocking {
+    val f = Fixture()
+    val record = f.record(count = 0, chain = 0, recipients = 4)
+    val receiver = address(9_000_003)
+    val chains = listOf(8453, 42161, 43114)
+    val rpcs =
+      chains.associate { chain ->
+        chain.toLong() to
+          Rpc(chain.toLong()).apply {
+            latestOnly = true
+            held = BigInteger.ZERO
+          }
+      }
+    fun observer() =
+      NativeOwnedPortfolio(
+        file = { f.files.getOrPut(it) { File() } },
+        key = { f.key },
+        rpc = { rpcs[it] ?: f.rpcs.getValue(it) },
+        derivePublic = { _, index -> address(index.toLong() + 9_000_000) },
+        targets = { emptyList() },
+        clock = { f.now },
+        withdrawalRecipients = { chains.associateWith { setOf(3) } },
+      )
+
+    val first = rows(observer().read(record), "ownedAssets")
+    for (chain in chains) {
+      val token = fundingNetwork(chain).token
+      val row = first.single { it["chainId"] == chain.toLong() && it["token"] == token }
+      assertEquals("0", row["balanceAtoms"])
+      val rpc = rpcs.getValue(chain.toLong())
+      assertEquals(setOf(receiver), rpc.observedOwners.getValue(token))
+      assertFalse(fundingCandidate(3, chain))
+      rpc.held = BigInteger.valueOf(2_500_000)
+      rpc.head++
+      observer().invalidateTokens(record, chain.toLong(), setOf(token))
+    }
+    val updated = rows(observer().read(record), "ownedAssets")
+    for (chain in chains) {
+      val token = fundingNetwork(chain).token
+      val row = updated.single { it["chainId"] == chain.toLong() && it["token"] == token }
+      assertEquals("2500000", row["balanceAtoms"])
+      assertEquals("2500000", row["valueUsdcAtoms"])
+      assertEquals("0", row["fundingIncludedAtoms"])
+    }
+  }
+
+  @Test
   fun cachedDisplayReadsRetainAmountsWithoutAnyRpcCalls() = runBlocking {
     val f = Fixture()
     val record = f.record(count = 1, chain = 4663)

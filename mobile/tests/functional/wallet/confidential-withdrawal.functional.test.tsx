@@ -10,6 +10,14 @@ import type { ConfidentialWithdrawal } from "@/domain/wallet/confidentialWithdra
 import type { RootStackParamList } from "@/navigation/types";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
 import { deferred } from "../../support/renderApp";
+import { depositNetworks } from "@/domain/wallet/depositNetworks";
+import { fundingCapabilityService } from "@/services/wallet/fundingCapabilities";
+jest.mock("@/services/wallet/fundingCapabilities", () => ({
+  fundingCapabilityService: { withdrawalNetworks: jest.fn() },
+}));
+beforeEach(() =>
+  jest.mocked(fundingCapabilityService.withdrawalNetworks).mockResolvedValue(depositNetworks),
+);
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const walletId = "7aafcc2e-0891-4e31-a7d4-03780d7b4f12";
@@ -17,6 +25,8 @@ const address = "0x" + "1".repeat(40);
 function plan(): ConfidentialWithdrawal {
   return {
     walletId,
+    destinationChainId: 143,
+    destinationToken: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
     operationId: "cashout_1",
     revision: 1,
     amountAtoms: "10000000",
@@ -60,8 +70,8 @@ function setup(initial: ConfidentialWithdrawal | null = null, available = true) 
   portfolio.ownedAssets = [
     {
       assetId: "private-usdc",
-      chainId: 143,
-      token: "confidential:monad-usdc",
+      chainId: 8453,
+      token: "confidential:base-usdc",
       symbol: "USDC (private)",
       decimals: 6,
       balanceAtoms: "10000000",
@@ -109,7 +119,7 @@ test("chosen private debit receives an immutable distributed native review befor
   expect(await screen.findByText("10 USDC")).toBeVisible();
   await userEvent.type(screen.getByLabelText("Withdrawal amount in USDC"), "10");
   await userEvent.press(screen.getByRole("button", { name: "Review withdrawal" }));
-  expect(h.service.prepare).toHaveBeenCalledWith("10000000");
+  expect(h.service.prepare).toHaveBeenCalledWith("10000000", 143);
   expect(await screen.findByText("Receiving wallets · 2")).toBeVisible();
   expect(screen.getByText("Minimum received")).toBeVisible();
   expect(screen.getByText("9.8 USDC")).toBeVisible();
@@ -211,7 +221,7 @@ test("rejected preparation remains explicit and never invokes payout authorizati
 });
 test("unsupported native build has no actionable withdrawal", async () => {
   const h = setup(null, false);
-  expect(await screen.findByText("Requires an updated Android app.")).toBeVisible();
+  expect(await screen.findByText("Requires an updated app.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Review withdrawal" })).toBeNull();
   expect(h.service.prepare).not.toHaveBeenCalled();
 });
@@ -238,4 +248,49 @@ test("changing the wallet service clears an old busy operation and ignores its l
   expect(screen.getByRole("button", { name: "Review withdrawal" })).toBeEnabled();
   await act(async () => pending.resolve({ ...plan(), status: "unknown", canCancel: false }));
   expect(screen.queryByText("Confirmation needed")).toBeNull();
+});
+
+test.each([
+  ["Base", 8453],
+  ["Arbitrum", 42161],
+  ["Avalanche", 43114],
+] as const)(
+  "the reused picker sends the selected %s chain without adding authorization",
+  async (name, chain) => {
+    const h = setup();
+    await userEvent.type(await screen.findByLabelText("Withdrawal amount in USDC"), "10");
+    await userEvent.press(
+      await screen.findByRole("button", { name: "Network: Monad. Change network" }),
+    );
+    expect(screen.getAllByRole("radio")).toHaveLength(4);
+    await userEvent.press(screen.getByRole("radio", { name: `${name}, USDC` }));
+    expect(screen.getByLabelText("Withdrawal amount in USDC")).toHaveDisplayValue("10");
+    await userEvent.press(screen.getByRole("button", { name: "Review withdrawal" }));
+    expect(h.service.prepare).toHaveBeenCalledWith("10000000", chain);
+    expect(h.service.execute).not.toHaveBeenCalled();
+  },
+);
+test("saved Base withdrawal resumes through capability outage with its saved destination", async () => {
+  jest
+    .mocked(fundingCapabilityService.withdrawalNetworks)
+    .mockRejectedValue(new Error("Network availability unavailable"));
+  const saved = {
+    ...plan(),
+    destinationChainId: 8453 as const,
+    destinationToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    status: "unknown" as const,
+    canCancel: false,
+  };
+  const h = setup(saved);
+  expect(await screen.findByText("Private → Public · Base")).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Resume saved withdrawal" }));
+  expect(h.service.resume).toHaveBeenCalledWith(saved);
+  expect(h.service.prepare).not.toHaveBeenCalled();
+});
+test("empty capabilities block new starts only", async () => {
+  jest.mocked(fundingCapabilityService.withdrawalNetworks).mockResolvedValue([]);
+  const h = setup();
+  await userEvent.type(await screen.findByLabelText("Withdrawal amount in USDC"), "10");
+  expect(screen.getByRole("button", { name: "Review withdrawal" })).toBeDisabled();
+  expect(h.service.prepare).not.toHaveBeenCalled();
 });

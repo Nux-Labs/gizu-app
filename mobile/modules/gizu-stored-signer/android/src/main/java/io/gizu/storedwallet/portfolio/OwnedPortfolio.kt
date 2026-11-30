@@ -39,6 +39,7 @@ internal class NativeOwnedPortfolio(
   private val swapAssets: (WalletRecord) -> List<Pair<Long, String>> = { record ->
     targets(record).map { 4663L to it }
   },
+  private val withdrawalRecipients: (WalletRecord) -> Map<Int, Set<Int>> = { emptyMap() },
 ) {
   constructor(
     context: Context
@@ -49,10 +50,8 @@ internal class NativeOwnedPortfolio(
       NativePortfolioRpc(
         when (it) {
           1L -> "https://ethereum-rpc.publicnode.com"
-          143L -> "https://rpc.monad.xyz"
           4663L -> "https://rpc.mainnet.chain.robinhood.com"
-          8453L -> "https://mainnet.base.org"
-          else -> error("Unsupported portfolio chain")
+          else -> fundingNetwork(Math.toIntExact(it)).rpc
         }
       )
     },
@@ -68,6 +67,7 @@ internal class NativeOwnedPortfolio(
         .filter { it.chainId in SWAP_CHAINS }
         .map { it.chainId to it.token }
     },
+    withdrawalRecipients = { confidentialWithdrawalJournal(context, it).receivingIndices() },
   )
 
   private data class Group(
@@ -90,7 +90,7 @@ internal class NativeOwnedPortfolio(
   private fun groupKey(chain: Long, token: String) = "$chain:${token.lowercase()}"
 
   private fun isFundingToken(chain: Long, token: String) =
-    chain in setOf(143L, 8453L, 42161L) && token.equals(fundingNetwork(chain.toInt()).token, true)
+    chain in FUNDING_CHAINS && token.equals(fundingNetwork(chain.toInt()).token, true)
 
   private fun fundingOwners(record: WalletRecord, root: JSONObject, chain: Long): Set<String> =
     publicAccountIndices(record)
@@ -184,7 +184,7 @@ internal class NativeOwnedPortfolio(
 
   /** Invalidate affected assets only; old observations remain visible as stale. */
   fun invalidateTokens(record: WalletRecord, chain: Long, tokens: Set<String>) {
-    require(chain in SWAP_CHAINS && tokens.size <= 256)
+    require((chain in SWAP_CHAINS || chain in FUNDING_CHAINS) && tokens.size <= 256)
     val normalized = tokens.map(String::lowercase).toSet()
     require(normalized.all { it == "native" || it.matches(Regex("0x[0-9a-f]{40}")) })
     if (normalized.isEmpty()) return
@@ -233,7 +233,11 @@ internal class NativeOwnedPortfolio(
    */
   fun invalidateConfirmedFunding(record: WalletRecord, chain: Long, owner: String) {
     val token = fundingNetwork(chain.toInt()).token
-    if (chain !in SWAP_CHAINS) return
+    if (
+      chain !in SWAP_CHAINS ||
+        swapAssets(record).none { it.first == chain && it.second.equals(token, true) }
+    )
+      return
     val root = load(record)
     val id = groupKey(chain, token)
     val catalogue = owners(record, root)
@@ -303,6 +307,19 @@ internal class NativeOwnedPortfolio(
         chain in SWAP_CHAINS && token.matches(Regex("0x[0-9a-f]{40}"))
       } && swapTokens.groupBy { it.first }.values.all { it.size <= 256 }
     )
+    // Monad already observes every public receiving wallet in the primary USDC snapshot.
+    val receivers = withdrawalRecipients(record)
+    if (receivers.isNotEmpty()) {
+      val publicByIndex = publicAccountIndices(record).zip(public).toMap()
+      for ((chain, indices) in receivers) {
+        if (chain == 143 || indices.isEmpty()) continue
+        val network = fundingNetwork(chain)
+        val owners =
+          if ((chain.toLong() to network.token) in swapTokens) public
+          else indices.sorted().map { publicByIndex.getValue(it) }
+        groups.add(Group(chain.toLong(), network.token, "USDC", 6, owners))
+      }
+    }
     // Swap recipients derive one EVM address on every chain, so `public` owns them everywhere.
     for ((chain, token) in swapTokens) if (
       groups.none { it.chain == chain && it.token.equals(token, true) }
@@ -838,6 +855,7 @@ internal class NativeOwnedPortfolio(
   companion object {
     /** Chains this reader has an RPC for; swap ledger assets elsewhere are not observed here. */
     private val SWAP_CHAINS = setOf(1L, 143L, 4663L, 8453L)
+    private val FUNDING_CHAINS = NATIVE_FUNDING_CHAIN_IDS.map(Int::toLong).toSet()
     /** Token balances and native reads share one finality policy. */
     private val LATEST_CHAINS = TokenBalanceSync.LATEST_CHAINS
     private const val TTL = 30_000L

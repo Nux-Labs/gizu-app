@@ -23,7 +23,7 @@ import Foundation
     let credential = identity.credential
     identity.close()
     let screen = try await presentWalletUI()
-    screen.networkLabel = "GIZU · MONAD MAINNET"
+    screen.networkLabel = "GIZU · PRIVATE USDC"
     try await screen.confirm(
       "Check private withdrawal balance",
       "Authenticate read-only checks of your wallet's confidential USDC accounts. Gizu and the confidential provider receive those account identities. This does not authorize spending. You will review the withdrawal and confirm your passkey separately before signing."
@@ -80,9 +80,28 @@ import Foundation
       assertCanStart: { record in try assertCashoutCanStart(store: self.store, record: record) })
   }
   func prepareCashout(_ request: [String: Any]) async throws -> [String: Any] {
-    try require(Set(request.keys) == ["walletId", "amountAtoms"])
-    let engine = try await cashoutEngine(CashoutJSON.string(request, "walletId"))
-    return try await engine.prepare(amount: CashoutJSON.string(request, "amountAtoms"))
+    try require(Set(request.keys) == ["walletId", "amountAtoms", "destinationChainId"])
+    let wallet = try CashoutJSON.string(request, "walletId")
+    let amount = try CashoutJSON.string(request, "amountAtoms")
+    guard let chain = Int(exactly: try CashoutJSON.uint(request, "destinationChainId")) else {
+      throw WalletFailure.invalid
+    }
+    _ = try fundingUsdc(chain)
+    let journal = try cashoutJournal(wallet)
+    if let active = try journal.active() {
+      try require(
+        active.plan.proposal.destinationChainId == chain
+          && active.plan.proposal.amountAtoms == amount)
+    } else {
+      let (status, body) = await StoredSwapHTTP.execute(
+        "GET", "https://api.gizu.io/v1/funding/capabilities", nil)
+      let enabled = try FundingCapabilities.enabledChains(
+        status: status, body: body, requiresWithdrawal: true)
+      try require(enabled.contains(chain))
+    }
+    let engine = try await cashoutEngine(wallet)
+    try require(engine.journal.generation == journal.generation)
+    return try await engine.prepare(amount: amount, destinationChainId: chain)
   }
   func executeCashout(_ request: [String: Any], resume: Bool = false) async throws -> [String: Any]
   {

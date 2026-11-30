@@ -11,7 +11,9 @@ internal struct MainnetPortfolio {
   var clock: () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }
 
   /// Runs off the main actor; secrets are released before the first network request.
-  func read(store: WalletStorage, forceRefresh: Bool = false) async throws -> [String: Any] {
+  func read(store: WalletStorage, forceRefresh: Bool = false, observeReceivers: Bool = true)
+    async throws -> [String: Any]
+  {
     let record = try store.load()
     let walletId = record.id
     let registry = record.roleRegistry
@@ -27,50 +29,45 @@ internal struct MainnetPortfolio {
     }
     try saved.portfolio.rememberActive(saved, gateway: "https://api.gizu.io")
     let cache = FundingPortfolioCache(store: store, walletId: walletId, generation: generation)
-    let snapshots = try await withThrowingTaskGroup(of: (Int, FundingNetworkSnapshot).self) {
-      group in
-      for chain in [143, 8453, 42161, 43114] {
-        let selected = accounts.filter { chain == 143 || $0.accountIndex == 1 }
+    let fundingChains = FundingCapabilities.chainIds
+    let receivingAccounts = observeReceivers ? accounts.filter { $0.accountIndex >= 3 } : []
+    let snapshots = try await withThrowingTaskGroup(
+      of: (Int, Bool, FundingNetworkSnapshot).self
+    ) { group in
+      for chain in fundingChains {
+        let selected = chain == 143 ? accounts : accounts.filter { $0.accountIndex == 1 }
         group.addTask {
-          try Task.checkCancellation()
-          let old = try? cache.load(chain: chain)
-          if let old, !forceRefresh, !old.invalidated, clock() >= old.checkedAt,
-            clock() - old.checkedAt < 30_000,
-            selected.allSatisfy({ old.balances[$0.address.lowercased()] != nil })
-          {
-            return (chain, old)
-          }
-          do {
-            let (observations, state) = try await readObservations(chain: chain, accounts: selected)
-            let snapshot = FundingNetworkSnapshot(
-              balances: Dictionary(
-                uniqueKeysWithValues: observations.map {
-                  ($0.account.address.lowercased(), $0.balanceAtoms!)
-                }),
-              checkedAt: state.checkedAt, block: state.block)
-            try Task.checkCancellation()
-            try cache.save(snapshot, chain: chain)
-            return (chain, snapshot)
-          } catch is CancellationError { throw CancellationError() } catch {
-            let unavailable = FundingNetworkSnapshot(
-              balances: old?.balances ?? [:], checkedAt: old?.checkedAt ?? 0,
-              block: old?.block ?? "0x0", invalidated: true)
-            // A failed forced refresh cannot leave a previously fresh disk cache spendable.
-            try? cache.save(unavailable, chain: chain)
-            return (chain, unavailable)
+          (
+            chain, false,
+            try await networkSnapshot(
+              chain: chain, accounts: selected, cache: cache, forceRefresh: forceRefresh)
+          )
+        }
+        if chain != 143 && !receivingAccounts.isEmpty {
+          // Account 1 stays independently observable even when the recipient scan times out.
+          group.addTask {
+            (
+              chain, true,
+              try await networkSnapshot(
+                chain: chain, accounts: receivingAccounts, cache: cache,
+                forceRefresh: forceRefresh, receivers: true)
+            )
           }
         }
       }
-      var result = [Int: FundingNetworkSnapshot]()
-      for try await (chain, snapshot) in group { result[chain] = snapshot }
-      return result
+      var funding: [Int: FundingNetworkSnapshot] = [:]
+      var receivers: [Int: FundingNetworkSnapshot] = [:]
+      for try await (chain, receiving, snapshot) in group {
+        if receiving { receivers[chain] = snapshot } else { funding[chain] = snapshot }
+      }
+      return (funding: funding, receivers: receivers)
     }
     try Task.checkCancellation()
     // A wallet restore/replacement during a slow RPC cannot publish the old generation.
     let current = try store.load()
     defer { current.close() }
     try require(current.id == walletId && current.journalId == generation)
-    let monad = snapshots[143]!
+    let monad = snapshots.funding[143]!
     let complete =
       !monad.invalidated && accounts.allSatisfy { monad.balances[$0.address.lowercased()] != nil }
     var value = try buildPublicPortfolio(
@@ -83,8 +80,8 @@ internal struct MainnetPortfolio {
         stale: !complete, syncPending: !complete)
     ).publicValue
     let funding = try fundingPortfolio(
-      [143, 8453, 42161, 43114].flatMap { chain in
-        let snapshot = snapshots[chain]!
+      fundingChains.flatMap { chain in
+        let snapshot = snapshots.funding[chain]!
         return accounts.filter { chain == 143 ? $0.accountIndex != 0 : $0.accountIndex == 1 }.map {
           account in
           FundingObservation(
@@ -104,18 +101,36 @@ internal struct MainnetPortfolio {
       forceRefresh: forceRefresh)
     let privateAtoms = privateSnapshot.balances[privateAddress.lowercased()]
     let privateComplete = !privateSnapshot.invalidated && privateAtoms != nil
+    let receiverAssets = try fundingChains.flatMap { chain -> [[String: Any]] in
+      guard let snapshot = snapshots.receivers[chain] else { return [] }
+      let token = try fundingUsdc(chain)
+      return receivingAccounts.compactMap { account in
+        let observed = snapshot.balances[account.address.lowercased()]
+        guard observed != "0" else { return nil }
+        let complete = !snapshot.invalidated && observed != nil
+        return [
+          "assetId": "\(chain):\(token):\(account.address.lowercased())",
+          "chainId": chain, "token": token, "symbol": "USDC", "decimals": 6,
+          "owner": account.address, "observedAtoms": observed ?? "0",
+          "balanceAtoms": complete ? observed! as Any : NSNull(),
+          "valueUsdcAtoms": complete ? observed! as Any : NSNull(),
+          "valuationUnavailable": !complete, "complete": complete,
+          "stale": !complete, "checkedAt": observed == nil ? 0 : snapshot.checkedAt,
+        ]
+      }
+    }
     value["ownedAssets"] = [
       [
-        "assetId": "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx",
-        "chainId": 143, "token": "confidential:monad-usdc", "symbol": "USDC (private)",
-        "decimals": 6, "owner": privateAddress,
+          "assetId": ConfidentialBalance.assetId,
+          "chainId": 8453, "token": "confidential:base-usdc", "symbol": "USDC (private)",
+          "decimals": 6, "owner": privateAddress,
         "observedAtoms": privateAtoms ?? "0",
         "balanceAtoms": privateComplete ? privateAtoms! as Any : NSNull(),
         "valueUsdcAtoms": privateComplete ? privateAtoms! as Any : NSNull(),
         "valuationUnavailable": !privateComplete, "complete": privateComplete,
         "stale": !privateComplete, "checkedAt": privateSnapshot.checkedAt,
       ]
-    ]
+      ] + receiverAssets
     value["confidentialKnownAtoms"] = privateAtoms ?? "0"
     value["confidentialComplete"] = privateComplete
     value["confidentialStale"] = !privateComplete
@@ -127,15 +142,51 @@ internal struct MainnetPortfolio {
     return value
   }
 
+  private func networkSnapshot(
+    chain: Int, accounts: [PortfolioAccount], cache: FundingPortfolioCache,
+    forceRefresh: Bool, receivers: Bool = false
+  ) async throws -> FundingNetworkSnapshot {
+    try Task.checkCancellation()
+    let old = try? cache.load(chain: chain, receivers: receivers)
+    if let old, !forceRefresh, !old.invalidated, clock() >= old.checkedAt,
+      clock() - old.checkedAt < 30_000,
+      accounts.allSatisfy({ old.balances[$0.address.lowercased()] != nil })
+    {
+      return old
+    }
+    do {
+      let (observations, state) = try await readObservations(chain: chain, accounts: accounts)
+      let snapshot = FundingNetworkSnapshot(
+        balances: Dictionary(
+          uniqueKeysWithValues: observations.map {
+            ($0.account.address.lowercased(), $0.balanceAtoms!)
+          }),
+        checkedAt: state.checkedAt, block: state.block)
+      try Task.checkCancellation()
+      try cache.save(snapshot, chain: chain, receivers: receivers)
+      return snapshot
+    } catch is CancellationError { throw CancellationError() } catch {
+      let unavailable = FundingNetworkSnapshot(
+        balances: old?.balances ?? [:], checkedAt: old?.checkedAt ?? 0,
+        block: old?.block ?? "0x0", invalidated: true)
+      // A failed forced refresh cannot leave a previously fresh disk cache spendable.
+      try? cache.save(unavailable, chain: chain, receivers: receivers)
+      return unavailable
+    }
+  }
+
   private func privateObservation(
     store: WalletStorage, cache: FundingPortfolioCache,
     walletId: String, generation: String, address: String, forceRefresh: Bool
   ) async throws -> FundingNetworkSnapshot {
-    let old = try? cache.load(chain: 0)
+    let asset = ConfidentialBalance.assetId
+    let cached = try? cache.load(chain: 0)
+    // The prior untagged observation described a different confidential asset.
+    let old = cached?.block == asset ? cached : nil
     guard let privateBalance else {
       return FundingNetworkSnapshot(
         balances: old?.balances ?? [:], checkedAt: old?.checkedAt ?? 0,
-        block: "private", invalidated: true)
+        block: asset, invalidated: true)
     }
     do {
       try await privateReadAuthority()
@@ -151,13 +202,13 @@ internal struct MainnetPortfolio {
       try require(current.id == walletId && current.journalId == generation && current.verified)
       let snapshot = FundingNetworkSnapshot(
         balances: [address.lowercased(): observation["available"] as! String],
-        checkedAt: UInt64(observation["timestampMs"] as! Int64), block: "private")
+        checkedAt: UInt64(observation["timestampMs"] as! Int64), block: asset)
       try cache.save(snapshot, chain: 0)
       return snapshot
     } catch is CancellationError { throw CancellationError() } catch {
       let stale = FundingNetworkSnapshot(
         balances: old?.balances ?? [:], checkedAt: old?.checkedAt ?? 0,
-        block: "private", invalidated: true)
+        block: asset, invalidated: true)
       try? cache.save(stale, chain: 0)
       return stale
     }
@@ -198,14 +249,7 @@ internal struct MainnetPortfolio {
     } else if chain == 143 {
       upstream = rpc
     } else {
-      let network: NativeMainnetPortfolioRPC.Network
-      switch chain {
-      case 8453: network = .base
-      case 42161: network = .arbitrum
-      case 43114: network = .avalanche
-      default: throw WalletFailure.invalid
-      }
-      upstream = NativeMainnetPortfolioRPC(network: network)
+      upstream = try NativeMainnetPortfolioRPC(network: .funding(chain))
     }
     let transport = BudgetedPortfolioRPC(upstream: upstream)
     let header = try await transport.calls([
@@ -282,12 +326,21 @@ internal struct MainnetPortfolio {
     defer { record.close() }
     let cache = FundingPortfolioCache(
       store: store, walletId: record.id, generation: record.journalId)
-    for chain in [0, 143, 8453, 42161, 43114] {
-      if var old = try cache.load(chain: chain) {
-        old.invalidated = true
-        try cache.save(old, chain: chain)
-      }
+    try cache.invalidate(chain: 0)
+    for chain in FundingCapabilities.chainIds {
+      try cache.invalidate(chain: chain)
+      if chain != 143 { try cache.invalidate(chain: chain, receivers: true) }
     }
+  }
+
+  static func invalidateCashout(store: WalletStorage, record: WalletRecord, destinationChainId: Int)
+    throws
+  {
+    _ = try fundingUsdc(destinationChainId)
+    let cache = FundingPortfolioCache(
+      store: store, walletId: record.id, generation: record.journalId)
+    try cache.invalidate(chain: destinationChainId, receivers: destinationChainId != 143)
+    try cache.invalidate(chain: 0)
   }
 
   /// Only after durable native verification of settlement from this exact public source.

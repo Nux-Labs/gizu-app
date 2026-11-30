@@ -613,7 +613,7 @@ test("return rejects unsafe state but accepts a feasible monotone fee envelope",
 });
 import { robinhoodExitPrice } from "../../../src/adapters/earn/robinhood-exit-planner.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
 test("fresh relative USDG/USDC pricing rounds upward and rejects stale, duplicated or changed registry entries", () => {
@@ -627,10 +627,10 @@ test("fresh relative USDG/USDC pricing rounds upward and rejects stale, duplicat
       priceUpdatedAt: new Date(now).toISOString(),
     },
     {
-      assetId: monadUsdcAssetId,
-      blockchain: "monad",
+      assetId: privateUsdcAssetId,
+      blockchain: "base",
       decimals: 6,
-      contractAddress: "0x754704Bc059F8C67012fEd69BC8A327a5aafb603",
+      contractAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
       price: 0.999999,
       priceUpdatedAt: new Date(now).toISOString(),
     },

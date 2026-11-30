@@ -7,7 +7,7 @@ import {
 } from "../../../src/adapters/earn/exit-snapshot.ts";
 import type { ExitSnapshotProviders } from "../../../src/adapters/earn/exit-snapshot.ts";
 import {
-  monadUsdcAssetId,
+  privateUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../../../src/adapters/aurora/assets.ts";
 const now = Date.parse("2026-09-30T10:00:00Z"),
@@ -25,10 +25,10 @@ function prices() {
         priceUpdatedAt: new Date(now).toISOString(),
       },
       {
-        assetId: monadUsdcAssetId,
-        blockchain: "monad",
+        assetId: privateUsdcAssetId,
+        blockchain: "base",
         decimals: 6,
-        contractAddress: "0x754704Bc059F8C67012fEd69BC8A327a5aafb603",
+        contractAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         price: "1",
         priceUpdatedAt: new Date(now).toISOString(),
       },
@@ -211,6 +211,16 @@ test("captured credential-free production metadata and actual67second timestamp 
       new URL("../../fixtures/earn-exit-tokens-public.json", import.meta.url),
       "utf8",
     ),
+  );
+  registry.tokens = registry.tokens.map((row: any) =>
+    row.blockchain === "monad"
+      ? {
+          ...row,
+          assetId: privateUsdcAssetId,
+          blockchain: "base",
+          contractAddress: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        }
+      : row,
   );
   const observed = Date.parse(registry.responseDate),
     base = await providers().read(request),

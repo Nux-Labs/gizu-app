@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 const T0: u64 = 1_790_300_000_000;
 const ENTROPY: [u8; 32] = [7; 32];
 const GATEWAY: &str = "https://gateway.test";
-const SRC: &str = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+const SRC: &str = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
 const DST: &str = "nep141:hood-0x5fc5360d0400a0fd4f2af552add042d716f1d168.omft.near";
 const BASE_DST: &str = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
 /// GOOGLc, the deepest Base market in the shared list.
@@ -164,7 +164,7 @@ impl World {
         let ok = |v: Value| (200, v.to_string());
         match path.as_str() {
             "/v1/swap/aurora/tokens" => ok(json!({"tokens": [
-                {"assetId": SRC, "blockchain": "monad", "symbol": "USDC", "decimals": 6, "contractAddress": format!("{MONAD_USDC:#x}")},
+                {"assetId": MONAD_USDC_ASSET, "blockchain": "monad", "symbol": "USDC", "decimals": 6, "contractAddress": format!("{MONAD_USDC:#x}")},
                 {"assetId": "nep141:eth-usdc", "blockchain": "eth", "symbol": "USDC", "decimals": 6, "contractAddress": format!("{MONAD_USDC:#x}")},
                 {"assetId": DST, "blockchain": "hood", "symbol": "USDG", "decimals": 6, "contractAddress": format!("{ROBINHOOD_USDG:#x}")},
                 {"assetId": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near", "blockchain":"arb", "decimals":6, "contractAddress":format!("{ARBITRUM_USDC:#x}")},
@@ -3558,19 +3558,12 @@ fn capped_private_payout_rejects_noncanonical_registry_asset() {
         };
         let (status, response) = World::new().handle(&url, body.as_deref(), T0);
         let mut registry: Value = serde_json::from_str(&response).unwrap();
-        registry["tokens"][0]["assetId"] = json!("nep141:another-private-token");
+        registry["tokens"][4]["assetId"] = json!("nep141:another-private-token");
         let result = op.on_response(id, status, registry.to_string(), T0);
-        if capped {
-            assert!(
-                result.is_err(),
-                "the combined pool must remain canonical USDC"
-            );
-        } else {
-            assert!(
-                result.is_ok(),
-                "legacy uncapped registry behavior is preserved"
-            );
-        }
+        assert!(
+            result.is_err(),
+            "private spending always requires canonical Base USDC"
+        );
     }
 }
 
@@ -4121,7 +4114,7 @@ fn avalanche_registry_uses_exact_active_origin_despite_deprecated_alias() {
             v => panic!("{v:?}"),
         };
         let mut tokens = vec![
-            json!({"assetId":SRC,"blockchain":"monad","decimals":6,"contractAddress":MONAD_USDC}),
+            json!({"assetId":SRC,"blockchain":"base","decimals":6,"contractAddress":BASE_USDC}),
             json!({"assetId":"nep245:v2_1.omni.hot.tg:43114_3atVJH3r5c4GqiSYmg9fECvjc47o","blockchain":"avax","decimals":6,"contractAddress":AVALANCHE_USDC}),
         ];
         if active {
@@ -4424,4 +4417,93 @@ fn avalanche_fee_requote_preserves_approved_limits_and_cannot_reuse_changed_term
     assert!(!e.within_funding_review().unwrap());
     assert!(e.m.data.signed_operation.is_none());
     assert!(matches!(e.m.step, Step::FundingQuote { attempt: 1 }));
+}
+
+#[test]
+fn retired_private_asset_state_is_rejected_without_relabeling_saved_authority() {
+    let op = start_plan(json!({"kind":"confidentialPayout", "target":AMZN.to_checksum(None),"recipientIndices":[3],"weights":[1],"amountAtoms":"1000000"}).to_string());
+    let SwapStep::Request { id, url, body, .. } = op.next_step(T0).unwrap() else {
+        panic!("registry");
+    };
+    let (status, response) = World::new().handle(&url, body.as_deref(), T0);
+    op.on_response(id, status, response, T0).unwrap();
+    let mut saved: Value = serde_json::from_str(&op.export_state().unwrap()).unwrap();
+    assert!(SwapOperation::restore(saved.to_string(), GATEWAY.into()).is_ok());
+    saved["data"]["sourceAsset"] = json!(MONAD_USDC_ASSET);
+    assert!(SwapOperation::restore(saved.to_string(), GATEWAY.into()).is_err());
+}
+
+/// Synthetic native recovery fixtures, generated through the real signer/state transitions.
+/// Explicit invocation only; never a provider-funded or live signed execution.
+#[test]
+#[ignore = "explicit native recovery fixture generation"]
+fn export_base_private_native_recovery_fixtures() {
+    let directory = std::path::PathBuf::from(
+        std::env::var("GIZU_TEST_FIXTURE_DIR").expect("fixture output directory"),
+    );
+    std::fs::create_dir_all(&directory).unwrap();
+    let write = |name: &str, op: &SwapOperation| {
+        let state = op.export_state().unwrap();
+        assert!(SwapOperation::restore(state.clone(), GATEWAY.into()).is_ok());
+        std::fs::write(directory.join(name), state).unwrap();
+    };
+    let op = SwapOperation::start(funding_plan(143), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
+    let (mut world, mut now) = (World::new(), T0);
+    world.defer_public_credit = true;
+    world.credit = U256::from(50_000_000u64);
+    review(&op, &mut world, &mut now);
+    op.approve(now).unwrap();
+    assert_eq!(drive(&op, &mut world, &mut now), SwapStep::Finished);
+    assert_eq!(
+        serde_json::from_str::<Value>(&op.public_status()).unwrap()["creditedAtoms"],
+        "1996980"
+    );
+    write("base-private-fund-only-complete.json", &op);
+    let (signed, prepared) = avalanche_signed_fixture();
+    write("base-private-avalanche-synthetic-signed.json", &signed);
+    let saved = signed.export_state().unwrap();
+    let receipts = crate::source_permit::tests::receipts(&prepared);
+    let failed = SwapOperation::restore(saved.clone(), GATEWAY.into()).unwrap();
+    let SwapStep::Request { id, .. } = failed.next_step(T0).unwrap() else {
+        panic!("receipt");
+    };
+    let mut failed_receipts = receipts.clone();
+    let mut event = failed_receipts["receipts"][1]["logs"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let mut data = evm::hex_bytes(event["data"].as_str().unwrap()).unwrap();
+    data[32..64].fill(0);
+    event["data"] = json!(alloy_primitives::hex::encode_prefixed(data));
+    failed_receipts["receipts"][1]["logs"] = json!([event]);
+    failed
+        .on_response(id, 200, failed_receipts.to_string(), T0)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.public_status()).unwrap()["sourceReverted"],
+        true
+    );
+    write("base-private-avalanche-synthetic-reverted.json", &failed);
+    let completed = SwapOperation::restore(saved, GATEWAY.into()).unwrap();
+    let SwapStep::Request { id, .. } = completed.next_step(T0).unwrap() else {
+        panic!("receipt");
+    };
+    completed
+        .on_response(id, 200, receipts.to_string(), T0)
+        .unwrap();
+    let (mut world, mut now) = (World::new(), T0 + 20_000);
+    completed.unlock(ENTROPY.to_vec(), now).unwrap();
+    world.credit = U256::from(58_976_577u64);
+    world.credit_ready_ms = Some(0);
+    assert_eq!(drive(&completed, &mut world, &mut now), SwapStep::Finished);
+    assert_eq!(
+        serde_json::from_str::<Value>(&completed.public_status()).unwrap()["creditedAtoms"],
+        "8976577"
+    );
+    write(
+        "base-private-avalanche-synthetic-completed.json",
+        &completed,
+    );
 }

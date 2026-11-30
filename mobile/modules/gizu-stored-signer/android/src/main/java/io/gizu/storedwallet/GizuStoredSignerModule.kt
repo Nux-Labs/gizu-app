@@ -448,6 +448,7 @@ class GizuStoredSignerModule : Module() {
         mapOf(
           "contractVersion" to 1,
           "confidentialWithdrawals" to eligible(appContext.currentActivity),
+          "confidentialWithdrawalContractVersion" to CONFIDENTIAL_WITHDRAWAL_CONTRACT_VERSION,
           "confidentialSaleProceeds" to eligible(appContext.currentActivity),
           "available" to eligible(appContext.currentActivity),
           "walletStorage" to eligible(appContext.currentActivity),
@@ -2455,12 +2456,17 @@ class GizuStoredSignerModule : Module() {
     }
     AsyncFunction("prepareConfidentialWithdrawal") { request: Map<String, Any?>, promise: Promise ->
       runCeremony(promise, timeoutMs = 900_000L) { activity, store ->
-        check(request.keys == setOf("walletId", "amountAtoms"))
+        check(request.keys == setOf("walletId", "amountAtoms", "destinationChainId"))
         val wallet = request["walletId"] as? String ?: error("Missing wallet")
+        val amount = request["amountAtoms"] as? String ?: error("Missing exact amount")
+        val chain =
+          request["destinationChainId"] as? Number ?: error("Missing withdrawal destination")
+        val destination = chain.toInt()
+        check(chain.toDouble() == destination.toDouble())
+        fundingNetwork(destination)
         ensurePrivateReadPermission(activity, store, wallet)
         withContext(Dispatchers.IO) {
-          cashoutEngine(activity, store, wallet)
-            .prepare(request["amountAtoms"] as? String ?: error("Missing exact amount"))
+          cashoutEngine(activity, store, wallet).prepare(amount, destination)
         }
       }
     }
@@ -3616,12 +3622,15 @@ class GizuStoredSignerModule : Module() {
           .ownedTargets(record)
       },
       { record -> assertCashoutCanStart(activity, record) },
-      { record, addresses ->
-        io.gizu.storedwallet.swap.MainnetPortfolio(activity).invalidate(record)
+      { record, addresses, destination ->
+        io.gizu.storedwallet.swap
+          .MainnetPortfolio(activity)
+          .invalidateWithdrawal(record, destination)
         io.gizu.storedwallet.portfolio
           .NativeOwnedConfidentialPortfolio(activity)
           .invalidateSources(record, addresses)
       },
+      ::requireWithdrawalDestinationAvailable,
     )
   }
 

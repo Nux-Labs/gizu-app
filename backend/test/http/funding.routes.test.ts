@@ -44,6 +44,7 @@ test("rollout capabilities default to Monad and disabled new starts preserve sig
   });
   assert.deepEqual(capabilities.json(), {
     fundingContractVersion: 2,
+    confidentialWithdrawalContractVersion: 2,
     fundingChainIds: [143],
   });
   const payload = {
@@ -315,6 +316,7 @@ test("contract 3 negotiates Avalanche without changing legacy capabilities", asy
   });
   assert.deepEqual(legacy.json(), {
     fundingContractVersion: 2,
+    confidentialWithdrawalContractVersion: 2,
     fundingChainIds: [143, 8453, 42161],
   });
   const modern = await app.inject({
@@ -324,6 +326,7 @@ test("contract 3 negotiates Avalanche without changing legacy capabilities", asy
   });
   assert.deepEqual(modern.json(), {
     fundingContractVersion: 3,
+    confidentialWithdrawalContractVersion: 2,
     fundingChainIds: [143, 8453, 42161, 43114],
     fundingTransports: {
       143: "pimlico-7702",
@@ -436,6 +439,7 @@ test("Avalanche starts require the new exact budget schema while disabled signed
   });
   assert.deepEqual(cap.json(), {
     fundingContractVersion: 3,
+    confidentialWithdrawalContractVersion: 2,
     fundingChainIds: [143],
     fundingTransports: { 143: "pimlico-7702" },
   });

@@ -1,3 +1,5 @@
+import { isFundingChain } from "@/domain/wallet/fundingNetworks";
+import type { FundingChainId } from "@/domain/wallet/storedSigner";
 import {
   parseConfidentialWithdrawal,
   type ConfidentialWithdrawal,
@@ -10,6 +12,7 @@ export interface ConfidentialWithdrawalBridge {
   prepareConfidentialWithdrawal(request: {
     walletId: string;
     amountAtoms: string;
+    destinationChainId: FundingChainId;
   }): Promise<unknown>;
   executeConfidentialWithdrawal(request: Request & { revision: number }): Promise<unknown>;
   resumeConfidentialWithdrawal(request: Request): Promise<unknown>;
@@ -40,6 +43,8 @@ export function createConfidentialWithdrawalService(
         !result ||
         (previous &&
           (result.operationId !== previous.operationId ||
+            result.destinationChainId !== previous.destinationChainId ||
+            result.destinationToken !== previous.destinationToken ||
             result.amountAtoms !== previous.amountAtoms ||
             result.walletCount !== previous.walletCount ||
             result.weightsBps.join() !== previous.weightsBps.join()))
@@ -60,13 +65,15 @@ export function createConfidentialWithdrawalService(
         walletId,
       );
     },
-    async prepare(amountAtoms) {
+    async prepare(amountAtoms, destinationChainId) {
+      if (!isFundingChain(destinationChainId)) throw new Error("Unsupported withdrawal network.");
       if (!/^[1-9][0-9]{0,19}$/.test(amountAtoms) || BigInt(amountAtoms) > 18446744073709551615n)
         throw new Error("Invalid private withdrawal amount.");
       const result = await perform((native) =>
-        native.prepareConfidentialWithdrawal({ walletId, amountAtoms }),
+        native.prepareConfidentialWithdrawal({ walletId, amountAtoms, destinationChainId }),
       );
-      if (result.amountAtoms !== amountAtoms) throw new Error("Native withdrawal amount changed.");
+      if (result.amountAtoms !== amountAtoms || result.destinationChainId !== destinationChainId)
+        throw new Error("Native withdrawal amount changed.");
       return result;
     },
     execute: (plan) =>

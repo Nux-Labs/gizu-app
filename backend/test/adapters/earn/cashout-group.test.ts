@@ -5,9 +5,10 @@ import { OperationCoordinator } from "../../../src/adapters/earn/operation-coord
 const C = "0x" + "1".repeat(40),
   D = "0x" + "3".repeat(40),
   R = "0x" + "2".repeat(40);
-const asset = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+const asset =
+  "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
 const at = Date.parse("2026-11-05T12:00:00Z");
-function fixture() {
+function fixture(destinationChainId = 143) {
   const commitments = new Map<string, string>();
   const coordination = new OperationCoordinator(
     {
@@ -88,13 +89,19 @@ function fixture() {
   };
   const create = () =>
     new ConfidentialCashoutGateway(
-      { recoveryKey: "ab".repeat(32), coordination },
+      {
+        recoveryKey: "ab".repeat(32),
+        coordination,
+        fundingChainIds: [143, 8453, 42161, 43114],
+      },
       providers,
       () => clock,
     );
   const group = {
     plan: {
       proposal: {
+        version: 2,
+        destinationChainId,
         operationId: "cash_group",
         amountAtoms: "3000000",
         sources: [
@@ -519,4 +526,109 @@ test("one private nonce cannot represent two signed children in the same source"
     f.create().groupStatus(request),
     /Duplicate signed child nonce/,
   );
+});
+
+test("chain_changes_group_identity and unsupported_destination_rejected", async () => {
+  const { cashoutGroup, cashoutGroupId } =
+    await import("../../../src/adapters/earn/cashout-group.ts");
+  const ids = new Set<string>();
+  for (const destinationChainId of [143, 8453, 42161, 43114]) {
+    const g = fixture().group;
+    Object.assign(g.plan.proposal, { version: 2, destinationChainId });
+    ids.add(cashoutGroupId(cashoutGroup(g)));
+  }
+  assert.equal(ids.size, 4);
+  const invalid = fixture().group;
+  Object.assign(invalid.plan.proposal, { version: 2, destinationChainId: 1 });
+  assert.throws(() => cashoutGroup(invalid));
+});
+
+test("every admitted cashout domain binds its native USDC and keeps private Base origin", async () => {
+  const tokens = {
+    143: "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+    8453: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    42161: "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    43114: "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+  };
+  for (const chain of [143, 8453, 42161, 43114] as const) {
+    const f = fixture(chain);
+    const a = await f.prepare(0),
+      b = await f.prepare(1);
+    assert.equal(a.destinationChainId, chain);
+    assert.equal(a.destinationToken.toLowerCase(), tokens[chain]);
+    assert.equal(a.quoteRequest.originAsset, asset);
+    const request = f.request([a, b]);
+    request.destinationTransactionHashes = [[f.add("1", "3000000")]];
+    assert.equal((await f.create().groupStatus(request)).status, "paid");
+    f.group.plan.proposal.destinationChainId = chain === 143 ? 8453 : 143;
+    await assert.rejects(f.create().groupStatus(request));
+  }
+});
+
+test("v2 group encoders agree with the native host fixture", async () => {
+  const { cashoutGroup, cashoutGroupId } =
+    await import("../../../src/adapters/earn/cashout-group.ts");
+  assert.equal(
+    cashoutGroupId(cashoutGroup(fixture(143).group)),
+    "71c268aa360824df760921b8243fc94f4c84a5fb08a31282be89e16d9bda93ea",
+  );
+  assert.equal(
+    cashoutGroupId(cashoutGroup(fixture(8453).group)),
+    "333e27c7eb9e094707adb3cc4f160ec749d13f81a36075983604e95ccd8d4e88",
+  );
+});
+test("disabled admission blocks prepare but preserves saved sealed reconciliation", async () => {
+  const f = fixture(8453),
+    a = await f.prepare(0),
+    b = await f.prepare(1),
+    request = f.request([a, b]);
+  const gateway = new ConfidentialCashoutGateway(
+    {
+      recoveryKey: "ab".repeat(32),
+      coordination: f.coordination,
+      fundingChainIds: [143],
+    },
+    f.providers,
+    () => at,
+  );
+  await assert.rejects(
+    gateway.prepareGroup({
+      group: f.group,
+      childIndex: 0,
+      signedData: { owner: C },
+    }),
+    /not enabled/,
+  );
+  assert.equal((await gateway.groupStatus(request)).status, "awaitingReceipt");
+  const refreshed = await gateway.prepareGroup({
+    group: f.group,
+    childIndex: 1,
+    signedData: { owner: D },
+    anchor: a.recoveryEnvelope,
+  });
+  assert.equal(refreshed.destinationChainId, 8453);
+  const changed = structuredClone(f.group);
+  changed.plan.proposal.operationId = "other";
+  await assert.rejects(
+    gateway.prepareGroup({
+      group: changed,
+      childIndex: 1,
+      signedData: { owner: D },
+      anchor: a.recoveryEnvelope,
+    }),
+  );
+});
+
+test("saved group anchor qualifies an untouched receiving slot after disable without borrowing its baseline",async()=>{
+  const f=fixture(8453),R2="0x"+"4".repeat(40);
+  f.group.plan.proposal.recipientIndices=[3,4];f.group.plan.proposal.weightsBps=[5000,5000];f.group.recipients=[R,R2];
+  f.group.plan.children=[{source:0,slot:0,amountAtoms:"1000000"},{source:1,slot:0,amountAtoms:"500000"},{source:1,slot:1,amountAtoms:"1500000"}];
+  let occupied=false;
+  f.providers.reference=async(recipient?: string)=>({referenceBlock:recipient===R2?"200":"100",referenceHash:"0x"+(recipient===R2?"d":"a").repeat(64),initialDestinationAtoms:occupied&&recipient===R2?"1":"0"});
+  const anchor=await f.prepare(0);
+  const disabled=new ConfidentialCashoutGateway({recoveryKey:"ab".repeat(32),coordination:f.coordination,fundingChainIds:[143]},f.providers,()=>at);
+  const newSlot=await disabled.prepareGroup({group:f.group,childIndex:2,signedData:{owner:D},anchor:anchor.recoveryEnvelope});
+  assert.equal(newSlot.destinationRecipient.toLowerCase(),R2);assert.equal(newSlot.referenceBlock,"200");
+  occupied=true;
+  await assert.rejects(disabled.prepareGroup({group:f.group,childIndex:2,signedData:{owner:D},anchor:anchor.recoveryEnvelope}),/Fresh|anchor/);
 });

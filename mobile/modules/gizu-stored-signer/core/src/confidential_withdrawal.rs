@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
-const ASSET: &str = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
+const ASSET: &str = crate::swap::pins::PRIVATE_USDC_ASSET;
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Source {
@@ -17,6 +17,8 @@ struct Source {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Proposal {
+    version: u8,
+    destination_chain_id: u64,
     operation_id: String,
     amount_atoms: String,
     sources: Vec<Source>,
@@ -53,7 +55,9 @@ fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, SignerError> {
 }
 fn matrix(p: &Proposal) -> Result<Vec<Child>, SignerError> {
     let total = amount(&p.amount_atoms)?;
-    if p.operation_id.is_empty()
+    if p.version != 2
+        || crate::swap::pins::funding_source(p.destination_chain_id).is_none()
+        || p.operation_id.is_empty()
         || p.operation_id.len() > 96
         || !p
             .operation_id
@@ -83,7 +87,7 @@ fn matrix(p: &Proposal) -> Result<Vec<Child>, SignerError> {
             .ok_or(SignerError::InvalidInput)?;
     }
     if sum != total
-        || p.recipient_indices.iter().any(|i| *i < 3)
+        || p.recipient_indices.iter().any(|i| *i < 3 || *i > 8191)
         || p.recipient_indices
             .iter()
             .collect::<std::collections::HashSet<_>>()
@@ -233,6 +237,8 @@ impl ConfidentialWithdrawalOperation {
         let p: Value = parse(&prepared_json)?;
         let b: Value = parse(&balance_json)?;
         let j: Value = parse(&journal_evidence)?;
+        let destination = crate::swap::pins::funding_source(s.plan.proposal.destination_chain_id)
+            .ok_or(SignerError::InvalidInput)?;
         let source = &s.plan.proposal.sources[s.child.source];
         let c = addr(&source.address)?;
         let debit = amount(&s.child.amount_atoms)?;
@@ -269,9 +275,8 @@ impl ConfidentialWithdrawalOperation {
             || addr(&text(&p, "destinationRecipient")?)? != s.recipient
             || p["amountAtoms"] != s.child.amount_atoms
             || p["assetId"] != ASSET
-            || p["destinationChainId"] != 143
-            || addr(&text(&p, "destinationToken")?)?
-                != addr("0x754704Bc059F8C67012fEd69BC8A327a5aafb603")?
+            || p["destinationChainId"] != destination.chain_id
+            || addr(&text(&p, "destinationToken")?)? != destination.usdc
             || p["observedAtMs"]
                 .as_u64()
                 .is_none_or(|t| t > now || now - t > 60000)
@@ -285,7 +290,7 @@ impl ConfidentialWithdrawalOperation {
             c,
             s.recipient,
             ASSET,
-            ASSET,
+            destination.origin_asset,
             U256::from(debit),
         );
         if request != expected {
@@ -322,10 +327,11 @@ impl ConfidentialWithdrawalOperation {
             return invalid();
         }
         let review = format!(
-            "WITHDRAW FROM GIZU\nExact private USDC input budget {} atoms across {} sources\n{} fresh public Monad receiving wallets · weights {:?}\nThis child: source {} · receiver {} · input {} atoms\nGuaranteed minimum {} atoms; maximum route fees/deduction {} atoms. Fees are inside the input budget.\nAdvanced confidentiality · exact ERC191 payload {}\nThe saved plan, receivers and signed bytes cannot be rerolled. Unknown children remain reserved.",
+            "WITHDRAW FROM GIZU\nExact private USDC input budget {} atoms across {} sources\n{} fresh public USDC receiving wallets on chain {} · weights {:?}\nThis child: source {} · receiver {} · input {} atoms\nGuaranteed minimum {} atoms; maximum route fees/deduction {} atoms. Fees are inside the input budget.\nAdvanced confidentiality · exact ERC191 payload {}\nThe saved plan, receivers and signed bytes cannot be rerolled. Unknown children remain reserved.",
             s.plan.proposal.amount_atoms,
             s.plan.proposal.sources.len(),
             s.plan.proposal.recipient_indices.len(),
+            destination.chain_id,
             s.plan.proposal.weights_bps,
             source.address,
             s.recipient,
@@ -410,7 +416,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn multisource_matrix_conserves_exact_input_and_rounding() {
-        let proposal = json!({"operationId":"cash1","amountAtoms":"10000001","sources":[{"kind":"swap","profileChainId":0,"cycleIndex":0,"address":"0x1111111111111111111111111111111111111111","amountAtoms":"4000000"},{"kind":"earn","profileChainId":4663,"cycleIndex":3,"address":"0x2222222222222222222222222222222222222222","amountAtoms":"6000001"}],"recipientIndices":[3,4,5],"weightsBps":[3333,3333,3334]});
+        let proposal = json!({"version":2,"destinationChainId":143,"operationId":"cash1","amountAtoms":"10000001","sources":[{"kind":"swap","profileChainId":0,"cycleIndex":0,"address":"0x1111111111111111111111111111111111111111","amountAtoms":"4000000"},{"kind":"earn","profileChainId":4663,"cycleIndex":3,"address":"0x2222222222222222222222222222222222222222","amountAtoms":"6000001"}],"recipientIndices":[3,4,5],"weightsBps":[3333,3333,3334]});
         let plan: serde_json::Value =
             serde_json::from_str(&confidential_withdrawal_plan(proposal.to_string()).unwrap())
                 .unwrap();
@@ -434,7 +440,9 @@ mod tests {
         assert_eq!(totals, vec![3333000, 3333000, 3334001]);
         assert!(children.len() <= 4);
     }
-    fn signer_fixture() -> (Arc<ConfidentialWithdrawalOperation>, Value, Value, String) {
+    fn signer_fixture_for(
+        chain: u64,
+    ) -> (Arc<ConfidentialWithdrawalOperation>, Value, Value, String) {
         use base64::Engine;
         let seed = crate::roles::seed_from_entropy(vec![0; 32]).unwrap();
         let c = address(
@@ -449,7 +457,7 @@ mod tests {
                 .private_key()
                 .verifying_key(),
         );
-        let plan=confidential_withdrawal_plan(json!({"operationId":"cash1","amountAtoms":"1000000","sources":[{"kind":"swap","profileChainId":0,"cycleIndex":0,"address":c,"amountAtoms":"1000000"}],"recipientIndices":[3],"weightsBps":[10000]}).to_string()).unwrap();
+        let plan=confidential_withdrawal_plan(json!({"version":2,"destinationChainId":chain,"operationId":"cash1","amountAtoms":"1000000","sources":[{"kind":"swap","profileChainId":0,"cycleIndex":0,"address":c,"amountAtoms":"1000000"}],"recipientIndices":[3],"weightsBps":[10000]}).to_string()).unwrap();
         let op = ConfidentialWithdrawalOperation::new(
             plan,
             0,
@@ -465,17 +473,34 @@ mod tests {
         let nonce = base64::engine::general_purpose::STANDARD.encode([9; 32]);
         let token = format!("imt:{}:{}", "a".repeat(64), ASSET);
         let payload=json!({"signer_id":c.to_lowercase(),"verifying_contract":"intents.far","nonce":nonce,"deadline":deadline,"intents":[{"intent":"transfer","receiver_id":"deposit","tokens":{token:"1000000"}}]}).to_string();
+        let destination = crate::swap::pins::funding_source(chain).unwrap();
         let req = crate::swap::aurora::QuoteRequest::payout(
             c.parse().unwrap(),
             r.parse().unwrap(),
             ASSET,
-            ASSET,
+            destination.origin_asset,
             U256::from(1000000),
         );
-        let prepared = json!({"operationId":"cash1_0","confidentialAccount":c,"destinationRecipient":r,"destinationToken":"0x754704Bc059F8C67012fEd69BC8A327a5aafb603","destinationChainId":143,"assetId":ASSET,"amountAtoms":"1000000","minimumDestinationAtoms":"980000","observedAtMs":now,"expiresAtMs":expiry,"quoteRequest":req,"quoteResponse":{"quoteRequest":req,"signature":"provider","quote":{"depositAddress":"deposit","amountIn":"1000000","amountOut":"990000","minAmountOut":"980000","deadline":deadline}},"intent":{"standard":"erc191","payload":payload}});
+        let prepared = json!({"operationId":"cash1_0","confidentialAccount":c,"destinationRecipient":r,"destinationToken":format!("{:#x}",destination.usdc),"destinationChainId":chain,"assetId":ASSET,"amountAtoms":"1000000","minimumDestinationAtoms":"980000","observedAtMs":now,"expiresAtMs":expiry,"quoteRequest":req,"quoteResponse":{"quoteRequest":req,"signature":"provider","quote":{"depositAddress":"deposit","amountIn":"1000000","amountOut":"990000","minAmountOut":"980000","deadline":deadline}},"intent":{"standard":"erc191","payload":payload}});
         let balance = json!({"confidentialAddress":c,"assetId":ASSET,"available":"2000000","timestampMs":now,"authenticated":true,"operationScoped":false});
         let j=json!({"nonce":nonce,"payloadHash":format!("{:#x}",keccak256(payload.as_bytes())),"reservationId":format!("0x{}","b".repeat(64)),"reservedAtoms":"1000000","unresolved":false}).to_string();
         (op, prepared, balance, j)
+    }
+    fn signer_fixture() -> (Arc<ConfidentialWithdrawalOperation>, Value, Value, String) {
+        signer_fixture_for(143)
+    }
+    #[test]
+    fn prepare_binds_destination_token() {
+        for chain in [143, 8453, 42161, 43114] {
+            let (op, p, b, j) = signer_fixture_for(chain);
+            assert!(
+                op.prepare(p.to_string(), b.to_string(), j).is_ok(),
+                "chain {chain}"
+            );
+            let (op, mut p, b, j) = signer_fixture_for(chain);
+            p["destinationChainId"] = json!(if chain == 143 { 8453 } else { 143 });
+            assert!(op.prepare(p.to_string(), b.to_string(), j).is_err());
+        }
     }
     #[test]
     fn exact_native_approval_required_and_signed_payload_is_single_use() {
@@ -526,7 +551,7 @@ mod tests {
         for count in 1..=5 {
             let mut weights = vec![10000 / count; count as usize];
             *weights.last_mut().unwrap() += 10000 - weights.iter().sum::<u32>();
-            let p = json!({"operationId":"cash1","amountAtoms":"10000001","sources":[{"kind":"earn","profileChainId":1,"cycleIndex":2,"address":"0x1111111111111111111111111111111111111111","amountAtoms":"10000001"}],"recipientIndices":(3..3+count).collect::<Vec<_>>(),"weightsBps":weights});
+            let p = json!({"version":2,"destinationChainId":143,"operationId":"cash1","amountAtoms":"10000001","sources":[{"kind":"earn","profileChainId":1,"cycleIndex":2,"address":"0x1111111111111111111111111111111111111111","amountAtoms":"10000001"}],"recipientIndices":(3..3+count).collect::<Vec<_>>(),"weightsBps":weights});
             let result: Value =
                 serde_json::from_str(&confidential_withdrawal_plan(p.to_string()).unwrap())
                     .unwrap();
@@ -542,9 +567,57 @@ mod tests {
         }
     }
     #[test]
+    fn funding_domains_preserve_distribution_boundaries_and_exact_matrix() {
+        for (budget, allowed) in [
+            (4_999_999u64, vec![1]),
+            (5_000_000, vec![2]),
+            (5_000_001, vec![2]),
+            (19_999_999, vec![2]),
+            (20_000_000, vec![2]),
+            (20_000_001, vec![2, 3]),
+            (99_999_999, vec![2, 3]),
+            (100_000_000, vec![2, 3]),
+            (100_000_001, vec![3, 4]),
+            (999_999_999, vec![3, 4]),
+            (1_000_000_000, vec![3, 4]),
+            (1_000_000_001, vec![4, 5]),
+        ] {
+            let choice =
+                crate::swap::legs::choose_buy_legs(budget.to_string(), vec![7; 32]).unwrap();
+            assert!(allowed.contains(&choice.count));
+            assert_eq!(choice.weights.iter().sum::<u32>(), 10000);
+            for w in &choice.weights {
+                assert!(u64::from(*w) * u64::from(choice.count) >= 7000 - u64::from(choice.count));
+                assert!(u64::from(*w) * u64::from(choice.count) <= 13000 + u64::from(choice.count));
+            }
+            let mut first = None;
+            for chain in [143, 8453, 42161, 43114] {
+                let p = json!({"version":2,"destinationChainId":chain,"operationId":"boundary","amountAtoms":budget.to_string(),"sources":[{"kind":"swap","profileChainId":0,"cycleIndex":0,"address":"0x1111111111111111111111111111111111111111","amountAtoms":(budget/3).to_string()},{"kind":"earn","profileChainId":1,"cycleIndex":0,"address":"0x2222222222222222222222222222222222222222","amountAtoms":(budget-budget/3).to_string()}],"recipientIndices":(3..3+choice.count).collect::<Vec<_>>(),"weightsBps":choice.weights});
+                let result: Value =
+                    serde_json::from_str(&confidential_withdrawal_plan(p.to_string()).unwrap())
+                        .unwrap();
+                let children = result["children"].clone();
+                assert_eq!(
+                    children
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| c["amountAtoms"].as_str().unwrap().parse::<u64>().unwrap())
+                        .sum::<u64>(),
+                    budget
+                );
+                if let Some(expected) = &first {
+                    assert_eq!(&children, expected);
+                } else {
+                    first = Some(children);
+                }
+            }
+        }
+    }
+    #[test]
     fn malformed_and_zero_or_inexact_plans_are_rejected() {
         for amount in ["0", "01", "-1", "18446744073709551616"] {
-            assert!(confidential_withdrawal_plan(json!({"operationId":"cash1","amountAtoms":amount,"sources":[],"recipientIndices":[3],"weightsBps":[10000]}).to_string()).is_err());
+            assert!(confidential_withdrawal_plan(json!({"version":2,"destinationChainId":143,"operationId":"cash1","amountAtoms":amount,"sources":[],"recipientIndices":[3],"weightsBps":[10000]}).to_string()).is_err());
         }
     }
 }

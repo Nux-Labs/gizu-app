@@ -39,6 +39,8 @@ class WalletCashoutRecoveryTest {
     JSONObject(
       confidentialWithdrawalPlan(
         JSONObject()
+          .put("version", 2)
+          .put("destinationChainId", 43114)
           .put("operationId", "cashout1")
           .put("amountAtoms", "3000000")
           .put("sources", JSONArray().put(source(0, "1000000")).put(source(1, "2000000")))
@@ -72,6 +74,9 @@ class WalletCashoutRecoveryTest {
             JSONObject()
               .put("operationId", "cashout1_$index")
               .put("confidentialAccount", JSONObject(payload).getString("signer_id"))
+              .put("destinationChainId", 43114)
+              .put("destinationToken", "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e")
+              .put("assetId", "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near")
               .put("destinationRecipient", "0x" + (c.getInt("slot") + 6).toString().repeat(40))
               .put("amountAtoms", c.getString("amountAtoms"))
               .put("minimumDestinationAtoms", c.getString("amountAtoms"))
@@ -231,7 +236,11 @@ class WalletCashoutRecoveryTest {
       nativeJsonEqual(original.getJSONArray("groupScan"), restored.getJSONArray("groupScan"))
     )
     assertNull(journal().active())
-    assertEquals("3000246", journal().public(restored)["receivedAtoms"])
+    val view = journal().public(restored)
+    assertEquals("3000246", view["receivedAtoms"])
+    assertEquals(43114, view["destinationChainId"])
+    assertEquals("0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e", view["destinationToken"])
+    assertEquals(mapOf(43114 to setOf(3, 4)), journal().receivingIndices())
     val third = "fa1a6a80-80f0-45b8-8ad2-a5a09f762f2a"
     val next =
       exportWalletRecoveryHistory(
@@ -274,10 +283,48 @@ class WalletCashoutRecoveryTest {
   }
 
   @Test
+  fun historyMergeRetainsSignedRouteSuccessFromAnEarlierCheckpoint() {
+    val (file, original) = original()
+    val earlier = envelope(file)
+    val successful = JSONObject(earlier.getString("data"))
+    successful
+      .getJSONArray("operations")
+      .getJSONObject(0)
+      .getJSONArray("children")
+      .getJSONObject(0)
+      .put("routeSucceeded", true)
+    earlier.put("data", successful.toString())
+    val later = envelope(file)
+    val pending = JSONObject(later.getString("data"))
+    pending
+      .getJSONArray("operations")
+      .getJSONObject(0)
+      .put("revision", 3)
+      .getJSONArray("children")
+      .getJSONObject(0)
+      .put("status", "pending")
+      .put("routeSucceeded", false)
+    later.put("data", pending.toString())
+
+    importer().import(JSONArray().put(later).put(earlier))
+    val merged = journal().get("cashout1")
+    val child = merged.getJSONArray("children").getJSONObject(0)
+    assertTrue(child.getBoolean("routeSucceeded"))
+    assertEquals("pending", child.getString("status"))
+    assertEquals(4, merged.getInt("revision"))
+    assertEquals(
+      original.getJSONArray("children").getJSONObject(0).getString("signedData"),
+      child.getString("signedData"),
+    )
+    importer().import(JSONArray().put(later))
+    assertTrue(nativeJsonEqual(merged, journal().get("cashout1")))
+  }
+
+  @Test
   fun malformedGroupedDeliveryAndSubstitutedSourceGenerationFailBeforeWriting() {
     val (file, _) = grouped()
     val saved = envelope(file)
-    for (variant in 0..6) {
+    for (variant in 0..9) {
       files.clear()
       val candidate = JSONObject(saved.toString())
       val root = JSONObject(candidate.getString("data"))
@@ -297,6 +344,13 @@ class WalletCashoutRecoveryTest {
             .put(0, JSONObject(slot.getJSONArray("receipts").getJSONObject(0).toString()))
         5 -> row.put("cancelled", true)
         6 -> row.getJSONArray("children").getJSONObject(1).put("deliveryGroupId", "f".repeat(64))
+        7 -> row.getJSONObject("plan").getJSONObject("proposal").remove("version")
+        8 -> row.getJSONObject("plan").getJSONObject("proposal").put("destinationChainId", 8453)
+        9 -> {
+          val child = row.getJSONArray("children").getJSONObject(0)
+          val originalQuote = JSONObject(child.getString("preparedText"))
+          child.put("preparedText", originalQuote.put("destinationChainId", 8453).toString())
+        }
       }
       candidate.put("data", root.toString())
       assertThrows("variant $variant", Exception::class.java) {

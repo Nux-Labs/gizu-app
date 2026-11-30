@@ -35,10 +35,14 @@ class CashoutGroupReceiptTest {
       .put("logIndex", "0x" + index.toString(16))
       .put("removed", false)
 
-  private class Rpc(val logs: List<JSONObject>, var finalized: Int = 12) : TransferRpc {
+  private class Rpc(
+    val logs: List<JSONObject>,
+    var finalized: Int = 12,
+    private val chain: Int = 143,
+  ) : TransferRpc {
     override suspend fun call(method: String, params: JSONArray): Any =
       when (method) {
-        "eth_chainId" -> "0x8f"
+        "eth_chainId" -> "0x" + chain.toString(16)
         "eth_getBlockByNumber" -> {
           val n =
             if (params.getString(0) == "finalized") finalized
@@ -140,7 +144,59 @@ class CashoutGroupReceiptTest {
   }
 
   @Test
-  fun groupIdentityMatchesBackendCanonicalCommitment() {
+  fun eachDestinationRequiresFinalizedNativeUsdcOnItsOwnChain() = runBlocking {
+    val chains = listOf(143, 8453, 42161, 43114)
+    for (chain in chains) {
+      val destination = fundingNetwork(chain)
+      val policy = GroupReceiptChainPolicy.finalized(destination)
+      val quote =
+        quote()
+          .put("destinationChainId", chain)
+          .put("destinationToken", destination.token)
+          .put("expiresAtMs", 1_000_500)
+      val event = log("1", "3000000", 11).put("address", destination.token)
+      val rpc = Rpc(listOf(event), finalized = 10, chain = chain)
+      assertTrue(
+        runCatching { confirmCashoutGroupReceipts(rpc, quote, hash("1"), { topic }, policy) }
+          .isFailure
+      )
+      rpc.finalized = 11
+      assertEquals(
+        "3000000",
+        confirmCashoutGroupReceipts(rpc, quote, hash("1"), { topic }, policy)
+          .single()
+          .getString("receivedAtoms"),
+      )
+      val other = chains.first { it != chain }
+      assertTrue(
+        runCatching {
+            confirmCashoutGroupReceipts(
+              Rpc(listOf(event), chain = other),
+              quote,
+              hash("1"),
+              { topic },
+              policy,
+            )
+          }
+          .isFailure
+      )
+      assertTrue(
+        runCatching {
+            scanCashoutGroupReceipts(
+              rpc,
+              quote.put("destinationToken", fundingNetwork(other).token),
+              JSONObject(),
+              { topic },
+              policy,
+            )
+          }
+          .isFailure
+      )
+    }
+  }
+
+  @Test
+  fun chain_changes_group_identity() {
     val source1 =
       JSONObject()
         .put("kind", "swap")
@@ -157,6 +213,8 @@ class CashoutGroupReceiptTest {
         .put("amountAtoms", "2000000")
     val proposal =
       JSONObject()
+        .put("version", 2)
+        .put("destinationChainId", 143)
         .put("operationId", "cash_group")
         .put("amountAtoms", "3000000")
         .put("sources", JSONArray().put(source1).put(source2))
@@ -171,12 +229,12 @@ class CashoutGroupReceiptTest {
         .put("plan", JSONObject().put("proposal", proposal).put("children", children))
         .put("recipients", JSONArray().put(recipient))
     assertEquals(
-      "0e26bdfdcbd73928d15787eff819c74d2f9a6de422807900fdd5896b95bbe083",
+      "71c268aa360824df760921b8243fc94f4c84a5fb08a31282be89e16d9bda93ea",
       cashoutGroupIdentity(group),
     )
-    proposal.put("amountAtoms", "3000001")
-    assertNotEquals(
-      "0e26bdfdcbd73928d15787eff819c74d2f9a6de422807900fdd5896b95bbe083",
+    proposal.put("destinationChainId", 8453)
+    assertEquals(
+      "333e27c7eb9e094707adb3cc4f160ec749d13f81a36075983604e95ccd8d4e88",
       cashoutGroupIdentity(group),
     )
   }

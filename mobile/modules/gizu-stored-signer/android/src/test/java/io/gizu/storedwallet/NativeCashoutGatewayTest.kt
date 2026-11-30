@@ -126,7 +126,14 @@ class NativeCashoutGatewayTest {
       JSONObject()
         .put(
           "plan",
-          JSONObject().put("proposal", JSONObject().put("sources", JSONArray().put(JSONObject()))),
+          JSONObject()
+            .put(
+              "proposal",
+              JSONObject()
+                .put("version", 2)
+                .put("destinationChainId", 143)
+                .put("sources", JSONArray().put(JSONObject())),
+            ),
         )
         .put("recipients", JSONArray().put(recipient).put(pendingRecipient))
     val paidChild =
@@ -250,6 +257,42 @@ class NativeCashoutGatewayTest {
   }
 
   @Test
+  fun prepare_binds_destination_token_and_chain() = runBlocking {
+    val proposal = JSONObject().put("version", 2).put("destinationChainId", 43114)
+    val group = JSONObject().put("plan", JSONObject().put("proposal", proposal))
+    var changedChain = false
+    var changedToken = false
+    val gateway =
+      NativeCashoutGateway(
+        auth = { JSONObject() },
+        transport = { path, body ->
+          assertTrue(path.endsWith("group-prepare"))
+          assertEquals(
+            43114,
+            body
+              .getJSONObject("group")
+              .getJSONObject("plan")
+              .getJSONObject("proposal")
+              .getInt("destinationChainId"),
+          )
+          JSONObject()
+            .put("destinationChainId", if (changedChain) 8453 else 43114)
+            .put(
+              "destinationToken",
+              if (changedToken) "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664"
+              else "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+            )
+        },
+      )
+    assertEquals("withdrawal", gateway.prepareGroup(group, 0, JSONObject(), null).getString("leg"))
+    changedChain = true
+    assertTrue(runCatching { gateway.prepareGroup(group, 0, JSONObject(), null) }.isFailure)
+    changedChain = false
+    changedToken = true
+    assertTrue(runCatching { gateway.prepareGroup(group, 0, JSONObject(), null) }.isFailure)
+  }
+
+  @Test
   fun wholeGroupGatewayVerifiesEveryCanonicalEventAndRejectsChangedTotals() = runBlocking {
     for (scenario in listOf("valid", "changed", "slow-backend", "slow-native", "stale")) {
       val changed = scenario == "changed"
@@ -264,7 +307,17 @@ class NativeCashoutGatewayTest {
           .put(JSONObject().put("address", "second"))
       val group =
         JSONObject()
-          .put("plan", JSONObject().put("proposal", JSONObject().put("sources", sources)))
+          .put(
+            "plan",
+            JSONObject()
+              .put(
+                "proposal",
+                JSONObject()
+                  .put("version", 2)
+                  .put("destinationChainId", 143)
+                  .put("sources", sources),
+              ),
+          )
           .put("recipients", JSONArray().put(recipient))
       val row =
         JSONObject()

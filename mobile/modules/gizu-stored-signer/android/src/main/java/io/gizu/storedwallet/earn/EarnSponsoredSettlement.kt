@@ -82,7 +82,7 @@ internal fun validateSponsoredSettlement(
   )
   check(
     row.getString("confidentialAddress").equals(expected.getString("confidentialAccount"), true) &&
-      row.getString("assetId") == EARN_MONAD_ASSET
+      row.getString("assetId") == EARN_PRIVATE_ASSET
   )
   check(
     row.getString("depositAddress").equals(expected.getString("depositAddress"), true) &&

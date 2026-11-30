@@ -42,7 +42,7 @@ export function PortfolioAssetRow({
   const amount = portfolioAssetAmount(asset, position);
   const value = portfolioAssetValue(asset, position);
   const token = asset.token.toLowerCase();
-  const privateUsdc = asset.chainId === 143 && token === "confidential:monad-usdc";
+  const privateUsdc = asset.chainId === 8453 && token === "confidential:base-usdc";
   const usdc =
     privateUsdc ||
     (asset.chainId === 143 && token === "0x754704bc059f8c67012fed69bc8a327a5aafb603") ||
