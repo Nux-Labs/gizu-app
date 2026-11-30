@@ -100,7 +100,7 @@ internal class SwapEngine(
       val selectedPlan =
         JSONObject()
           .put("kind", "confidentialPayout")
-          .put("target", target)
+          .put("target", target.lowercase())
           .put("chainId", chainId)
           .put("recipientIndices", JSONArray(reserved.indices.map { it.toInt() }))
       if (choice != null) selectedPlan.put("weights", JSONArray(choice.weights.map { it.toInt() }))
@@ -132,7 +132,7 @@ internal class SwapEngine(
           val plan =
             JSONObject()
               .put("kind", "confidentialFunding")
-              .put("target", target)
+              .put("target", target.lowercase())
               .put("chainId", chainId)
               .put("sourceChainId", sourceChain)
               .put("sourceIndex", leg.getInt("sourceIndex"))
@@ -207,7 +207,7 @@ internal class SwapEngine(
       val plan =
         JSONObject()
           .put("kind", kind)
-          .put("target", target)
+          .put("target", target.lowercase())
           .put("chainId", chainId)
           .put("recipientIndices", JSONArray(reserved.indices.map { it.toInt() }))
       fundingAddress = deriveAccountAddressRange(record.entropy, 1u, 1u).single()

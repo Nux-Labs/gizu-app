@@ -174,6 +174,48 @@ class SwapFundingBatchTest {
     )
   }
 
+  private fun execution(plan: JSONObject) =
+    JSONObject()
+      .put("operationId", "execution")
+      .put("fundingAddress", "0x" + "1".repeat(40))
+      .put("state", JSONObject().put("plan", plan).toString())
+      .put("status", JSONObject().put("phase", "REVIEW").toString())
+
+  @Test
+  fun savedChecksummedTargetAttachesToTheEnginesLowercaseExport() {
+    // Batches saved before SwapEngine lowercased the target hold the checksummed address, while
+    // the Rust engine re-exports it in lowercase; Resume must still attach that execution.
+    val batch = pooled()
+    complete(batch, "9900000")
+    assertTrue(batch.advanceIfComplete())
+    complete(batch, "4900000")
+    batch.json.getJSONObject("savedPlan").put("target", "0xAbCdEf" + "a".repeat(34))
+    val plan = batch.executionPlan()
+    batch.attachExecution(
+      execution(JSONObject(plan.toString()).put("target", plan.getString("target").lowercase()))
+    )
+    assertTrue(batch.executing)
+    // Resume reloads the persisted batch, which re-runs the same plan check on restore.
+    assertTrue(SwapFundingBatch.restore(JSONObject(batch.json.toString())).executing)
+  }
+
+  @Test
+  fun executionRejectsADifferentTargetAndNamesTheField() {
+    val batch = pooled()
+    complete(batch, "9900000")
+    assertTrue(batch.advanceIfComplete())
+    complete(batch, "4900000")
+    val plan = batch.executionPlan()
+    val error =
+      assertThrows(IllegalStateException::class.java) {
+        batch.attachExecution(
+          execution(JSONObject(plan.toString()).put("target", "0x" + "b".repeat(40)))
+        )
+      }
+    assertEquals("Downstream plan field target differs from the saved plan", error.message)
+    assertFalse(batch.executing)
+  }
+
   @Test
   fun sameAccountOnTwoChainsIsDistinctButDuplicateSourceCannotInflatePool() {
     val batch = pooled()

@@ -131,8 +131,7 @@ internal class SwapFundingBatch private constructor(val json: JSONObject) {
 
   fun attachExecution(child: JSONObject) {
     val plan = executionPlan()
-    val actual = JSONObject(child.getString("state")).getJSONObject("plan")
-    for (key in plan.keys()) check(actual.get(key).toString() == plan.get(key).toString())
+    checkExecutedPlan(plan, JSONObject(child.getString("state")).getJSONObject("plan"))
     check(
       (0 until fundingSize).none {
         json.getJSONArray("children").getJSONObject(it).getString("operationId") ==
@@ -197,6 +196,22 @@ internal class SwapFundingBatch private constructor(val json: JSONObject) {
   }
 
   companion object {
+    /**
+     * Every saved plan field must reappear unchanged in the engine's exported plan. The Rust
+     * engine re-exports addresses in lowercase, and plans saved before SwapEngine lowercased the
+     * target still hold the checksummed form of the same address, so only `target` ignores case.
+     */
+    internal fun checkExecutedPlan(saved: JSONObject, executed: JSONObject) {
+      for (key in saved.keys()) {
+        val expected = saved.get(key).toString()
+        val found = executed.opt(key)?.toString()
+        val same =
+          if (key == "target") found != null && found.equals(expected, ignoreCase = true)
+          else found == expected
+        check(same) { "Downstream plan field $key differs from the saved plan" }
+      }
+    }
+
     fun archive(previous: JSONObject?, operationId: String): JSONArray {
       val history =
         previous?.optJSONArray("history")?.let { JSONArray(it.toString()) } ?: JSONArray()
@@ -335,7 +350,7 @@ internal class SwapFundingBatch private constructor(val json: JSONObject) {
         check(execution.getString("state").length <= 900_000)
         val executedPlan = JSONObject(execution.getString("state")).getJSONObject("plan")
         check(executedPlan.getString("amountAtoms") == credited.toString())
-        for (key in plan.keys()) check(executedPlan.get(key).toString() == plan.get(key).toString())
+        checkExecutedPlan(plan, executedPlan)
       }
       return SwapFundingBatch(json)
     }
