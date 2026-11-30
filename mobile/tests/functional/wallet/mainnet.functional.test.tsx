@@ -370,23 +370,34 @@ test("private sale history requires a completed sale and the same verified priva
       walletId,
     ),
   ).toBeDefined();
-  // Confidential funding is recorded as a buy without a sale credit, in any phase.
+  // Confidential funding is recorded as a buy; its credit is the confirmed funding credit, which
+  // the native engine reports for fund-only operations, in any phase.
   for (const phase of ["CANCELLED", "COMPLETE"])
-    expect(
-      validateMainnetPortfolio(
-        {
-          ...snapshot,
-          history: [{ ...privateSale, direction: "buy", phase, privateCreditedAtoms: "0" }],
-        } as MainnetPortfolioSnapshot,
-        walletId,
-      ),
-    ).toBeDefined();
+    for (const privateCreditedAtoms of ["0", "9900000"])
+      expect(
+        validateMainnetPortfolio(
+          {
+            ...snapshot,
+            history: [{ ...privateSale, direction: "buy", phase, privateCreditedAtoms }],
+          } as MainnetPortfolioSnapshot,
+          walletId,
+        ),
+      ).toBeDefined();
+  // A malformed funding credit is still rejected.
+  expect(() =>
+    validateMainnetPortfolio(
+      {
+        ...snapshot,
+        history: [{ ...privateSale, direction: "buy", privateCreditedAtoms: "-1" }],
+      } as MainnetPortfolioSnapshot,
+      walletId,
+    ),
+  ).toThrow();
   for (const change of [
     { privateCreditedAtoms: undefined },
     { privateCreditedAtoms: "0" },
     { privateCreditedAtoms: "0.5" },
     { privateCreditedAtoms: "2400000" },
-    { direction: "buy" },
     { phase: "PAUSED" },
     { completionTarget: "unknown" },
   ])

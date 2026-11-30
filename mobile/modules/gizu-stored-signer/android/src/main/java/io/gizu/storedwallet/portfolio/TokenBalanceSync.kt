@@ -14,8 +14,18 @@ internal interface PortfolioRpc {
     requests.map { call(it.first, it.second) }
 }
 
-internal class NativePortfolioRpc(endpoint: String, post: (suspend (String) -> String)? = null) :
-  PortfolioRpc {
+internal class NativePortfolioRpc(
+  endpoint: String,
+  post: (suspend (String) -> String)? = null,
+  private val clockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+  private val pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+) : PortfolioRpc {
+  companion object {
+    const val DEFAULT_BATCH_SIZE = 40
+    const val BASE_BATCH_SIZE = 25
+    const val BASE_BATCH_GAP_MS = 1_000L
+  }
+
   private val chainId =
     when (endpoint) {
       "https://rpc.monad.xyz" -> 143L
@@ -27,6 +37,11 @@ internal class NativePortfolioRpc(endpoint: String, post: (suspend (String) -> S
     }
   private val transport = NativeRpcTransport(endpoint)
   private val send: suspend (String) -> String = post ?: { transport.post(it) }
+  // mainnet.base.org counts every call inside a batch and allows 25 per second: larger batches
+  // fail from the 26th call (-32007), and a second batch inside the same second fails too.
+  private val batchSize = if (chainId == 8453L) BASE_BATCH_SIZE else DEFAULT_BATCH_SIZE
+  private val batchGapMs = if (chainId == 8453L) BASE_BATCH_GAP_MS else 0L
+  @Volatile private var lastBatchAtMs = 0L
 
   override suspend fun call(method: String, params: JSONArray): Any {
     val response =
@@ -61,7 +76,12 @@ internal class NativePortfolioRpc(endpoint: String, post: (suspend (String) -> S
 
   override suspend fun calls(requests: List<Pair<String, JSONArray>>): List<Any> {
     require(requests.size <= 80)
-    return requests.chunked(40).flatMap { chunk ->
+    return requests.chunked(batchSize).flatMap { chunk ->
+      if (batchGapMs > 0) {
+        val wait = if (lastBatchAtMs == 0L) 0L else lastBatchAtMs + batchGapMs - clockMs()
+        if (wait > 0) pause(wait)
+        lastBatchAtMs = clockMs()
+      }
       val body =
         JSONArray(
           chunk.mapIndexed { i, (method, params) ->

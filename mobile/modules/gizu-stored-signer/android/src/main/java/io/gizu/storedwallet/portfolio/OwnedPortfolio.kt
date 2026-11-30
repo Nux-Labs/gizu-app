@@ -322,21 +322,27 @@ internal class NativeOwnedPortfolio(
     var calls = 0
     val rpcs = mutableMapOf<Long, PortfolioRpc>()
     val budget = rpcBudget()
-    fun chainRpc(chain: Long): PortfolioRpc =
-      rpcs.getOrPut(chain) {
-        val upstream = budget.wrap(rpc(chain), chain)
-        object : PortfolioRpc {
-          override suspend fun call(method: String, params: JSONArray): Any {
-            calls++
-            return upstream.call(method, params)
-          }
+    fun counted(upstream: PortfolioRpc): PortfolioRpc =
+      object : PortfolioRpc {
+        override suspend fun call(method: String, params: JSONArray): Any {
+          calls++
+          return upstream.call(method, params)
+        }
 
-          override suspend fun calls(requests: List<Pair<String, JSONArray>>): List<Any> {
-            calls += requests.size
-            return upstream.calls(requests)
-          }
+        override suspend fun calls(requests: List<Pair<String, JSONArray>>): List<Any> {
+          calls += requests.size
+          return upstream.calls(requests)
         }
       }
+    fun chainRpc(chain: Long): PortfolioRpc =
+      rpcs.getOrPut(chain) { counted(budget.wrap(rpc(chain), chain)) }
+    // Native balances are read after every token group. They get their own deadline, started when
+    // that phase begins, so a slow token provider cannot leave the native reads no time at all
+    // (on mobile data the token groups regularly spent the whole shared budget first).
+    val nativeRpcs = mutableMapOf<Long, PortfolioRpc>()
+    val nativeBudget by lazy { rpcBudget() }
+    fun nativeChainRpc(chain: Long): PortfolioRpc =
+      nativeRpcs.getOrPut(chain) { counted(nativeBudget.wrap(rpc(chain), chain)) }
     val assets = mutableListOf<Map<String, Any?>>()
     val positions = mutableListOf<Map<String, Any?>>()
     for (index in order) {
@@ -469,7 +475,16 @@ internal class NativeOwnedPortfolio(
     assets.sortBy { displayOrder[it["assetId"]] }
     positions.sortBy { displayOrder[it["assetId"]] }
     assets.addAll(
-      nativeAssets(root, public, eth, hood, record.earnChain.toLong(), now, !cachedOnly, ::chainRpc)
+      nativeAssets(
+        root,
+        public,
+        eth,
+        hood,
+        record.earnChain.toLong(),
+        now,
+        !cachedOnly,
+        ::nativeChainRpc,
+      )
     )
     val all = assets + positions
     save(record, root)

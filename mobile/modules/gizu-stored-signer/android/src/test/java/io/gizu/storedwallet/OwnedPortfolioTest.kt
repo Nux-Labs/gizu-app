@@ -33,6 +33,7 @@ class OwnedPortfolioTest {
     val observedOwners = mutableMapOf<String, MutableSet<String>>()
     var failure = false
     var stalled = false
+    var stalledTokenCalls = false
     var latestOnly = false
     var assetDecimals = 18
     var head = 100
@@ -50,6 +51,7 @@ class OwnedPortfolioTest {
 
     override suspend fun call(method: String, params: JSONArray): Any {
       if (stalled) awaitCancellation()
+      if (stalledTokenCalls && method == "eth_call") awaitCancellation()
       check(!failure)
       return when (method) {
         "eth_chainId" -> "0x${chain.toString(16)}"
@@ -549,6 +551,22 @@ class OwnedPortfolioTest {
       usdg["balanceAtoms"],
     )
     assertEquals(true, usdg["stale"])
+  }
+
+  @Test
+  fun nativeBalancesStillReadWhenSlowTokenGroupsSpendTheSharedBudget() = runBlocking {
+    val f = Fixture()
+    val record = f.record(count = 1)
+    // Token reads stall on every chain, as Robinhood did on mobile data, and use up the budget.
+    f.rpcs.values.forEach { it.stalledTokenCalls = true }
+    f.budgetMs = 60L
+    val result = withTimeout(5_000L) { f.observer().read(record) }
+    assertTrue(f.rpcs.values.sumOf { it.balances } == 0)
+    // MON and the other native balances are still observed within their own deadline.
+    assertTrue(f.rpcs.getValue(143L).nativeReads > 0)
+    val mon = rows(result, "ownedAssets").single { it["chainId"] == 143L && it["token"] == "native" }
+    assertEquals(true, mon["complete"])
+    assertNotNull(mon["balanceAtoms"])
   }
 
   @Suppress("UNCHECKED_CAST")
