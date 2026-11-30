@@ -3933,3 +3933,495 @@ fn funding_requote_before_signature_captures_a_new_fresh_baseline() {
     );
     assert_eq!(world.user_ops, 0);
 }
+
+#[test]
+fn avalanche_source_uses_budget_plan_and_same_existing_funding_state_machine() {
+    let op =
+        SwapOperation::start(funding_plan(43114), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
+    let mut m: Value = serde_json::from_str(&op.export_state().unwrap()).unwrap();
+    m["step"] = json!({"step":"fundingProbe"});
+    m["data"]["budget"] = json!(U256::from(2_000_000));
+    let restored = SwapOperation::restore(m.to_string(), GATEWAY.into()).unwrap();
+    match restored.next_step(T0).unwrap() {
+        SwapStep::Request { url, body, .. } => {
+            assert!(url.ends_with("/v1/funding/43114/plan"));
+            let body: Value = serde_json::from_str(&body.unwrap()).unwrap();
+            assert_eq!(body["amount"], "2000000");
+            assert_eq!(body["budget"], "2000000");
+        }
+        v => panic!("{v:?}"),
+    }
+}
+
+fn avalanche_signed_fixture() -> (Arc<SwapOperation>, crate::source_permit::Prepared) {
+    let mut plan: Value = serde_json::from_str(&funding_plan(43114)).unwrap();
+    plan["amountAtoms"] = json!("10000000");
+    let op = SwapOperation::start(plan.to_string(), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
+    let (prepared, state) = {
+        let e = op.inner.lock().unwrap();
+        crate::source_permit::tests::rebound(e.m.source, T0 / 1000)
+    };
+    {
+        let mut e = op.inner.lock().unwrap();
+        let checked = crate::source_permit::check(
+            &prepared,
+            e.m.source,
+            prepared.deposit_address,
+            U256::from(9000000),
+            U256::from(10000000),
+            &state,
+            T0 / 1000,
+        )
+        .unwrap();
+        let (_, payload) = crate::source_permit::signed_payload(
+            &prepared,
+            evm::sign(&e.key(1).unwrap(), checked.digest).unwrap(),
+        )
+        .unwrap();
+        e.m.data.budget = U256::from(10000000);
+        e.m.data.funding_amount = U256::from(9000000);
+        e.m.data.funding_fee = U256::from(196626);
+        e.m.data.private_baseline = Some(U256::from(50000000));
+        e.m.data.source_asset = PRIVATE_USDC_ASSET.into();
+        e.m.data.funding_quote = Some(Quote {
+            deposit_address: prepared.deposit_address.to_string(),
+            deposit_memo: None,
+            amount_in: U256::from(9000000),
+            amount_out: U256::from(8976577),
+            min_amount_out: U256::from(8976577),
+            deadline_ms: T0 + 3600000,
+        });
+        e.m.data.prepared_permit = Some(prepared.clone());
+        e.m.data.permit_state = Some(state);
+        e.m.data.signed_operation = Some((checked.root, payload));
+        e.m.approved_ms = Some(T0);
+        e.m.step = Step::FundingReceipt {
+            polls: 0,
+            resubmitted: false,
+        };
+    }
+    (op, prepared)
+}
+
+#[test]
+fn avalanche_signed_recovery_preserves_baseline_root_and_waits_for_cleanup() {
+    let (op, prepared) = avalanche_signed_fixture();
+    let receipts = crate::source_permit::tests::receipts(&prepared);
+    let saved = op.export_state().unwrap();
+    let restored = SwapOperation::restore(saved.clone(), GATEWAY.into()).unwrap();
+    let late = T0 + 2 * 24 * 60 * 60 * 1000;
+    let (id, body) = match restored.next_step(late).unwrap() {
+        SwapStep::Request { id, url, body, .. } => {
+            assert!(url.ends_with("/v1/funding/43114/receipt"));
+            (id, body.unwrap())
+        }
+        v => panic!("{v:?}"),
+    };
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["quoteHash"], prepared.quote["hash"]);
+    let mut pending = receipts.clone();
+    pending["receipts"].as_array_mut().unwrap().pop();
+    restored
+        .on_response(id, 200, pending.to_string(), late)
+        .unwrap();
+    let current: Value = serde_json::from_str(&restored.export_state().unwrap()).unwrap();
+    assert_eq!(
+        current["data"]["privateBaseline"],
+        json!(U256::from(50000000))
+    );
+    assert!(!current["data"]["signedOperation"].is_null());
+    assert!(
+        !current["data"]["fundingRouteConfirmed"]
+            .as_bool()
+            .unwrap_or(false)
+    );
+    restored.cancel();
+    assert_eq!(
+        serde_json::from_str::<Value>(&restored.export_state().unwrap()).unwrap()["cancelled"],
+        false
+    );
+    restored.retry();
+    let id = match restored.next_step(late + 10000).unwrap() {
+        SwapStep::Request { id, .. } => id,
+        v => panic!("{v:?}"),
+    };
+    restored
+        .on_response(id, 200, receipts.to_string(), late + 10000)
+        .unwrap();
+    let current: Value = serde_json::from_str(&restored.export_state().unwrap()).unwrap();
+    assert_eq!(current["step"]["step"], "credit");
+    assert_eq!(
+        current["data"]["privateBaseline"],
+        json!(U256::from(50000000))
+    );
+    let mut changed: Value = serde_json::from_str(&saved).unwrap();
+    changed["data"]["signedOperation"][1]["prepared"]["maximumSourceDebitAtoms"] =
+        json!("999999999");
+    assert!(SwapOperation::restore(changed.to_string(), GATEWAY.into()).is_err());
+    let failed = SwapOperation::restore(saved.clone(), GATEWAY.into()).unwrap();
+    let id = match failed.next_step(late).unwrap() {
+        SwapStep::Request { id, .. } => id,
+        v => panic!("{v:?}"),
+    };
+    let mut failed_receipts = receipts.clone();
+    let mut event = failed_receipts["receipts"][1]["logs"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let mut data = evm::hex_bytes(event["data"].as_str().unwrap()).unwrap();
+    data[32..64].fill(0);
+    event["data"] = json!(alloy_primitives::hex::encode_prefixed(data));
+    failed_receipts["receipts"][1]["logs"] = json!([event]);
+    failed
+        .on_response(id, 200, failed_receipts.to_string(), late)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.public_status()).unwrap()["sourceReverted"],
+        true
+    );
+    failed.cancel();
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed.export_state().unwrap()).unwrap()["cancelled"],
+        true
+    );
+    let (mut world, mut now) = (World::new(), late + 20000);
+    restored.unlock(ENTROPY.to_vec(), now).unwrap();
+    world.credit = U256::from(58976577);
+    world.credit_ready_ms = Some(0);
+    assert_eq!(drive(&restored, &mut world, &mut now), SwapStep::Finished);
+    assert_eq!(world.user_ops, 0);
+    assert_eq!((world.intents, world.orders), (0, 0));
+    let final_state = restored.export_state().unwrap();
+    let final_value: Value = serde_json::from_str(&final_state).unwrap();
+    assert_eq!(
+        final_value["data"]["privateBaseline"],
+        json!(U256::from(50000000))
+    );
+    assert_eq!(final_value["data"]["fundingRouteConfirmed"], true);
+    assert_eq!(
+        final_value["data"]["creditBasis"],
+        "authenticated_balance_delta"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&restored.public_status()).unwrap()["creditedAtoms"],
+        "8976577"
+    );
+    assert!(!world.paths.iter().any(|p| p.contains("history")));
+}
+
+#[test]
+fn avalanche_registry_uses_exact_active_origin_despite_deprecated_alias() {
+    for active in [true, false] {
+        let op = SwapOperation::start(funding_plan(43114), ENTROPY.to_vec(), GATEWAY.into(), T0)
+            .unwrap();
+        let id = match op.next_step(T0).unwrap() {
+            SwapStep::Request { id, .. } => id,
+            v => panic!("{v:?}"),
+        };
+        let mut tokens = vec![
+            json!({"assetId":SRC,"blockchain":"monad","decimals":6,"contractAddress":MONAD_USDC}),
+            json!({"assetId":"nep245:v2_1.omni.hot.tg:43114_3atVJH3r5c4GqiSYmg9fECvjc47o","blockchain":"avax","decimals":6,"contractAddress":AVALANCHE_USDC}),
+        ];
+        if active {
+            tokens.push(json!({"assetId":crate::source_permit::ORIGIN,"blockchain":"avax","decimals":6,"contractAddress":AVALANCHE_USDC}));
+        }
+        let result = op.on_response(id, 200, json!({"tokens":tokens}).to_string(), T0);
+        if active {
+            result.unwrap();
+            match op.next_step(T0).unwrap() {
+                SwapStep::Request { url, .. } => assert_eq!(url, AVALANCHE_RPC),
+                v => panic!("{v:?}"),
+            }
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn avalanche_unsigned_crash_reauthenticates_and_expired_quote_reprepares() {
+    let op =
+        SwapOperation::start(funding_plan(43114), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
+    {
+        let mut e = op.inner.lock().unwrap();
+        let (p, state) = crate::source_permit::tests::rebound(e.m.source, T0 / 1000);
+        e.m.data.budget = U256::from(10000000);
+        e.m.data.funding_amount = U256::from(9000000);
+        e.m.data.funding_fee = U256::from(196626);
+        e.m.data.private_baseline = Some(U256::from(50000000));
+        e.m.data.funding_quote = Some(Quote {
+            deposit_address: p.deposit_address.to_string(),
+            deposit_memo: None,
+            amount_in: U256::from(9000000),
+            amount_out: U256::from(8976577),
+            min_amount_out: U256::from(8976577),
+            deadline_ms: T0 + 3600000,
+        });
+        e.m.data.prepared_permit = Some(p);
+        e.m.data.permit_state = Some(state);
+        e.m.approved_ms = Some(T0);
+        e.m.data.review_limits = Some(e.funding_review_limits().unwrap());
+        e.m.step = Step::FundingPermitState {
+            execute: true,
+            sign: true,
+        };
+    }
+    let restored = SwapOperation::restore(op.export_state().unwrap(), GATEWAY.into()).unwrap();
+    assert_eq!(restored.next_step(T0 + 1000).unwrap(), SwapStep::Unlock);
+    let saved: Value = serde_json::from_str(&restored.export_state().unwrap()).unwrap();
+    assert!(saved["data"]["privateBaseline"].is_null());
+    assert!(saved["data"]["signedOperation"].is_null());
+    restored.unlock(ENTROPY.to_vec(), T0 + 600000).unwrap();
+    match restored.next_step(T0 + 600000).unwrap() {
+        SwapStep::Request { url, body, .. } => {
+            assert_eq!(url, AVALANCHE_RPC);
+            let body: Value = serde_json::from_str(&body.unwrap()).unwrap();
+            assert!(
+                body.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["method"] == "eth_chainId")
+            );
+        }
+        v => panic!("{v:?}"),
+    }
+}
+
+#[test]
+fn avalanche_unknown_submission_resends_only_exact_saved_bytes_with_bounded_retries() {
+    let (op, p) = avalanche_signed_fixture();
+    let original: Value = serde_json::from_str(&op.export_state().unwrap()).unwrap();
+    let restored = SwapOperation::restore(op.export_state().unwrap(), GATEWAY.into()).unwrap();
+    let mut now = T0 + 1000;
+    let pending = json!({"version":3,"transport":"biconomy-permit","sourceChainId":43114,"quoteHash":p.quote["hash"],"status":"pending","found":false,"cleanupComplete":false,"receipts":[]});
+    for retry in 0..=3 {
+        restored.inner.lock().unwrap().m.step = Step::FundingReceipt {
+            polls: RESUBMIT_AFTER_POLLS,
+            resubmitted: retry > 0,
+        };
+        let id = match restored.next_step(now).unwrap() {
+            SwapStep::Request { id, url, .. } => {
+                assert!(url.ends_with("/receipt"));
+                id
+            }
+            v => panic!("{v:?}"),
+        };
+        restored
+            .on_response(id, 200, pending.to_string(), now)
+            .unwrap();
+        now += POLL_MS;
+        match restored.next_step(now).unwrap() {
+            SwapStep::Request { id, url, body, .. } => {
+                if retry < 3 {
+                    assert!(url.ends_with("/submit"));
+                    let body: Value = serde_json::from_str(&body.unwrap()).unwrap();
+                    assert_eq!(body, original["data"]["signedOperation"][1]);
+                    restored
+                        .on_response(
+                            id,
+                            200,
+                            json!({"quoteHash":p.quote["hash"]}).to_string(),
+                            now,
+                        )
+                        .unwrap();
+                    now += POLL_MS;
+                } else {
+                    assert!(url.ends_with("/receipt"));
+                }
+            }
+            v => panic!("{v:?}"),
+        }
+        let saved: Value = serde_json::from_str(&restored.export_state().unwrap()).unwrap();
+        assert_eq!(
+            saved["data"]["signedOperation"],
+            original["data"]["signedOperation"]
+        );
+        assert_eq!(
+            saved["data"]["privateBaseline"],
+            original["data"]["privateBaseline"]
+        );
+        assert_eq!(saved["resubmits"], (retry + 1).min(3));
+    }
+}
+
+fn avalanche_plan_result(p: &crate::source_permit::Prepared) -> Value {
+    let principal = evm::decimal(&p.principal_atoms).unwrap();
+    let fee = evm::decimal(&p.maximum_fee_atoms).unwrap();
+    let budget = evm::decimal(&p.budget_atoms).unwrap();
+    json!({"version":3,"transport":"biconomy-permit","chainId":43114,"sourceChainId":43114,"owner":p.owner,"token":p.token,"originAsset":p.origin_asset,"amount":p.principal_atoms,"principalAtoms":p.principal_atoms,"budget":p.budget_atoms,"feeCap":p.maximum_fee_atoms,"maximumFeeAtoms":p.maximum_fee_atoms,"remainingBudget":(budget-principal-fee).to_string(),"expiresAtMs":p.quote["userOps"][0]["upperBoundTimestamp"].as_u64().unwrap()*1000,"preparedFunding":p,"executionAvailable":false})
+}
+fn avalanche_unsigned_prepare(attempt: u8) -> (Arc<SwapOperation>, crate::source_permit::Prepared) {
+    let (op, p) = avalanche_signed_fixture();
+    {
+        let mut e = op.inner.lock().unwrap();
+        e.m.data.signed_operation = None;
+        e.m.data.private_baseline = None;
+        e.m.data.prepared_permit = None;
+        e.m.data.permit_state = None;
+        e.m.approved_ms = None;
+        e.m.data.budget = U256::from(9196626);
+        e.m.step = Step::FundingPrepare {
+            attempt,
+            execute: false,
+        };
+    }
+    (op, p)
+}
+#[test]
+fn avalanche_exact_recipient_fee_rise_requotes_with_headroom_inside_gross_budget() {
+    let (op, p) = avalanche_unsigned_prepare(0);
+    let next = crate::source_permit::tests::reprice(p, 8999999, 196627, 9196626);
+    let id = match op.next_step(T0).unwrap() {
+        SwapStep::Request { id, url, body, .. } => {
+            assert!(url.ends_with("/v1/funding/43114/plan"));
+            let body: Value = serde_json::from_str(&body.unwrap()).unwrap();
+            assert_eq!(body["amount"], "9000000");
+            assert_eq!(body["budget"], "9196626");
+            assert_eq!(
+                evm::addr(body["recipient"].as_str().unwrap()).unwrap(),
+                next.deposit_address
+            );
+            id
+        }
+        v => panic!("{v:?}"),
+    };
+    op.on_response(id, 200, avalanche_plan_result(&next).to_string(), T0)
+        .unwrap();
+    let saved: Value = serde_json::from_str(&op.export_state().unwrap()).unwrap();
+    assert_eq!(saved["step"], json!({"step":"fundingQuote","attempt":1}));
+    assert_eq!(saved["data"]["fundingAmount"], json!(U256::from(8950843)));
+    assert_eq!(saved["data"]["budget"], json!(U256::from(9196626)));
+    assert!(saved["data"]["signedOperation"].is_null());
+    assert!(saved["data"]["preparedPermit"].is_null());
+    let id = match op.next_step(T0).unwrap() {
+        SwapStep::Request { id, url, body, .. } => {
+            assert!(url.ends_with("/aurora/quote"));
+            assert_eq!(
+                serde_json::from_str::<Value>(&body.unwrap()).unwrap()["amount"],
+                "8950843"
+            );
+            id
+        }
+        v => panic!("{v:?}"),
+    };
+    let (mut world, now) = (World::new(), T0);
+    let request = op
+        .inner
+        .lock()
+        .unwrap()
+        .m
+        .data
+        .funding_request
+        .clone()
+        .unwrap();
+    let quoted = world.quote(serde_json::to_value(request).unwrap(), now);
+    op.on_response(id, 200, quoted.to_string(), now).unwrap();
+    let deposit = op
+        .inner
+        .lock()
+        .unwrap()
+        .m
+        .data
+        .funding_quote
+        .as_ref()
+        .unwrap()
+        .deposit_address
+        .clone();
+    let mut final_p = next;
+    final_p.deposit_address = evm::addr(&deposit).unwrap();
+    let final_p = crate::source_permit::tests::reprice(final_p, 8950843, 196627, 9196626);
+    let id = match op.next_step(T0).unwrap() {
+        SwapStep::Request { id, url, .. } => {
+            assert!(url.ends_with("/plan"));
+            id
+        }
+        v => panic!("{v:?}"),
+    };
+    op.on_response(id, 200, avalanche_plan_result(&final_p).to_string(), T0)
+        .unwrap();
+    let e = op.inner.lock().unwrap();
+    assert!(matches!(
+        e.m.step,
+        Step::FundingPermitState { sign: false, .. }
+    ));
+    assert_eq!(
+        e.m.data.prepared_permit.as_ref().unwrap().principal_atoms,
+        e.m.data
+            .funding_quote
+            .as_ref()
+            .unwrap()
+            .amount_in
+            .to_string()
+    );
+    assert!(e.m.data.signed_operation.is_none());
+}
+#[test]
+fn avalanche_exact_recipient_unstable_fee_is_bounded_and_wrapper_tampering_rejected() {
+    let (op, p) = avalanche_unsigned_prepare(MAX_FUNDING_ATTEMPTS - 1);
+    let p = crate::source_permit::tests::reprice(p, 8999999, 196627, 9196626);
+    let id = match op.next_step(T0).unwrap() {
+        SwapStep::Request { id, .. } => id,
+        v => panic!("{v:?}"),
+    };
+    op.on_response(id, 200, avalanche_plan_result(&p).to_string(), T0)
+        .unwrap();
+    assert_eq!(
+        op.next_step(T0).unwrap(),
+        SwapStep::Paused {
+            code: "FEE_UNSTABLE".into()
+        }
+    );
+    assert!(op.inner.lock().unwrap().m.data.signed_operation.is_none());
+    for field in [
+        "unexpected",
+        "maximumFeeAtoms",
+        "principalAtoms",
+        "budget",
+        "preparedFunding",
+    ] {
+        let (op, p) = avalanche_unsigned_prepare(0);
+        let p = crate::source_permit::tests::reprice(p, 9000000, 196626, 9196626);
+        let mut value = avalanche_plan_result(&p);
+        value[field] = json!("1");
+        let id = match op.next_step(T0).unwrap() {
+            SwapStep::Request { id, .. } => id,
+            v => panic!("{v:?}"),
+        };
+        assert!(
+            op.on_response(id, 200, value.to_string(), T0).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn avalanche_fee_requote_preserves_approved_limits_and_cannot_reuse_changed_terms() {
+    let (op, p) = avalanche_unsigned_prepare(0);
+    {
+        let mut e = op.inner.lock().unwrap();
+        e.m.data.review_limits = Some(e.funding_review_limits().unwrap());
+        e.m.approved_ms = Some(T0);
+        e.m.step = Step::FundingPrepare {
+            attempt: 0,
+            execute: true,
+        };
+    }
+    let original = op.inner.lock().unwrap().m.data.review_limits.clone();
+    let changed = crate::source_permit::tests::reprice(p, 8999999, 196627, 9196626);
+    let id = match op.next_step(T0).unwrap() {
+        SwapStep::Request { id, .. } => id,
+        v => panic!("{v:?}"),
+    };
+    op.on_response(id, 200, avalanche_plan_result(&changed).to_string(), T0)
+        .unwrap();
+    let e = op.inner.lock().unwrap();
+    assert_eq!(
+        serde_json::to_value(&e.m.data.review_limits).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    assert!(!e.within_funding_review().unwrap());
+    assert!(e.m.data.signed_operation.is_none());
+    assert!(matches!(e.m.step, Step::FundingQuote { attempt: 1 }));
+}

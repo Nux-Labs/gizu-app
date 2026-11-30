@@ -14,6 +14,7 @@ import io.gizu.storedwallet.fundingReservations
 import io.gizu.storedwallet.fundingSourceId
 import io.gizu.storedwallet.portfolio.NativeOwnedConfidentialPortfolio
 import io.gizu.storedwallet.portfolio.NativeOwnedPortfolio
+import io.gizu.storedwallet.revertedFundingSource
 import java.math.BigInteger
 import java.security.SecureRandom
 import kotlinx.coroutines.CancellationException
@@ -405,6 +406,12 @@ internal class SwapEngine(
       store.load().use { record -> reservations = fundingReservations(saved.context, record) }
     fundingAddress = root.getString("fundingAddress")
     operation = SwapOperation.restore(root.getString("state"), gateway)
+    val op = checkNotNull(operation)
+    if (
+      batch != null &&
+        revertedFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
+    )
+      persist()
   }
 
   /**
@@ -415,6 +422,13 @@ internal class SwapEngine(
     while (true) {
       store.load().use { record -> assertExecutionAvailable(record) }
       var op = checkNotNull(operation)
+      if (
+        batch != null &&
+          revertedFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
+      ) {
+        persist()
+        return SwapUi.Done(view())
+      }
       if (
         fundingAuthority() &&
           !JSONObject(op.exportState()).isNull("approvedMs") &&
@@ -832,6 +846,15 @@ internal class SwapEngine(
   }
 
   fun cancel() {
+    val op = operation
+    if (
+      batch != null &&
+        op != null &&
+        revertedFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
+    ) {
+      persist()
+      return
+    }
     approvalScope?.invalidate()
     displayedScope?.invalidate()
     approvalScope = null
@@ -864,6 +887,7 @@ internal class SwapEngine(
       "phase" to status.getString("phase"),
       "step" to status.getString("step"),
       "pausedCode" to text("pausedCode"),
+      "sourceReverted" to status.optBoolean("sourceReverted"),
       "targetSymbol" to status.optString("targetSymbol"),
       "targetDecimals" to status.optInt("targetDecimals"),
       "sourceAtoms" to status.optString("sourceAtoms"),
@@ -943,6 +967,40 @@ internal class SwapEngine(
       lastInvalidatedPublicSaleProgress = progress
     }
     saved.save(batch?.id ?: op.operationId(), state, checkNotNull(fundingAddress), batch?.json)
+    if (batch != null && revertedFundingSource(JSONObject(state), current)) {
+      val funding = checkNotNull(batch)
+      check(funding.pooled && !funding.executing && !funding.current.has("creditedAtoms"))
+      val child = funding.current
+      val ledger = checkNotNull(reservations)
+      ledger.adoptSavedSource(
+        op.operationId(),
+        child.getString("fundingAddress"),
+        child.getInt("sourceIndex"),
+        child.getString("budgetAtoms"),
+        0,
+        "swap",
+        43114,
+      )
+      ledger.complete(op.operationId()) {
+        if (!child.optBoolean("originObservationInvalidated")) {
+          store.load().use { record ->
+            MainnetPortfolio(saved.context)
+              .invalidateConfirmedFunding(record, 43114, child.getString("fundingAddress"))
+          }
+          child.put("originObservationInvalidated", true)
+          saved.save(funding.id, state, checkNotNull(fundingAddress), funding.json)
+        }
+      }
+      child.put("originObservationInvalidated", true)
+      funding.cancel()
+      ledger.cancelBatchUnsigned(funding.id)
+      approvalScope?.invalidate()
+      displayedScope?.invalidate()
+      approvalScope = null
+      displayedScope = null
+      saved.save(funding.id, state, checkNotNull(fundingAddress), funding.json)
+      return
+    }
     // Signatures are durably saved before the shared source reservation becomes signed.
     if (
       fundingAuthority() &&

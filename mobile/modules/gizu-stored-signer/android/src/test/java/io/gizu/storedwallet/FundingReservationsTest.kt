@@ -8,6 +8,32 @@ import org.junit.Test
 
 class FundingReservationsTest {
   @Test
+  fun avalancheSignedRootSurvivesExpiryRestartAndCancellationWithoutOtherChainCollision() {
+    val file = File()
+    val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    val owner = "0x" + "1".repeat(40)
+    var now = 0L
+    val ledger = FundingReservations(file, { key }, "wallet", "generation") { now }
+    assertEquals(
+      "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+      fundingNetwork(43114).originAsset,
+    )
+    assertEquals("https://api.avax.network/ext/bc/C/rpc", fundingNetwork(43114).rpc)
+    ledger.reserveOperation("permit-root", "swap", 0, owner, 1, "5000000", "10000000", 43114)
+    ledger.markSigned("permit-root")
+    now = 999999L
+    val restored = FundingReservations(file, { key }, "wallet", "generation") { now }
+    assertEquals("5000000", restored.reservedAtoms(owner, 43114))
+    assertEquals("0", restored.reservedAtoms(owner, 143))
+    assertThrows(IllegalStateException::class.java) { restored.cancelUnsigned("permit-root") }
+    assertThrows(IllegalStateException::class.java) {
+      restored.adoptSavedSource("permit-root", owner, 1, "5000000", 0, "swap", 143)
+    }
+    restored.complete("permit-root")
+    assertEquals("0", ledger.reservedAtoms(owner, 43114))
+  }
+
+  @Test
   fun parentCancellationReleasesOnlyItsUnsignedSourcesAndBindsMembership() {
     val file = File()
     val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()

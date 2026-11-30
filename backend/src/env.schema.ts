@@ -22,18 +22,25 @@ const apiEnvSchema = z
         const parts = value.split(",").map((part) => part.trim());
         if (
           parts.length === 0 ||
-          parts.some((part) => !["143", "8453", "42161"].includes(part)) ||
+          parts.some(
+            (part) => !["143", "8453", "42161", "43114"].includes(part),
+          ) ||
           new Set(parts).size !== parts.length
         ) {
           context.addIssue({
             code: "custom",
             message:
-              "expected a unique comma-separated subset of 143,8453,42161",
+              "expected a unique comma-separated subset of 143,8453,42161,43114",
           });
           return z.NEVER;
         }
-        return parts.map((part) => Number(part) as 143 | 8453 | 42161);
+        return parts.map((part) => Number(part) as 143 | 8453 | 42161 | 43114);
       }),
+    BICONOMY_API_KEY: z.string().min(1).optional(),
+    AVALANCHE_RPC_URL: z
+      .url()
+      .refine((value) => value.startsWith("https://"))
+      .optional(),
     ETHEREUM_RPC_URL: z
       .url()
       .refine((value) => value.startsWith("https://"))

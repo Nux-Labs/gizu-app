@@ -31,7 +31,8 @@ export type SourceFeePlan = {
   feeCap: string;
   remainingBudget: string;
   expiresAtMs: number;
-  userOperation: Record<string, string>;
+  userOperation?: Record<string, string>;
+  preparedFunding?: Record<string, unknown>;
 };
 export type SponsoredRequest = {
   walletId: string;
@@ -59,7 +60,8 @@ export type SponsoredRequest = {
     confidentialAccount: string;
     refundOwner: string;
   };
-  userOperation: Record<string, string>;
+  userOperation?: Record<string, string>;
+  preparedFunding?: Record<string, unknown>;
 };
 export type SponsoredOperation = {
   sourceChainId?: FundingChainId;
@@ -287,6 +289,62 @@ export function parseSourceFeePlan(
 ): SourceFeePlan {
   const selected = sourceBinding(intent, source);
   const r = earnObject(value);
+  if (selected.chainId === 43114) {
+    const p = earnObject(r.preparedFunding),
+      actual = earnAtoms(r.amount);
+    const feeCap = earnAtoms(r.feeCap),
+      remainingBudget = earnAtoms(r.remainingBudget);
+    const origin = "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near";
+    if (
+      r.version !== 3 ||
+      r.transport !== "biconomy-permit" ||
+      r.chainId !== 43114 ||
+      r.sourceChainId !== 43114 ||
+      !same(r.owner, intent.sourceAddress) ||
+      !same(r.token, selected.token) ||
+      r.originAsset !== origin ||
+      BigInt(actual) <= 0n ||
+      BigInt(actual) > BigInt(amount) ||
+      r.principalAtoms !== actual ||
+      r.budget !== budget ||
+      r.maximumFeeAtoms !== feeCap ||
+      BigInt(feeCap) <= 0n ||
+      BigInt(actual) + BigInt(feeCap) + BigInt(remainingBudget) !== BigInt(budget) ||
+      !integer(r.expiresAtMs) ||
+      r.expiresAtMs <= now ||
+      r.expiresAtMs > now + 1200000 ||
+      p.version !== 3 ||
+      p.transport !== "biconomy-permit" ||
+      p.chainId !== 43114 ||
+      !same(p.owner, intent.sourceAddress) ||
+      !same(p.refundOwner, intent.sourceAddress) ||
+      !same(p.token, selected.token) ||
+      !same(p.depositAddress, recipient) ||
+      p.originAsset !== origin ||
+      p.principalAtoms !== actual ||
+      p.budgetAtoms !== budget ||
+      p.maximumFeeAtoms !== feeCap ||
+      earnAtoms(p.maximumSourceDebitAtoms) !== (BigInt(actual) + BigInt(feeCap)).toString() ||
+      p.meeVersion !== "2.2.3" ||
+      !address(p.companion) ||
+      same(p.companion, intent.sourceAddress) ||
+      r.userOperation !== undefined ||
+      r.operation !== undefined
+    )
+      throw new Error("Avalanche permit funding binding changed or expired.");
+    earnAtoms(p.permitNonce);
+    earnObject(p.quote);
+    earnObject(p.trigger);
+    return {
+      sourceChainId: 43114,
+      amount: actual,
+      budget,
+      feeCap,
+      remainingBudget,
+      expiresAtMs: r.expiresAtMs,
+      preparedFunding: p,
+    };
+  }
   if (
     r.version !== (selected.chainId === 143 ? "gizu-monad-funding-v1" : "gizu-source-funding-v2") ||
     r.chainId !== selected.chainId ||
@@ -390,8 +448,10 @@ export function sourceFundingProposal(
     (fees.sourceChainId !== undefined && fees.sourceChainId !== selected.chainId) ||
     (source !== undefined && sourceAccountIndex !== source.accountIndex) ||
     BigInt(fees.remainingBudget) < 10000n ||
-    !same(fees.userOperation.sender, intent.sourceAddress) ||
-    !same(fees.userOperation.paymaster, earnPaymaster)
+    (selected.chainId === 43114
+      ? !fees.preparedFunding || fees.userOperation !== undefined
+      : !same(fees.userOperation?.sender, intent.sourceAddress) ||
+        !same(fees.userOperation?.paymaster, earnPaymaster))
   )
     throw new Error("Source budget changed. Refresh fees before authorizing.");
   return {
@@ -407,8 +467,15 @@ export function sourceFundingProposal(
       expectedFrom: intent.sourceAddress,
       token: selected.token,
       amountAtoms: fees.amount,
-      nonce: fees.userOperation.nonce!,
-      deadline: Math.min(quote.expiresAt, Math.floor(now / 1000) + 180),
+      nonce:
+        selected.chainId === 43114
+          ? "0x" + BigInt(earnAtoms(fees.preparedFunding?.permitNonce)).toString(16)
+          : fees.userOperation!.nonce!,
+      deadline: Math.min(
+        quote.expiresAt,
+        selected.chainId === 43114 ? Math.floor(fees.expiresAtMs / 1000) : Number.MAX_SAFE_INTEGER,
+        Math.floor(now / 1000) + 180,
+      ),
       maximumTokenFeeAtoms: fees.feeCap,
       budgetAtoms: budget,
       withdrawalReserveAtoms: "10000",
@@ -418,7 +485,9 @@ export function sourceFundingProposal(
       confidentialAccount: intent.confidentialAddress,
       refundOwner: intent.sourceAddress,
     },
-    userOperation: { ...fees.userOperation },
+    ...(selected.chainId === 43114
+      ? { preparedFunding: { ...fees.preparedFunding } }
+      : { userOperation: { ...fees.userOperation } }),
   };
 }
 export function parseSponsoredOperations(value: unknown, intent: EarnIntent): SponsoredOperation[] {

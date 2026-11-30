@@ -1,5 +1,23 @@
 # Confidential Earn integration
 
+## Avalanche source extension (2026-11-30)
+
+Funding contract 3 adds Circle-native Avalanche C-Chain USDC (43114) from the same
+Account 1 address. Only that source deposit uses the pinned Biconomy permit
+transport; the amount remains a gross budget. Its confirmed credit joins the
+same Account 2 private USDC, and the existing Earn payout, vault, signing,
+withdrawal and recipient distribution stages continue unchanged. iOS guided
+Earn remains unavailable.
+
+The Android engine reuses its approval, encrypted journal, source reservation
+and original private baseline. Existing journal payload slots store the
+chain-qualified opaque preparation and exact signed quote; they never represent
+Avalanche as an EIP-7702 UserOperation. Finalized receipt and cleanup evidence
+precede private-credit reconciliation. Exact retransmission preserves the same
+root/signature/baseline, while unsigned fee changes use the existing bounded
+requote and approval-limit checks. See [enablement](BACKEND_RUNTIME.md#funding-network-enablement)
+and the [plan](../feature-plans/AVALANCHE_FUNDING.md).
+
 ## Funding expansion (2026-11-26)
 
 Funding contract 2 can use Account 1 USDC on Monad (143), Base (8453) and

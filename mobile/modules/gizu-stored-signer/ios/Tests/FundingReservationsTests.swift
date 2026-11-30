@@ -26,6 +26,40 @@ final class FundingReservationsTests: WalletTestCase {
     XCTAssertEqual(try ledger.reservedAtoms(chainId: 42161, owner: owner), "8000000")
   }
 
+  func testAvalancheSignedReservationSurvivesRestartPruneCancelAndMismatchedCompletion() throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    defer { wallet.close() }
+    try store.create(wallet)
+    let ledger = FundingReservations(store: store, record: wallet)
+    try ledger.reserve(parentId: "avalanche", sources: [source(43114)])
+    try ledger.reserve(parentId: "monad", sources: [source(143)])
+    try ledger.markSigned(parentId: "avalanche", sourceId: "43114:\(owner)", operationId: "permit-root")
+    let restored = FundingReservations(store: store, record: wallet)
+    try restored.pruneOrphanUnsigned(activeParentIds: [])
+    try restored.releaseUnsigned(parentId: "avalanche")
+    XCTAssertEqual(try restored.reservedAtoms(chainId: 143, owner: owner), "0")
+    XCTAssertEqual(try restored.reservedAtoms(chainId: 43114, owner: owner), "8000000")
+    XCTAssertThrowsError(try restored.complete(parentId: "avalanche", sourceId: "43114:\(owner)", operationId: "different-root"))
+    XCTAssertThrowsError(try restored.reserve(parentId: "another", sources: [source(43114)]))
+    try restored.complete(parentId: "avalanche", sourceId: "43114:\(owner)", operationId: "permit-root")
+    XCTAssertEqual(try ledger.reservedAtoms(chainId: 43114, owner: owner), "0")
+  }
+
+  func testAvalancheRejectsBridgedTokenInNewAndRecoveredOwnership() throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    defer { wallet.close() }
+    try store.create(wallet)
+    let ledger = FundingReservations(store: store, record: wallet)
+    var bridged = try source(43114)
+    bridged["token"] = "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664"
+    XCTAssertThrowsError(try ledger.reserve(parentId: "bridged", sources: [bridged]))
+    XCTAssertThrowsError(try ledger.adoptSigned(parentId: "bridged", sourceId: "43114:\(owner)", chainId: 43114,
+      token: bridged["token"] as! String, owner: owner, budgetAtoms: "8000000", operationId: "permit-root"))
+    XCTAssertEqual(try ledger.reservedAtoms(chainId: 43114, owner: owner), "0")
+  }
+
   func testSameAddressDifferentNetworksAndConcurrentParentsCannotOverbook() throws {
     let store = try storage()
     let wallet = try record(verified: true)

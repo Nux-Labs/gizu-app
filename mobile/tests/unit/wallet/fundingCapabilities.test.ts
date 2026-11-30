@@ -77,3 +77,60 @@ test("deposit networks and Ethereum admission share one fresh backend capability
   expect(await fundingCapabilityService.ethereumPrivateFundingAvailable()).toBe(true);
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+const permitCapabilities = (ids = [143, 8453, 42161, 43114]) => ({
+  fundingContractVersion: 3,
+  fundingChainIds: ids,
+  fundingTransports: Object.fromEntries(
+    ids.map((id) => [String(id), id === 43114 ? "biconomy-permit" : "pimlico-7702"]),
+  ),
+});
+test("contract 3 admits Avalanche only through the native/backend transport intersection", () => {
+  expect(
+    supportedFundingNetworks(permitCapabilities(), permitCapabilities()).map((n) => n.chainId),
+  ).toEqual([143, 8453, 42161, 43114]);
+  expect(
+    supportedFundingNetworks(capabilities([143, 8453, 42161]), permitCapabilities()).map(
+      (n) => n.chainId,
+    ),
+  ).toEqual([143, 8453, 42161]);
+  expect(
+    supportedFundingNetworks(permitCapabilities(), capabilities([143, 8453, 42161])).map(
+      (n) => n.chainId,
+    ),
+  ).toEqual([143, 8453, 42161]);
+});
+test("contract 3 requires exact transports and contract 2 cannot claim Avalanche", () => {
+  const bad = permitCapabilities();
+  bad.fundingTransports["43114"] = "pimlico-7702";
+  expect(supportedFundingNetworks(permitCapabilities(), bad)).toEqual([]);
+  expect(
+    supportedFundingNetworks(permitCapabilities(), {
+      ...permitCapabilities(),
+      fundingTransports: {},
+    }),
+  ).toEqual([]);
+  expect(supportedFundingNetworks(permitCapabilities(), capabilities([143, 43114]))).toEqual([]);
+});
+test("capability reads negotiate contract 3 while preserving Ethereum private qualification", async () => {
+  jest.mocked(getSignerCapabilities).mockResolvedValue({
+    ...(await getSignerCapabilities()),
+    ...permitCapabilities(),
+  } as Awaited<ReturnType<typeof getSignerCapabilities>>);
+  const fetcher = jest.spyOn(global, "fetch").mockResolvedValue({
+    status: 200,
+    ok: true,
+    json: async () => ({
+      ...permitCapabilities(),
+      earnPrivateFundingVersion: 2,
+      earnPrivateFundingProfileChainIds: [1],
+    }),
+  } as Response);
+  expect((await fundingCapabilityService.networks()).map((n) => n.chainId)).toContain(43114);
+  expect(fetcher).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ headers: { "x-gizu-funding-contract": "3" } }),
+  );
+  expect(await fundingCapabilityService.ethereumPrivateFundingAvailable()).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});

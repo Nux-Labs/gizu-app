@@ -19,6 +19,19 @@ internal func fundingUsdc(_ chain: Int) throws -> String {
   case 143: return "0x754704bc059f8c67012fed69bc8a327a5aafb603"
   case 8453: return "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
   case 42161: return "0xaf88d065e77c8cc2239327c5edb3a432268e5831"
+  case 43114: return "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+  default: throw FundingPortfolioError.invalid
+  }
+}
+
+/// The active Aurora origin is part of source identity, independent of the token contract.
+internal func fundingOriginAsset(_ chain: Int) throws -> String {
+  let token = try fundingUsdc(chain)
+  switch chain {
+  case 143: return "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx"
+  case 8453: return "nep141:base-\(token).omft.near"
+  case 42161: return "nep141:arb-\(token).omft.near"
+  case 43114: return "nep141:avax-\(token).omdep.near"
   default: throw FundingPortfolioError.invalid
   }
 }

@@ -130,12 +130,17 @@ private constructor(
           "Saved funding proposal does not match its committed reservation"
         }
         val unsigned = row.getJSONObject("unsignedUserOperation")
-        check(
-          unsigned.getString("sender").equals(owner, true) &&
-            (!unsigned.has("signature") || unsigned.getString("signature") == "0x") &&
-            !unsigned.has("eip7702Auth")
-        )
-        check(quantity(p.getString("nonce")) == quantity(unsigned.getString("nonce")))
+        if (chain == 43114) {
+          check(!row.has("authorization"))
+          requireUnsignedSponsoredSource(p, unsigned)
+        } else {
+          check(
+            unsigned.getString("sender").equals(owner, true) &&
+              (!unsigned.has("signature") || unsigned.getString("signature") == "0x") &&
+              !unsigned.has("eip7702Auth")
+          )
+          check(quantity(p.getString("nonce")) == quantity(unsigned.getString("nonce")))
+        }
         val amount = fundingBatchAtoms(p.getString("amountAtoms"))
         val budget = fundingBatchAtoms(p.getString("budgetAtoms"))
         check(
@@ -144,18 +149,20 @@ private constructor(
               fundingBatchAtoms(p.getString("maximumTokenFeeAtoms")) +
               fundingBatchAtoms(p.getString("withdrawalReserveAtoms")) <= budget
         )
-        check(
-          quantity(unsigned.getString("maxPriorityFeePerGas")) <=
-            quantity(unsigned.getString("maxFeePerGas"))
-        )
-        for (field in
-          listOf(
-            "callGasLimit",
-            "verificationGasLimit",
-            "preVerificationGas",
-            "maxFeePerGas",
-            "maxPriorityFeePerGas",
-          )) quantity(unsigned.getString(field))
+        if (chain != 43114) {
+          check(
+            quantity(unsigned.getString("maxPriorityFeePerGas")) <=
+              quantity(unsigned.getString("maxFeePerGas"))
+          )
+          for (field in
+            listOf(
+              "callGasLimit",
+              "verificationGasLimit",
+              "preVerificationGas",
+              "maxFeePerGas",
+              "maxPriorityFeePerGas",
+            )) quantity(unsigned.getString(field))
+        }
         val spending = row.sponsoredSpendSaved()
         val allowed =
           !row.optBoolean("cancelled") &&
@@ -261,14 +268,19 @@ private constructor(
         )
       check(scope(p) == scope(JSONObject(entry.proposal))) { "Approved source limits changed" }
       check(p.getLong("revision") >= JSONObject(entry.currentProposal).getLong("revision"))
-      check(
-        unsigned.getString("sender").equals(p.getString("expectedFrom"), true) &&
-          quantity(unsigned.getString("nonce")) == quantity(p.getString("nonce"))
-      )
-      check(
-        (!unsigned.has("signature") || unsigned.getString("signature") == "0x") &&
-          !unsigned.has("eip7702Auth")
-      )
+      if (p.getInt("chainId") == 43114) {
+        check(!row.has("authorization"))
+        requireUnsignedSponsoredSource(p, unsigned)
+      } else {
+        check(
+          unsigned.getString("sender").equals(p.getString("expectedFrom"), true) &&
+            quantity(unsigned.getString("nonce")) == quantity(p.getString("nonce"))
+        )
+        check(
+          (!unsigned.has("signature") || unsigned.getString("signature") == "0x") &&
+            !unsigned.has("eip7702Auth")
+        )
+      }
       entry.currentProposal = proposal
       entry.currentUnsigned = original
     }

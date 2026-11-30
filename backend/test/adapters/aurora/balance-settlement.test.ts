@@ -46,6 +46,7 @@ async function auth() {
 function setup(
   originAsset = monadUsdcAssetId,
   diagnose?: (event: unknown) => void,
+  sourceFunding?: ConstructorParameters<typeof ConfidentialSettlement>[5],
 ) {
   let balance = "100",
     status = "SUCCESS";
@@ -99,7 +100,14 @@ function setup(
     );
   };
   const service = () =>
-    new ConfidentialSettlement("api-key", fetcher, () => clock, key, diagnose);
+    new ConfidentialSettlement(
+      "api-key",
+      fetcher,
+      () => clock,
+      key,
+      diagnose,
+      sourceFunding,
+    );
   const quote = {
     operationId: "fund_1",
     revision: 1,
@@ -193,16 +201,22 @@ for (const origin of [
   "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
 ]) {
   test(`bounded source credit accepts ${origin} into the same canonical private asset`, async () => {
-    const f = setup(origin), signed = await auth();
+    const f = setup(origin),
+      signed = await auth();
     const baseline = await f.service().baseline(signed);
     f.setBalance("995100");
-    const expected = { ...f.expected, baselineEnvelope: baseline.baselineEnvelope };
+    const expected = {
+      ...f.expected,
+      baselineEnvelope: baseline.baselineEnvelope,
+    };
     const credited = await f.service().read(signed, expected);
     assert.equal(credited.assetId, monadUsdcAssetId);
     assert.equal(credited.creditedAtoms, "995000");
     assert.equal(credited.status, "credited");
-    assert.ok(!f.calls.some(path => path.includes("history")));
-    await assert.rejects(f.service().read(signed, { ...expected, originAsset: monadUsdcAssetId }));
+    assert.ok(!f.calls.some((path) => path.includes("history")));
+    await assert.rejects(
+      f.service().read(signed, { ...expected, originAsset: monadUsdcAssetId }),
+    );
   });
 }
 
@@ -595,4 +609,98 @@ test("settlement checks log only route status, balance entry kinds and credit cl
   ]);
   for (const secret of ["995000", "100", C, deposit, tx, "jwt", "api-key"])
     assert.ok(!JSON.stringify(events).includes(secret));
+});
+
+test("Avalanche private credit requires a bound canonical source proof before any private balance credit", async () => {
+  const f = setup(
+      "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+    ),
+    signed = await auth(),
+    baseline = await f.service().baseline(signed);
+  f.setBalance("995100");
+  await assert.rejects(
+    f
+      .service()
+      .read(signed, {
+        ...f.expected,
+        baselineEnvelope: baseline.baselineEnvelope,
+      }),
+    /source|permit|origin/i,
+  );
+  assert.ok(!f.calls.some((path) => path.includes("history")));
+});
+
+import { readFileSync } from "node:fs";
+import type { ReceiptPermitFunding } from "../../../src/ports/source-funding.port.ts";
+test("Avalanche receipt gate leaves pending source uncredited then seals only bounded authenticated private credit", async () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      new URL("../../fixtures/avalanche-permit-unsigned.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const sourceProof: ReceiptPermitFunding = {
+    quoteHash: fixture.quote.quote.hash,
+    prepared: {
+      version: 3,
+      transport: "biconomy-permit",
+      chainId: 43114,
+      owner,
+      token: fixture.quote.trigger.tokenAddress,
+      originAsset:
+        "nep141:avax-0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e.omdep.near",
+      depositAddress: deposit,
+      refundOwner: owner,
+      principalAtoms: "1000000",
+      budgetAtoms: "2000000",
+      maximumSourceDebitAtoms: "1196626",
+      maximumFeeAtoms: "196626",
+      permitNonce: "0",
+      companion: fixture.companion,
+      meeVersion: "2.2.3",
+      ...fixture.quote,
+    },
+  };
+  let confirmed = false;
+  const f = setup(sourceProof.prepared.originAsset, undefined, {
+    receipt: async () => ({
+      version: 3,
+      transport: "biconomy-permit",
+      sourceChainId: 43114,
+      quoteHash: sourceProof.quoteHash,
+      status: confirmed ? "confirmed" : "pending",
+      found: confirmed,
+      success: confirmed,
+      cleanupComplete: confirmed,
+      transactionHash: tx,
+      principalAtoms: "1000000",
+      receipts: [],
+    }),
+  });
+  const signed = await auth(),
+    baseline = await f.service().baseline(signed);
+  f.setBalance("995100");
+  const expected = {
+    ...f.expected,
+    baselineEnvelope: baseline.baselineEnvelope,
+    sourceProof,
+  };
+  assert.equal((await f.service().read(signed, expected)).creditedAtoms, "0");
+  confirmed = true;
+  const proof = await f.service().read(signed, expected);
+  assert.equal(proof.status, "credited");
+  assert.equal(proof.creditedAtoms, "995000");
+  assert.ok(!f.calls.some((path) => path.includes("history")));
+  await assert.rejects(
+    f
+      .service()
+      .read(signed, {
+        ...expected,
+        sourceProof: {
+          ...sourceProof,
+          prepared: { ...sourceProof.prepared, principalAtoms: "1000001" },
+        },
+      }),
+  );
+  await assert.rejects(f.service().read(signed, expected, true));
 });

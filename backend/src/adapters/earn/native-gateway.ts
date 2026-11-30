@@ -64,7 +64,7 @@ export const nativeQuoteInput = z
     operationId,
     revision,
     profileChainId: z.union([z.literal(1), z.literal(4663)]),
-    sourceChainId: z.union([z.literal(143), z.literal(8453), z.literal(42161)]).optional(),
+    sourceChainId: z.union([z.literal(143), z.literal(8453), z.literal(42161), z.literal(43114)]).optional(),
     sourceOwner: address,
     confidentialAccount: address,
     amountAtoms: decimal,
@@ -79,7 +79,7 @@ export const nativeQuoteBindingInput = z
     operationId,
     revision,
     quoteId: hash,
-    chainId: z.union([z.literal(1), z.literal(143), z.literal(4663), z.literal(8453), z.literal(42161)]),
+    chainId: z.union([z.literal(1), z.literal(143), z.literal(4663), z.literal(8453), z.literal(42161), z.literal(43114)]),
     token: address,
     amountAtoms: decimal,
     confidentialAccount: address,
@@ -271,7 +271,7 @@ export class NativeGatewayError extends Error {
 }
 const recoveredQuote = z.object({
   operationId, revision, quoteId: hash.transform(v => v as Hex), recipient: address, amountAtoms: decimal,
-  chainId: z.union([z.literal(1),z.literal(143),z.literal(4663),z.literal(8453),z.literal(42161)]), token: address,
+  chainId: z.union([z.literal(1),z.literal(143),z.literal(4663),z.literal(8453),z.literal(42161), z.literal(43114)]), token: address,
   confidentialAccount: address, refundOwner: address, expiresAt: z.number().int().positive(),
   authenticatedBodyHash: hash.transform(v => v as Hex), minimumCreditAtoms: decimal, maximumCreditAtoms: decimal.optional(), providerFeeBps: z.number().int().min(0).max(100),
   feePolicy: auroraFeeProofSchema.optional(),

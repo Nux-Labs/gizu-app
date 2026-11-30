@@ -461,8 +461,9 @@ class GizuStoredSignerModule : Module() {
           "earnSponsoredExecution" to eligible(appContext.currentActivity),
           "earnPrivatePayoutExecution" to eligible(appContext.currentActivity),
           "earnPrivateFundingVersion" to 2,
-          "fundingContractVersion" to 2,
-          "fundingChainIds" to listOf(143, 8453, 42161),
+          "fundingContractVersion" to NATIVE_FUNDING_CONTRACT_VERSION,
+          "fundingChainIds" to NATIVE_FUNDING_CHAIN_IDS,
+          "fundingTransports" to NATIVE_FUNDING_TRANSPORTS,
           "earnEthereumLiquidityExecution" to eligible(appContext.currentActivity),
           "earnDepositJourney" to eligible(appContext.currentActivity),
           "earnDepositDistribution" to eligible(appContext.currentActivity),
@@ -4206,6 +4207,7 @@ class GizuStoredSignerModule : Module() {
         confirm(
           activity,
           if (review.kind == "delegation") "Review persistent wallet delegation"
+          else if (review.kind in setOf("permit", "permitRetry")) "Review exact USDC permit"
           else if (singleApproval) "Review withdrawal to private USDC"
           else "Review sponsored earn operation",
           if (singleApproval)

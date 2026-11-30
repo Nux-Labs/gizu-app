@@ -114,6 +114,7 @@ internal class EarnSourceReplanner(
     val state = stateReader(old)
     check(state.owner.equals(owner, true) && sourceAtoms(state.tokenBalanceAtoms) >= budget)
     val auth = op.optJSONObject("authorization")
+    check(sourceChainId != 43114 || auth == null) { "Permit funding cannot authorize delegation" }
     if (auth != null)
       check(
         auth.getString("from").equals(owner, true) &&
@@ -144,7 +145,7 @@ internal class EarnSourceReplanner(
       )
     }
     val reserve = BigInteger.valueOf(10000)
-    val probeCap = fees(confidential, "1").cap
+    val probeCap = fees(confidential, if (sourceChainId == 43114) budget.toString() else "1").cap
     if (limits != null)
       check(probeCap <= sourceAtoms(limits.getString("maximumFeeAtoms"))) {
         "Funding fee exceeds the approved limit"
@@ -209,7 +210,10 @@ internal class EarnSourceReplanner(
         check(finalFees.cap <= sourceAtoms(limits.getString("maximumFeeAtoms"))) {
           "Funding fee exceeds the approved limit"
         }
-      if (amount + finalFees.cap + reserve <= budget) {
+      val preparedAmount =
+        if (sourceChainId == 43114) sourceAtoms(finalFees.operation.getString("principalAtoms"))
+        else amount
+      if (preparedAmount == amount && amount + finalFees.cap + reserve <= budget) {
         check(quote.getLong("expiresAt") > now() / 1000 + 15 && finalFees.expiresAtMs > now()) {
           "Fresh funding terms expired during preparation"
         }
@@ -225,15 +229,21 @@ internal class EarnSourceReplanner(
               "maximumTokenFeeAtoms",
               limits?.getString("maximumFeeAtoms") ?: finalFees.cap.toString(),
             )
-            .put("nonce", finalFees.operation.getString("nonce"))
+            .put(
+              "nonce",
+              if (sourceChainId == 43114)
+                "0x" + sourceAtoms(finalFees.operation.getString("permitNonce")).toString(16)
+              else finalFees.operation.getString("nonce"),
+            )
             .put("deadline", minOf(quote.getLong("expiresAt"), now() / 1000 + 180))
             .put("recipient", quote.getString("recipient"))
             .put("quoteId", quote.getString("quoteId"))
+        if (sourceChainId == 43114) requireUnsignedSponsoredSource(p, finalFees.operation)
         // Identity, batch, cycle and approved budget are copied unchanged. No signature is
         // produced.
         return p to finalFees.operation
       }
-      amount = budget - finalFees.cap - reserve
+      amount = minOf(preparedAmount, budget - finalFees.cap - reserve)
     }
     error("Fresh source fees did not stabilize inside the saved budget")
   }
@@ -261,6 +271,65 @@ private fun parseSourceReplanFees(
   sourceChainId: Int,
 ): SourceReplanFees {
   val network = fundingNetwork(sourceChainId)
+  if (sourceChainId == 43114) {
+    check(
+      row.getInt("version") == 3 &&
+        row.getString("transport") == "biconomy-permit" &&
+        row.getInt("chainId") == 43114 &&
+        row.getInt("sourceChainId") == 43114
+    )
+    check(
+      row.getString("owner").equals(owner, true) &&
+        row.getString("token").equals(network.token, true) &&
+        row.getString("originAsset") == network.originAsset
+    )
+    check(
+      row.getString("budget") == budget &&
+        !row.getBoolean("executionAvailable") &&
+        !row.has("userOperation") &&
+        !row.has("operation")
+    )
+    val actual = sourceAtoms(row.getString("amount"))
+    val cap = sourceAtoms(row.getString("feeCap"))
+    val total = sourceAtoms(budget)
+    check(
+      actual in BigInteger.ONE..sourceAtoms(amount) &&
+        cap > BigInteger.ZERO &&
+        actual + cap + sourceAtoms(row.getString("remainingBudget")) == total
+    )
+    check(row.getLong("expiresAtMs") > now && row.getLong("expiresAtMs") <= now + 1200000L)
+    val prepared = row.getJSONObject("preparedFunding")
+    check(
+      prepared.getInt("version") == 3 &&
+        prepared.getString("transport") == "biconomy-permit" &&
+        prepared.getInt("chainId") == 43114 &&
+        prepared.getString("meeVersion") == "2.2.3"
+    )
+    check(
+      prepared.getString("owner").equals(owner, true) &&
+        prepared.getString("refundOwner").equals(owner, true) &&
+        prepared.getString("token").equals(network.token, true) &&
+        prepared.getString("originAsset") == network.originAsset
+    )
+    check(
+      prepared.getString("depositAddress").equals(recipient, true) &&
+        prepared.getString("principalAtoms") == actual.toString() &&
+        prepared.getString("budgetAtoms") == budget &&
+        sourceAtoms(prepared.getString("maximumFeeAtoms")) == cap
+    )
+    check(
+      sourceAtoms(prepared.getString("maximumSourceDebitAtoms")) == actual + cap &&
+        actual + cap <= total
+    )
+    check(sourceAtoms(prepared.getString("permitNonce")) == quantity(state.entryPointNonce))
+    check(
+      !prepared.has("signature") && !prepared.has("eip7702Auth") && !prepared.has("authorization")
+    )
+    earnHash(prepared.getJSONObject("quote").getString("hash"))
+    earnAddressWord(prepared.getString("companion"))
+    check(!prepared.getString("companion").equals(owner, true))
+    return SourceReplanFees(cap, JSONObject(prepared.toString()), row.getLong("expiresAtMs"))
+  }
   check(
     row.getString("version") ==
       (if (sourceChainId == 143) "gizu-monad-funding-v1" else "gizu-source-funding-v2") &&

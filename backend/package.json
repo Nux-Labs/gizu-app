@@ -19,12 +19,19 @@
     "gas:doctor": "node --experimental-transform-types scripts/gas-doctor.ts",
     "signups:export": "node scripts/export-early-access.mjs",
     "signups:dev": "node --experimental-transform-types scripts/early-access-dev.ts",
-    "swap:measure": "node --experimental-transform-types scripts/measure-swap-targets.ts"
+    "swap:measure": "node --experimental-transform-types scripts/measure-swap-targets.ts",
+    "test:container-config": "node --test scripts/container-config.test.mjs"
   },
   "dependencies": {
     "@1inch/fusion-sdk": "2.4.15",
+    "@biconomy/abstractjs": "2.0.3",
     "@fastify/type-provider-zod": "1.0.0",
+    "@metamask/delegation-toolkit": "0.11.0",
     "@morpho-org/morpho-sdk": "6.0.0",
+    "@noble/curves": "2.0.1",
+    "@openzeppelin/merkle-tree": "1.0.8",
+    "@rhinestone/module-sdk": "0.4.0",
+    "@safe-global/types-kit": "3.0.0",
     "@scure/base": "1.2.6",
     "assert": "2.1.0",
     "axios": "1.20.0",

@@ -1,5 +1,20 @@
 # Native portfolio, holdings and swap recovery
 
+## Avalanche funding observations (2026-11-30)
+
+The same chain-qualified Account 1 observation/cache/reservation path now includes
+native Avalanche USDC. The canonical private balance is still read and counted
+once. Public owned-USDC overlap is deducted by chain/token/owner identity, so an
+identical EVM owner on Monad, Base, Arbitrum and Avalanche does not alias balances.
+A missing source observation stays unknown; disabled sources cannot block a
+sufficient enabled source. Installed contract-3 transports intersect backend
+admission before a source can fund a new operation.
+
+A signed Avalanche child retains its reservation across expiry and restart.
+Only native-verified source execution and cleanup, or a proven final source
+failure/refund, retire it and invalidate that source's cached balance. Source
+failure never becomes private credit or starts the downstream action.
+
 ## Multi-network funding cash (2026-11-26)
 
 The native portfolio adds `fundingSources` and `fundingCash` while preserving

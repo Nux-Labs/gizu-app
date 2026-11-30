@@ -8,17 +8,41 @@ deployed on AWS at `https://api.gizu.io` with networking configured.
 ## Funding network enablement
 
 `FUNDING_CHAIN_IDS` is an explicit, unique, nonempty comma-separated list from
-`143,8453,42161`. It defaults to `143`. A controlled feature environment can set
-`FUNDING_CHAIN_IDS=143,8453,42161` to expose Base and Arbitrum for funded testing.
-Native capability 2 declares implementation support; the deployed backend list
-controls new source availability. Old backends without the capability endpoint
-remain Monad-only.
+`143,8453,42161,43114`. It defaults to `143`. A controlled feature environment can set
+`FUNDING_CHAIN_IDS=143,8453,42161,43114` for funded testing. Avalanche also needs an
+explicit server-only `BICONOMY_API_KEY`; it is omitted from capabilities without
+that credential. Optional HTTPS `AVALANCHE_RPC_URL` overrides the public C-Chain
+RPC. Runtime code never falls back to the SDK demo key.
+
+Clients request `GET /v1/funding/capabilities` with
+`x-gizu-funding-contract: 3`. Version 3 returns the enabled chain IDs and an exact
+`fundingTransports` map: `pimlico-7702` for 143/8453/42161 and `biconomy-permit`
+for 43114. Unversioned/version-2 clients only receive the original three networks.
+New native clients intersect their installed transports with that response;
+version-2 backends still work, and an explicit legacy 404 remains Monad-only.
+Ethereum private-funded Earn retains its separate profile-1 qualification flag.
+
+Avalanche uses pinned `@biconomy/abstractjs` 2.0.3 and MEE 2.2.3/Nexus 1.3.3.
+The existing `/v1/funding/43114/{plan,prepare,submit,receipt}` routes accept only
+Circle-native USDC and the active Aurora Avalanche origin. The preparation
+includes exact principal, fee, debit and gross-budget caps. Its EIP-2612 deadline
+is the independently reconstructed quote root. The backend has a watch-only
+account; user signatures stay native. Signing validates all operations, runtime
+pins, source/companion nonces and the exact USDC domain. Receipt validation
+requires canonical execution evidence and successful cleanup; relay acceptance or
+a timeout cannot release signed reservations. No AVAX top-up is introduced.
+
+Every source still credits the same canonical private USDC. Existing sequential
+bounded balance-delta reconciliation retains the original signed baseline; no
+`/history` dependency, replacement balance pool or per-network downstream action
+is added. Avalanche Earn settlement additionally binds the prepared source/root
+in `sourceProof`, so receipt and cleanup are checked before private credit.
 
 Enablement applies to new source planning, preparation and source quotes. It does
 not select the Swap/Earn destination and does not gate already-private spending.
 When disabling a source, retain submit, receipt, bundler, protected quote-binding
 and settlement/recovery handlers for already signed work. Do not roll back to a
-backend/native build that cannot decode the saved version-2 source journals.
+backend/native build that cannot decode the saved version-2 and version-3 source journals.
 
 Deploy compatible backend recovery handlers before enabling clients/new starts.
 Complete funded source-USDC gas, first-use/delegated operation, settlement, refund

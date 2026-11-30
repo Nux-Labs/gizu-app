@@ -52,6 +52,9 @@ pub const BASE_USDC: Address = address!("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02
 pub const ARBITRUM_CHAIN_ID: u64 = 42161;
 pub const ARBITRUM_RPC: &str = "https://arb1.arbitrum.io/rpc";
 pub const ARBITRUM_USDC: Address = address!("0xaf88d065e77c8cC2239327C5EDb3A432268e5831");
+pub const AVALANCHE_CHAIN_ID: u64 = 43114;
+pub const AVALANCHE_RPC: &str = "https://api.avax.network/ext/bc/C/rpc";
+pub const AVALANCHE_USDC: Address = crate::source_permit::TOKEN;
 pub const PRIVATE_USDC_ASSET: &str = "nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx";
 
 #[derive(Clone, Copy)]
@@ -60,6 +63,7 @@ pub struct FundingSourceConfig {
     pub usdc: Address,
     pub origin_asset: &'static str,
     pub rpc: &'static str,
+    pub transport: &'static str,
 }
 
 /// Exact funding sources; unrelated EVM tokens and action destination chains are not admitted.
@@ -76,10 +80,16 @@ pub fn funding_source(chain_id: u64) -> Option<FundingSourceConfig> {
             "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
             ARBITRUM_RPC,
         ),
+        AVALANCHE_CHAIN_ID => (AVALANCHE_USDC, crate::source_permit::ORIGIN, AVALANCHE_RPC),
         _ => return None,
     };
     Some(FundingSourceConfig {
         chain_id,
+        transport: if chain_id == 43114 {
+            "biconomy-permit"
+        } else {
+            "pimlico-7702"
+        },
         usdc,
         origin_asset,
         rpc,
@@ -189,3 +199,15 @@ pub const FUSION_SLIPPAGE_BPS: u64 = 100;
 pub const PERMIT_LIFETIME_SECS: u64 = 3_600;
 pub const SESSION_MS: u64 = 900_000;
 pub const OPERATION_MS: u64 = 24 * 3_600_000;
+
+#[cfg(test)]
+mod avalanche_tests {
+    use super::*;
+    #[test]
+    fn native_avalanche_is_source_only() {
+        let c = funding_source(43114).unwrap();
+        assert_eq!(c.usdc, crate::source_permit::TOKEN);
+        assert_eq!(c.origin_asset, crate::source_permit::ORIGIN);
+        assert!(target_chain(43114).is_none());
+    }
+}

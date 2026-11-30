@@ -287,3 +287,157 @@ test("Ethereum private funding admission requires its exact configured payout fe
     await app.close();
   }
 });
+
+test("contract 3 negotiates Avalanche without changing legacy capabilities", async () => {
+  const app = Fastify();
+  app.setValidatorCompiler(validatorCompiler);
+  const gateway = {
+    planner: { prepare: async () => ({}) },
+    funding: {
+      prepare: async () => ({}),
+      submit: async () => "0x01",
+      receipt: async () => ({ found: false }),
+    },
+  };
+  registerFundingRoutes(
+    app,
+    {
+      143: gateway,
+      8453: gateway,
+      42161: gateway,
+      43114: { ...gateway, configured: true },
+    } as never,
+    [143, 8453, 42161, 43114] as never,
+  );
+  const legacy = await app.inject({
+    method: "GET",
+    url: "/v1/funding/capabilities",
+  });
+  assert.deepEqual(legacy.json(), {
+    fundingContractVersion: 2,
+    fundingChainIds: [143, 8453, 42161],
+  });
+  const modern = await app.inject({
+    method: "GET",
+    url: "/v1/funding/capabilities",
+    headers: { "x-gizu-funding-contract": "3" },
+  });
+  assert.deepEqual(modern.json(), {
+    fundingContractVersion: 3,
+    fundingChainIds: [143, 8453, 42161, 43114],
+    fundingTransports: {
+      143: "pimlico-7702",
+      8453: "pimlico-7702",
+      42161: "pimlico-7702",
+      43114: "biconomy-permit",
+    },
+  });
+  assert.match(modern.headers.vary as string, /x-gizu-funding-contract/i);
+  await app.close();
+});
+
+test("Avalanche starts require the new exact budget schema while disabled signed recovery remains routable", async () => {
+  const app = Fastify();
+  app.setValidatorCompiler(validatorCompiler);
+  const seen: unknown[] = [];
+  const legacy = {
+    planner: { prepare: async () => ({}) },
+    funding: {
+      prepare: async () => ({}),
+      submit: async () => "0x01",
+      receipt: async () => ({ found: false }),
+    },
+  };
+  const permit = {
+    configured: true,
+    plan: async (input: unknown) => {
+      seen.push(input);
+      return { version: 3, transport: "biconomy-permit", feeCap: "10" };
+    },
+    prepare: async (input: unknown) => {
+      seen.push(input);
+      return { version: 3, transport: "biconomy-permit" };
+    },
+    submit: async () => "0x01",
+    receipt: async () => ({ found: false }),
+  };
+  registerFundingRoutes(
+    app,
+    { 143: legacy, 8453: legacy, 42161: legacy, 43114: permit } as never,
+    [143, 43114],
+  );
+  const body = {
+    owner: "0x1111111111111111111111111111111111111111",
+    recipient: "0x2222222222222222222222222222222222222222",
+    amount: "9000000",
+    budget: "10000000",
+  };
+  for (const action of ["plan", "prepare"]) {
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/funding/43114/${action}`,
+      payload: body,
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().transport, "biconomy-permit");
+  }
+  assert.equal(seen.length, 2);
+  assert.equal(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/v1/funding/43114/prepare",
+        payload: {
+          owner: body.owner,
+          recipient: body.recipient,
+          amount: body.amount,
+        },
+      })
+    ).statusCode,
+    400,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/v1/funding/43114/submit",
+        payload: { userOperation: {} },
+      })
+    ).statusCode,
+    400,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/v1/funding/43114/receipt",
+        payload: { userOperationHash: "0x" + "11".repeat(32) },
+      })
+    ).statusCode,
+    400,
+  );
+  await app.close();
+  const unconfigured = Fastify();
+  unconfigured.setValidatorCompiler(validatorCompiler);
+  registerFundingRoutes(
+    unconfigured,
+    {
+      143: legacy,
+      8453: legacy,
+      42161: legacy,
+      43114: { ...permit, configured: false },
+    } as never,
+    [143, 43114],
+  );
+  const cap = await unconfigured.inject({
+    method: "GET",
+    url: "/v1/funding/capabilities",
+    headers: { "x-gizu-funding-contract": "3" },
+  });
+  assert.deepEqual(cap.json(), {
+    fundingContractVersion: 3,
+    fundingChainIds: [143],
+    fundingTransports: { 143: "pimlico-7702" },
+  });
+  await unconfigured.close();
+});

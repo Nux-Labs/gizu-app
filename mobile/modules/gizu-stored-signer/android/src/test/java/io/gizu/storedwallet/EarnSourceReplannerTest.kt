@@ -121,6 +121,153 @@ class EarnSourceReplannerTest {
     } catch (_: IllegalStateException) {}
   }
 
+  @Test
+  fun avalancheRefreshUsesGrossBudgetPlanAndKeepsPreparedPermitOpaque() = runBlocking {
+    val requests = mutableListOf<JSONObject>()
+    val planner = avalancheReplanner { request ->
+      requests.add(JSONObject(request.toString()))
+      permitFees(request)
+    }
+    val (proposal, prepared) = record().use { planner.replan(it, avalancheSaved()) }
+    assertEquals("1000000", requests.first().getString("amount"))
+    assertEquals("989300", proposal.getString("amountAtoms"))
+    assertEquals("700", proposal.getString("maximumTokenFeeAtoms"))
+    assertEquals("0x4", proposal.getString("nonce"))
+    assertEquals(43114, prepared.getInt("chainId"))
+    assertEquals("biconomy-permit", prepared.getString("transport"))
+    assertEquals("989300", prepared.getString("principalAtoms"))
+    assertEquals("1000000", prepared.getString("budgetAtoms"))
+    assertFalse(prepared.has("sender"))
+    assertFalse(prepared.has("eip7702Auth"))
+  }
+
+  @Test
+  fun avalancheRefreshRejectsChangedPermitIdentityNonceAndGrossDebit() = runBlocking {
+    for (field in
+      listOf("permitNonce", "maximumSourceDebitAtoms", "depositAddress", "originAsset")) {
+      val planner = avalancheReplanner { request ->
+        permitFees(request).also {
+          val p = it.getJSONObject("preparedFunding")
+          p.put(
+            field,
+            when (field) {
+              "permitNonce" -> "5"
+              "maximumSourceDebitAtoms" -> "1000001"
+              "depositAddress" -> owner
+              else -> "nep245:v2_1.omni.hot.tg:43114_deprecated"
+            },
+          )
+        }
+      }
+      try {
+        record().use { planner.replan(it, avalancheSaved()) }
+        fail("Changed native permit $field must be rejected")
+      } catch (_: IllegalStateException) {}
+    }
+  }
+
+  @Test
+  fun clampedFinalPermitRequotesAuroraAtSmallerPrincipalIncludingRetainedReserve() = runBlocking {
+    var feesRead = 0
+    val amounts = mutableListOf<String>()
+    val planner =
+      EarnSourceReplanner(
+        null,
+        feeReader = { _, request -> permitFees(request, if (++feesRead == 1) 700 else 12000) },
+        quoteCreator = { _, _, revision, _, _, amount, _ ->
+          amounts.add(amount)
+          quote(revision, amount) +
+            mapOf(
+              "chainId" to 43114,
+              "token" to fundingNetwork(43114).token,
+              "originAsset" to fundingNetwork(43114).originAsset,
+            )
+        },
+        stateReader = { EarnSourceReplanState(owner, "0x4", "1000000", 0uL, "0x") },
+        sourceIdentity = { _, _ -> owner },
+        confidentialIdentity = { confidential },
+        now = { now },
+      )
+    val (proposal, prepared) = record().use { planner.replan(it, avalancheSaved()) }
+    assertEquals(listOf("989300", "978000"), amounts)
+    assertEquals("978000", proposal.getString("amountAtoms"))
+    assertEquals("978000", prepared.getString("principalAtoms"))
+    assertEquals("12000", proposal.getString("maximumTokenFeeAtoms"))
+  }
+
+  private fun avalancheSaved() =
+    saved().also {
+      it
+        .getJSONObject("proposal")
+        .put("chainId", 43114)
+        .put("sourceAccountIndex", 1)
+        .put("token", fundingNetwork(43114).token)
+    }
+
+  private fun avalancheReplanner(read: suspend (JSONObject) -> JSONObject) =
+    EarnSourceReplanner(
+      null,
+      feeReader = { chain, request ->
+        assertEquals(43114, chain)
+        read(request)
+      },
+      quoteCreator = { _, _, revision, _, _, amount, chain ->
+        assertEquals(43114, chain)
+        quote(revision, amount) +
+          mapOf(
+            "chainId" to 43114,
+            "token" to fundingNetwork(43114).token,
+            "originAsset" to fundingNetwork(43114).originAsset,
+          )
+      },
+      stateReader = { EarnSourceReplanState(owner, "0x4", "1000000", 0uL, "0x") },
+      sourceIdentity = { _, index ->
+        assertEquals(1, index)
+        owner
+      },
+      confidentialIdentity = { confidential },
+      now = { now },
+    )
+
+  private fun permitFees(request: JSONObject, fee: Long = 700): JSONObject {
+    val budget = request.getString("budget").toBigInteger()
+    val principal =
+      minOf(request.getString("amount").toBigInteger(), budget - BigInteger.valueOf(fee))
+    val prepared =
+      JSONObject()
+        .put("version", 3)
+        .put("transport", "biconomy-permit")
+        .put("chainId", 43114)
+        .put("owner", owner)
+        .put("refundOwner", owner)
+        .put("token", fundingNetwork(43114).token)
+        .put("originAsset", fundingNetwork(43114).originAsset)
+        .put("depositAddress", request.getString("recipient"))
+        .put("principalAtoms", principal.toString())
+        .put("budgetAtoms", budget.toString())
+        .put("maximumFeeAtoms", fee.toString())
+        .put("maximumSourceDebitAtoms", (principal + BigInteger.valueOf(fee)).toString())
+        .put("permitNonce", "4")
+        .put("companion", "0x" + "9".repeat(40))
+        .put("meeVersion", "2.2.3")
+        .put("quote", JSONObject().put("hash", hash))
+    return JSONObject()
+      .put("version", 3)
+      .put("transport", "biconomy-permit")
+      .put("chainId", 43114)
+      .put("sourceChainId", 43114)
+      .put("owner", owner)
+      .put("token", fundingNetwork(43114).token)
+      .put("originAsset", fundingNetwork(43114).originAsset)
+      .put("amount", principal.toString())
+      .put("budget", budget.toString())
+      .put("feeCap", fee.toString())
+      .put("remainingBudget", (budget - principal - BigInteger.valueOf(fee)).toString())
+      .put("expiresAtMs", now + 30000)
+      .put("preparedFunding", prepared)
+      .put("executionAvailable", false)
+  }
+
   private val wallet = "7aafcc2e-0891-4e31-a7d4-03780d7b4f12"
   private val owner = "0x" + "1".repeat(40)
   private val confidential = "0x" + "2".repeat(40)

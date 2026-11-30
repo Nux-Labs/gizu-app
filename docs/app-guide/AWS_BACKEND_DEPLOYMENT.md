@@ -22,6 +22,40 @@ The Docker build context is the **repository root**, not `backend/`. Existing
 backend tests read `shared/gas-policy-v1.json` and `shared/swap-targets-v2.json`. The root `.dockerignore` allows
 only build inputs and excludes local credentials and dependencies.
 
+## Base-image pulls in GitHub and CodeBuild
+
+The shared Dockerfile defaults to the official Docker Hub Node images; the smoke
+script defaults to `postgres:18-bookworm`. The backend workflow runs on
+GitHub-hosted `ubuntu-latest`, whose public Docker Hub pulls are exempt from the
+pull rate limit. No AWS credentials or new GitHub secrets are needed for this job.
+
+CodeBuild instead selects the same Node/PostgreSQL versions from the ECR Public
+mirror. Its buildspec logs Docker into `public.ecr.aws` using the existing
+CodeBuild role **before pulling images**, then separately authenticates to the
+private ECR destination. Public ECR authentication always uses `us-east-1`, even
+though the application repository is in `eu-central-1`.
+
+**Existing CodeBuild roles must receive the updated
+[checked-in policy](../../backend/codebuild-ecr-policy.json)** before running this
+buildspec. It adds only `ecr-public:GetAuthorizationToken` and
+`sts:GetServiceBearerToken` for public registry authentication; the existing
+private-repository push scope is preserved. Committing this file does not update
+an already-created IAM role. A failed authentication stops the build; it does
+not silently fall back to anonymous pulls.
+
+Changing to an anonymous mirror alone does not remove quotas: ECR Public also
+limits unauthenticated transfer and pull requests. Repeated retries cannot fix an
+exhausted monthly data allowance. See [GitHub's public-image exemption](https://docs.github.com/en/actions/reference/limits#docker-hubs-rate-limit-for-github-actions),
+[AWS public-registry authentication](https://docs.aws.amazon.com/AmazonECR/latest/public/public-registry-auth.html)
+and [ECR Public quotas](https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html).
+
+`npm --prefix backend run test:container-config` executes the real buildspec shell
+blocks and smoke script with fake AWS/Docker commands. It checks registry
+selection, public authentication in the correct region, credential forwarding
+without logging passwords, and failure before build when login fails. It needs
+the source checkout and runs before container builds in the backend workflow;
+the application tests inside Docker remain separate.
+
 ## Create the first image using CodeBuild
 
 1. In **CodeBuild → Build projects → Create build project**, name the project
@@ -43,7 +77,8 @@ only build inputs and excludes local credentials and dependencies.
 7. Create the project. In IAM, open the role created in step 4 and add an inline
    policy using [backend/codebuild-ecr-policy.json](../../backend/codebuild-ecr-policy.json).
    This supplements the generated logging/source permissions and grants push
-   access only to the backend repository.
+   access only to the backend repository, plus the public registry authentication
+   permissions described above.
 8. Select **Start build** and use `refs/heads/main` as the source version.
 9. Expect a successful build and one new immutable image in **ECR →
    gizu-backend → Images**. Copy its complete image URI, including the tag.
@@ -195,6 +230,12 @@ service is a separate operational decision, not repository automation.
 - **Anvil rejects the platform:** select x86_64 CodeBuild and ECS runtime; retain
   `--platform linux/amd64`.
 - **ECR push denied:** attach the scoped policy to the CodeBuild service role.
+- **ECR Public `429 Data limit exceeded`:** check that CodeBuild's public login
+  succeeds with the updated role policy. Logging into private ECR does not cover
+  `public.ecr.aws`. GitHub-hosted CI should use the Docker Hub defaults.
+- **Public login denied:** grant `ecr-public:GetAuthorizationToken` and
+  `sts:GetServiceBearerToken` to the CodeBuild role and retain `us-east-1` for
+  that login. Keep private destination authentication in its configured region.
 - **Docker daemon unavailable in CodeBuild:** enable privileged mode on an EC2
   Linux build environment.
 - **Buildspec/Dockerfile/shared fixture missing:** check source `main`, buildspec

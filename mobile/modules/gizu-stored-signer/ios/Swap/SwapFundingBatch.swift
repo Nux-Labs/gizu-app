@@ -135,17 +135,7 @@ internal struct SwapFundingServices {
   var fee: (Int, String, String, String) async throws -> String
 
   static func enabledChains(status: UInt16, body: String) throws -> [Int] {
-    if status == 404 { return [143] }
-    try require(status == 200)
-    let row = try swapObject(body)
-    try require(try EarnValues.exactInteger(row["fundingContractVersion"] as Any) == 2)
-    guard let raw = row["fundingChainIds"] as? [Any], !raw.isEmpty, raw.count <= 3 else {
-      throw WalletFailure.invalid
-    }
-    let chains = try raw.map { Int(try EarnValues.exactInteger($0)) }
-    try require(
-      Set(chains).count == chains.count && chains.allSatisfy { [143, 8453, 42161].contains($0) })
-    return chains
+    try FundingCapabilities.enabledChains(status: status, body: body)
   }
 
   @MainActor static func readPrivateBalance(
@@ -210,7 +200,19 @@ internal struct SwapFundingServices {
             && (row["owner"] as? String)?.lowercased() == owner.lowercased()
             && (row["token"] as? String)?.lowercased() == fundingUsdc(chain))
         guard let fee = row["feeCap"] as? String else { throw WalletFailure.invalid }
-        return try FundingAtoms.validate(fee)
+        let feeAtoms = try FundingAtoms.validate(fee)
+        if chain == 43114 {
+          try require(
+            try EarnValues.exactInteger(row["version"] as Any) == 3
+              && row["transport"] as? String == "biconomy-permit"
+              && row["originAsset"] as? String == fundingOriginAsset(chain)
+              && row["budget"] as? String == budget)
+          guard let principal = row["principalAtoms"] as? String else { throw WalletFailure.invalid }
+          _ = try FundingAtoms.validate(principal)
+          try require(principal != "0" && row["amount"] as? String == principal)
+          try require(!FundingAtoms.less(budget, FundingAtoms.add(principal, feeAtoms)))
+        }
+        return feeAtoms
       })
   }
 }

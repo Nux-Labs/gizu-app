@@ -201,7 +201,8 @@ internal class EarnDepositEngineAdapter(
         mapOf(
           "walletId" to walletId,
           "proposal" to depositJsonMap(row.getJSONObject("proposal")),
-          "userOperation" to depositJsonMap(row.getJSONObject("unsignedUserOperation")),
+          (if (row.getJSONObject("proposal").getInt("chainId") == 43114) "preparedFunding"
+          else "userOperation") to depositJsonMap(row.getJSONObject("unsignedUserOperation")),
         )
       )
     }
@@ -358,8 +359,9 @@ internal class EarnDepositEngineAdapter(
           val review = engine.prepare(id, row.getInt("revision"))
           val after = engine.journal.get(id)
           var state =
-            EarnSponsoredStateLoader(EarnSponsoredChainRpc(chain))
-              .load(after.getJSONObject("proposal"))
+            review.sourceState
+              ?: EarnSponsoredStateLoader(EarnSponsoredChainRpc(chain))
+                .load(after.getJSONObject("proposal"))
           val authority = {
             foreground()
             val fresh = engine.journal.get(id)

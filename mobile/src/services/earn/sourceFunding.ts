@@ -119,7 +119,9 @@ export function createEarnSourceFundingService(
           if (source.sourceChainId !== 143) {
             const capabilities = await getSignerCapabilities();
             if (
-              capabilities.fundingContractVersion !== 2 ||
+              (capabilities.fundingContractVersion !== 2 &&
+                capabilities.fundingContractVersion !== 3) ||
+              (source.sourceChainId === 43114 && capabilities.fundingContractVersion !== 3) ||
               !capabilities.fundingChainIds?.includes(source.sourceChainId)
             )
               throw new Error("This funding network requires the updated native signer.");
@@ -230,7 +232,7 @@ export function createEarnSourceFundingService(
               source,
             ),
             plan = await fees(intent, quote.recipient, amount.toString(), budget, signal, source);
-          if (amount + BigInt(plan.feeCap) + 10000n <= total)
+          if (plan.amount === amount.toString() && amount + BigInt(plan.feeCap) + 10000n <= total)
             return {
               ...(selectedSourceIndex !== undefined
                 ? { sourceAccountIndex: selectedSourceIndex, sourceAddress: intent.sourceAddress }

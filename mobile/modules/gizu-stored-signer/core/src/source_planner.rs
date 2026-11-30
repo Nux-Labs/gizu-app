@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Source {
     #[serde(default)]
+    transport: Option<String>,
+    #[serde(default)]
     source_chain_id: Option<u64>,
     #[serde(default)]
     token: Option<String>,
@@ -21,6 +23,8 @@ struct Source {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Leg {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_chain_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,7 +119,11 @@ pub fn plan_public_source_allocation(
     for source in sources {
         crate::roles::eligible_public_source(&registry, source.source_index)?;
         let chain_id = source.source_chain_id.unwrap_or(143);
-        if source.source_chain_id.is_some() || source.token.is_some() || source.decimals.is_some() {
+        if source.source_chain_id.is_some()
+            || source.token.is_some()
+            || source.decimals.is_some()
+            || source.transport.is_some()
+        {
             let config =
                 crate::swap::pins::funding_source(chain_id).ok_or(SignerError::InvalidInput)?;
             let token = source
@@ -124,7 +132,11 @@ pub fn plan_public_source_allocation(
                 .ok_or(SignerError::InvalidInput)?
                 .parse::<Address>()
                 .map_err(|_| SignerError::InvalidInput)?;
-            if source.source_chain_id.is_none()
+            if source
+                .transport
+                .as_deref()
+                .is_some_and(|t| t != config.transport)
+                || source.source_chain_id.is_none()
                 || token != config.usdc
                 || source.decimals != Some(6)
                 || chain_id != 143 && source.source_index != 1
@@ -212,6 +224,11 @@ pub fn plan_public_source_allocation(
             .checked_add(s.3)
             .ok_or(SignerError::InvalidInput)?;
         legs.push(Leg {
+            transport: if s.0.source_chain_id == Some(43114) {
+                Some("biconomy-permit".into())
+            } else {
+                s.0.transport.clone()
+            },
             source_chain_id: s.0.source_chain_id,
             token: s.0.token.clone(),
             decimals: s.0.decimals,
@@ -242,6 +259,27 @@ mod tests {
             json!(sources).to_string(),
         )
         .map(|s| serde_json::from_str(&s).unwrap())
+    }
+    #[test]
+    fn same_owner_four_sources_distinct_and_avalanche_transport_pinned() {
+        let mut sources = Vec::new();
+        for chain in [143, 8453, 42161, 43114] {
+            let c = crate::swap::pins::funding_source(chain).unwrap();
+            let mut s = source(1, "6", "1", "0");
+            s["sourceChainId"] = json!(chain);
+            s["token"] = json!(c.usdc);
+            s["decimals"] = json!(6);
+            sources.push(s);
+        }
+        let p = plan("24", sources.clone()).unwrap();
+        assert_eq!(p["legs"].as_array().unwrap().len(), 4);
+        assert_eq!(p["legs"][3]["sourceChainId"], 43114);
+        assert_eq!(p["legs"][3]["transport"], "biconomy-permit");
+        let mut bad = sources.clone();
+        bad[3]["token"] = json!("0xA7D7079b0FEaD91F3e65f86E8915Cb59c1a4C664");
+        assert!(plan("24", bad).is_err());
+        sources[3]["transport"] = json!("pimlico-7702");
+        assert!(plan("24", sources).is_err());
     }
     #[test]
     fn single_capable_source_avoids_multiple_fees_and_uses_fee_then_index() {

@@ -55,9 +55,9 @@ internal class MainnetPortfolio(private val context: Context) {
           chunk.size.toUInt(),
         )
       }
-    // Exactly three chain contexts run concurrently, each with its own cache and deadline.
+    // Four chain contexts run concurrently, each with its own cache and deadline.
     val snapshots =
-      listOf(143, 8453, 42161)
+      listOf(143, 8453, 42161, 43114)
         .map { chain ->
           async {
             val owners =
@@ -146,10 +146,10 @@ internal class MainnetPortfolio(private val context: Context) {
 
   /** Receiver credits and source debits must bypass the 30-second public USDC cache. */
   fun invalidate(record: WalletRecord) {
-    for (chain in listOf(143, 8453, 42161)) publicUsdcSync(record, chain).invalidate()
+    for (chain in listOf(143, 8453, 42161, 43114)) publicUsdcSync(record, chain).invalidate()
   }
 
-  /** After durable credit verification, the exact source's pre-credit observation is obsolete. */
+  /** After durable native settlement, the exact source's prior observation is obsolete. */
   fun invalidateConfirmedFunding(record: WalletRecord, sourceChainId: Int, owner: String) {
     publicUsdcSync(record, sourceChainId).invalidateConfirmedFunding(owner)
     NativeOwnedPortfolio(context).invalidateConfirmedFunding(record, sourceChainId.toLong(), owner)

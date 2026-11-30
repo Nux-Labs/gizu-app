@@ -294,11 +294,17 @@ struct PreparedSponsored {
     hash: B256,
     cap: U256,
 }
+struct PreparedPermit {
+    envelope: crate::source_permit::Prepared,
+    baseline: crate::source_permit::State,
+    checked: crate::source_permit::Checked,
+}
 struct SponsoredInner {
     proposal_hash: B256,
     a: Authority,
     p: SponsoredProposal,
     prepared: Option<PreparedSponsored>,
+    permit: Option<PreparedPermit>,
 }
 #[derive(uniffi::Object)]
 pub struct SponsoredEarnOperation {
@@ -428,6 +434,7 @@ impl SponsoredEarnOperation {
                 a,
                 p,
                 prepared: None,
+                permit: None,
             }),
         }))
     }
@@ -441,7 +448,11 @@ impl SponsoredEarnOperation {
     ) -> Result<String, SignerError> {
         let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
         s.a.live()?;
-        if revision != s.a.revision || s.prepared.is_some() {
+        if revision != s.a.revision
+            || s.prepared.is_some()
+            || s.permit.is_some()
+            || s.p.chain_id == 43114
+        {
             return Err(SignerError::InvalidInput);
         }
         let op: UserOp = parse(&user_operation)?;
@@ -690,6 +701,129 @@ impl SponsoredEarnOperation {
             review_hash: s.a.review_hash.clone().ok_or(SignerError::InvalidInput)?,
         })
     }
+    /// Uses the existing proposal, quote binding, native review and approval authority.
+    pub fn prepare_permit(
+        &self,
+        revision: u64,
+        prepared_json: String,
+        current_json: String,
+        quote: NativeEarnQuoteBinding,
+    ) -> Result<String, SignerError> {
+        let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
+        s.a.live()?;
+        if s.p.chain_id != 43114
+            || s.p.kind != "sourceFunding"
+            || revision != s.a.revision
+            || s.prepared.is_some()
+            || s.permit.is_some()
+        {
+            return Err(SignerError::InvalidInput);
+        }
+        check_quote(&s.a, &s.p, Some(&quote))?;
+        let envelope = crate::source_permit::parse_prepared(&prepared_json)?;
+        let baseline = crate::source_permit::parse_state(&current_json)?;
+        let checked = crate::source_permit::check(
+            &envelope,
+            addr(&s.a.owner)?,
+            addr(s.p.recipient.as_deref().ok_or(SignerError::InvalidInput)?)?,
+            dec(&s.p.amount_atoms)?,
+            dec(&s.p.budget_atoms)?,
+            &baseline,
+            now()?,
+        )?;
+        if checked.fee > dec(&s.p.maximum_token_fee_atoms)?
+            || checked
+                .debit
+                .checked_add(dec(&s.p.withdrawal_reserve_atoms)?)
+                .is_none_or(|n| n > dec(&s.p.budget_atoms).unwrap_or(U256::ZERO))
+        {
+            return Err(SignerError::InvalidInput);
+        }
+        let review = format!(
+            "AVALANCHE SOURCE FUNDING · MEE 2.2.3 / Nexus 1.3.3\nOperation {} · revision {}\nAccount 1 {}\nUSDC principal {} · maximum fee {} · maximum debit {} · gross budget {} base units\nAurora deposit {} · refund {} · companion {}\nQuote root {:#x} · permit nonce {} · digest {:#x}\nExact USDC transfers and bounded cleanup to Account 1. Permit deadline is the quote root. A saved signature requires receipt and cleanup reconciliation even after quote expiry.",
+            s.a.operation_id,
+            revision,
+            s.a.owner,
+            s.p.amount_atoms,
+            checked.fee,
+            checked.debit,
+            s.p.budget_atoms,
+            envelope.deposit_address,
+            envelope.refund_owner,
+            envelope.companion,
+            checked.root,
+            envelope.permit_nonce,
+            checked.digest
+        );
+        s.a.review_hash = Some(format!(
+            "{:#x}",
+            keccak256(format!("{:#x}\n{review}", s.proposal_hash))
+        ));
+        s.permit = Some(PreparedPermit {
+            envelope,
+            baseline,
+            checked,
+        });
+        Ok(review)
+    }
+    /// Returns exact prepared+signedQuote bytes for save-before-submit in the existing journal.
+    pub fn sign_permit(
+        &self,
+        revision: u64,
+        current_json: String,
+    ) -> Result<NativeSignedEarnUserOperation, SignerError> {
+        let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
+        s.a.live()?;
+        if !s.a.approved || revision != s.a.revision || s.p.chain_id != 43114 {
+            return Err(SignerError::InvalidInput);
+        }
+        let result = (|| {
+            let p = s.permit.as_ref().ok_or(SignerError::InvalidInput)?;
+            let current = crate::source_permit::parse_state(&current_json)?;
+            crate::source_permit::continuity(&p.baseline, &current)?;
+            let checked = crate::source_permit::check(
+                &p.envelope,
+                addr(&s.a.owner)?,
+                addr(s.p.recipient.as_deref().ok_or(SignerError::InvalidInput)?)?,
+                dec(&s.p.amount_atoms)?,
+                dec(&s.p.budget_atoms)?,
+                &current,
+                now()?,
+            )?;
+            if checked.root != p.checked.root || checked.digest != p.checked.digest {
+                return Err(SignerError::InvalidInput);
+            }
+            Ok(checked)
+        })();
+        let checked = match result {
+            Ok(c) => c,
+            Err(e) => {
+                s.a.seed = None;
+                return Err(e);
+            }
+        };
+        let seed = s.a.seed.take().ok_or(SignerError::InvalidInput)?;
+        let key = key(
+            &seed,
+            s.a.chain,
+            s.a.cycle_index,
+            s.a.investment_slot,
+            s.a.source_account_index,
+        )?;
+        let signature = crate::swap::evm::sign(&key, checked.digest)?;
+        let (signature, payload) = crate::source_permit::signed_payload(
+            &s.permit.as_ref().ok_or(SignerError::InvalidInput)?.envelope,
+            signature,
+        )?;
+        Ok(NativeSignedEarnUserOperation {
+            user_operation_hash: format!("{:#x}", checked.root),
+            signature,
+            rpc_user_operation: payload.to_string(),
+            operation_id: s.a.operation_id.clone(),
+            revision: s.a.revision,
+            review_hash: s.a.review_hash.clone().ok_or(SignerError::InvalidInput)?,
+        })
+    }
     pub fn invalidate(&self) {
         if let Ok(mut s) = self.state.lock() {
             s.a.seed = None;
@@ -713,6 +847,7 @@ impl EarnDelegationOperation {
         let p: DelegationProposal = parse(&proposal)?;
         if !(p.kind == "authorizeSource7702"
             && crate::swap::pins::funding_source(p.chain_id).is_some()
+            && p.chain_id != 43114
             || p.kind == "authorizeHood7702" && p.chain_id == 4663)
             || p.nonce == u64::MAX
         {
@@ -1614,6 +1749,69 @@ mod tests {
             .unwrap();
         assert!(review.contains("sourceFunding"));
         o
+    }
+    #[test]
+    fn avalanche_uses_existing_native_approval_and_signs_account_one_once() {
+        let owner = crate::derive_account_addresses(vec![0; 32]).unwrap()[1].clone();
+        let (prepared, current) =
+            crate::source_permit::tests::rebound(addr(&owner).unwrap(), now());
+        let mut p = proposal();
+        p["chainId"] = json!(43114);
+        p["sourceAccountIndex"] = json!(1);
+        p["expectedFrom"] = json!(owner);
+        p["refundOwner"] = json!(owner);
+        p["token"] = json!(prepared.token);
+        p["recipient"] = json!(prepared.deposit_address);
+        p["amountAtoms"] = json!("9000000");
+        p["maximumTokenFeeAtoms"] = json!("196626");
+        p["budgetAtoms"] = json!("10000000");
+        let mut binding = proof(&p);
+        binding.chain_id = 43114;
+        binding.token = prepared.token.to_string();
+        binding.amount_atoms = "9000000".into();
+        binding.refund_owner = owner;
+        let op = SponsoredEarnOperation::new(p.to_string(), vec![0; 32]).unwrap();
+        let review = op
+            .prepare_permit(
+                7,
+                serde_json::to_string(&prepared).unwrap(),
+                serde_json::to_string(&current).unwrap(),
+                binding,
+            )
+            .unwrap();
+        assert!(review.contains("AVALANCHE SOURCE FUNDING"));
+        assert!(
+            op.sign_permit(7, serde_json::to_string(&current).unwrap())
+                .is_err()
+        );
+        op.approve(7, op.review_hash().unwrap()).unwrap();
+        let signed = op
+            .sign_permit(7, serde_json::to_string(&current).unwrap())
+            .unwrap();
+        assert_eq!(signed.user_operation_hash, prepared.quote["hash"]);
+        assert!(signed.signature.starts_with("0x177eee02"));
+        let payload: Value = serde_json::from_str(&signed.rpc_user_operation).unwrap();
+        crate::source_permit::verify_saved(
+            &prepared,
+            &current,
+            &payload,
+            prepared.owner,
+            prepared.deposit_address,
+            U256::from(9000000),
+            U256::from(10000000),
+            prepared.quote["hash"].as_str().unwrap().parse().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            op.sign_permit(7, serde_json::to_string(&current).unwrap())
+                .is_err()
+        );
+    }
+    #[test]
+    fn avalanche_rejects_delegation_and_legacy_user_operation_preparation() {
+        let owner = crate::derive_account_addresses(vec![0; 32]).unwrap()[1].clone();
+        let p = json!({"kind":"authorizeSource7702","operationId":"first-use","revision":1,"chainId":43114,"sourceAccountIndex":1,"expectedFrom":owner,"nonce":4,"deadline":now()+300});
+        assert!(EarnDelegationOperation::new(p.to_string(), vec![0; 32]).is_err());
     }
     #[test]
     fn new_funding_networks_sign_account_one_and_bind_chain_and_token() {

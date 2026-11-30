@@ -237,3 +237,22 @@ test("recovery upload admission and global storage limits accept bounded configu
   ])
     assert.throws(() => parseApiEnv({ ...apiEnv, [name]: "-1" }));
 });
+
+test("Avalanche requires explicit opt-in and preserves server-only optional provider/RPC configuration", () => {
+  const configured = parseApiEnv({
+    ...apiEnv,
+    FUNDING_CHAIN_IDS: "143,43114",
+    BICONOMY_API_KEY: "own-production-key",
+    AVALANCHE_RPC_URL: "https://api.avax.network/ext/bc/C/rpc",
+  });
+  assert.deepEqual(configured.FUNDING_CHAIN_IDS, [143, 43114]);
+  assert.equal(configured.BICONOMY_API_KEY, "own-production-key");
+  assert.equal(
+    configured.AVALANCHE_RPC_URL,
+    "https://api.avax.network/ext/bc/C/rpc",
+  );
+  assert.equal(parseApiEnv(apiEnv).BICONOMY_API_KEY, undefined);
+  assert.throws(() =>
+    parseApiEnv({ ...apiEnv, AVALANCHE_RPC_URL: "http://untrusted.example" }),
+  );
+});

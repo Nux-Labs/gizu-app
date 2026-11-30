@@ -36,13 +36,14 @@ export type StoredSignerCapabilities = {
   earnDepositPrivateFunding?: boolean;
   confidentialWithdrawals?: boolean;
   confidentialSaleProceeds?: boolean;
-  fundingContractVersion?: 2;
+  fundingContractVersion?: 2 | 3;
+  fundingTransports?: Partial<Record<FundingChainId, "pimlico-7702" | "biconomy-permit">>;
   fundingChainIds?: FundingChainId[];
   earnBalanceDeltaSettlement?: boolean;
   earnPartialWithdrawals?: boolean;
   reason?: "notImplemented" | "unsupportedPlatform" | "unsupportedProvider";
 };
-export type FundingChainId = 143 | 8453 | 42161;
+export type FundingChainId = 143 | 8453 | 42161 | 43114;
 export type FundingSourceKey = {
   sourceChainId: FundingChainId;
   token: string;

@@ -23,7 +23,7 @@ internal fun fundingIncludedAtoms(
   balances: Map<String, String>,
   owners: Set<String>,
 ): String {
-  if (chain !in setOf(143, 8453, 42161) || !token.equals(fundingNetwork(chain).token, true))
+  if (chain !in setOf(143, 8453, 42161, 43114) || !token.equals(fundingNetwork(chain).token, true))
     return "0"
   val normalized = owners.map(String::lowercase).toSet()
   return balances.entries

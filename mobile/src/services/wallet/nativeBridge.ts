@@ -7,7 +7,7 @@ import {
   type SwapChainId,
   type FundingSourceKey,
 } from "@/domain/wallet/storedSigner";
-import { isFundingChain } from "@/domain/wallet/fundingNetworks";
+import { fundingCapabilityChains } from "@/domain/wallet/fundingNetworks";
 import { AppState, Platform } from "react-native";
 import { NativeCallQueue } from "./nativeCallQueue";
 
@@ -129,11 +129,15 @@ export async function getSignerCapabilities(): Promise<StoredSignerCapabilities>
         typeof native.resumeConfidentialWithdrawal === "function" &&
         typeof native.cancelConfidentialWithdrawal === "function",
       confidentialSaleProceeds: result.confidentialSaleProceeds === true,
-      ...(result.fundingContractVersion === 2 &&
-      Array.isArray(result.fundingChainIds) &&
-      result.fundingChainIds.every(isFundingChain) &&
-      new Set(result.fundingChainIds).size === result.fundingChainIds.length
-        ? { fundingContractVersion: 2 as const, fundingChainIds: [...result.fundingChainIds] }
+      ...((result.fundingContractVersion === 2 || result.fundingContractVersion === 3) &&
+      fundingCapabilityChains(result)?.length
+        ? {
+            fundingContractVersion: result.fundingContractVersion as 2 | 3,
+            fundingChainIds: [...fundingCapabilityChains(result)!],
+            ...(result.fundingContractVersion === 3
+              ? { fundingTransports: result.fundingTransports }
+              : {}),
+          }
         : {}),
     };
   } catch {

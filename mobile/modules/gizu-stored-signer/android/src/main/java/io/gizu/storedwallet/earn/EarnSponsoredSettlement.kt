@@ -49,6 +49,13 @@ internal fun sponsoredSettlementExpected(op: JSONObject): JSONObject {
       .put("quoteEnvelope", proof.getString("recoveryEnvelope"))
       .put("maximumCreditAtoms", proof.getString("maximumCreditAtoms"))
   }
+  if (p.getInt("chainId") == 43114)
+    expected.put(
+      "sourceProof",
+      JSONObject()
+        .put("prepared", op.getJSONObject("unsignedUserOperation"))
+        .put("quoteHash", op.getString("userOperationHash")),
+    )
   op
     .optJSONObject("settlement")
     ?.optString("settlementEnvelope")
