@@ -242,10 +242,13 @@ export class OneInchFusion {
       if (error instanceof InfrastructureError) throw error;
       const failure = error as { response?: { status?: number; data?: unknown }; message?: string };
       const status = failure.response?.status;
-      const data = failure.response?.data as { description?: unknown; message?: unknown; error?: unknown } | string | undefined;
+      const data = failure.response?.data as { description?: unknown; message?: unknown; error?: unknown; code?: unknown } | string | undefined;
       const reason = typeof data === "string" ? data : String(data?.description ?? data?.message ?? data?.error ?? failure.message ?? "");
       const clean = reason.split(this.key).join("<key>").slice(0, 200);
-      if (status === 404) throw new InfrastructureError(404, "FUSION_NOT_FOUND", `1inch Fusion ${what}: not found`);
+      // The relayer answers an order it does not (yet) know with 400 ORDER_NOT_FOUND rather than 404.
+      // That is "not found", not a rejection: the native engine keeps polling until the order expires.
+      const notFound = status === 404 || (status === 400 && typeof data === "object" && data?.code === "ORDER_NOT_FOUND");
+      if (notFound) throw new InfrastructureError(404, "FUSION_NOT_FOUND", `1inch Fusion ${what}: not found`);
       if (status && status < 500) throw new InfrastructureError(422, "FUSION_REJECTED", `1inch Fusion ${what} rejected: ${clean}`);
       throw new InfrastructureError(503, "FUSION_UNAVAILABLE", `1inch Fusion ${what} failed: ${clean}`);
     }
