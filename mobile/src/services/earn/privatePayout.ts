@@ -62,6 +62,14 @@ export function createEarnPayoutService(
       occupied = false;
     }
   }
+  // Reads never take `occupied`: the native bridge already admits calls one at a time, and the
+  // screen loads payout and funding-parent lists together. Only state-changing calls are exclusive.
+  async function read<T>(task: () => Promise<T>, closed: string): Promise<T> {
+    const attempt = generation;
+    const result = await task();
+    if (attempt !== generation) throw new Error(closed);
+    return result;
+  }
   function parentReference(intent: EarnIntent, parent: EarnFundingParent) {
     const saved = parseFundingParents([parent], intent)[0]!;
     return {
@@ -88,7 +96,13 @@ export function createEarnPayoutService(
       );
     },
     async listFunding(intent) {
-      return parentAction(intent, (native) => native.listEarnFundingParents(intent.walletId), true);
+      const native = parentFactory?.();
+      if (!native) throw new Error("Native combined funding is unavailable in this build.");
+      const result = await read(
+        () => native.listEarnFundingParents(intent.walletId),
+        "Funding closed. Resume the saved parent before retrying.",
+      );
+      return parseFundingParents(result, intent);
     },
     async planFunding(intent, budgetAtoms) {
       if (!/^[1-9][0-9]{0,77}$/.test(budgetAtoms))
@@ -130,7 +144,12 @@ export function createEarnPayoutService(
       return (await action(intent, (native) => native.executeEarnPrivatePayout(request)))[0]!;
     },
     async list(intent) {
-      return action(intent, (b) => b.listEarnPrivatePayoutOperations(intent.walletId), true);
+      const b = bridge();
+      const raw = await read(
+        () => b.listEarnPrivatePayoutOperations(intent.walletId),
+        "Payout closed. Check saved progress before retrying.",
+      );
+      return parsePayoutOperations(raw, intent);
     },
     async execute(intent, source, leg) {
       const request = payoutRequest(intent, source, leg);

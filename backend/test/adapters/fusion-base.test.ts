@@ -51,3 +51,20 @@ test("a Base buy preview checks liquidity against Base USDC on chain 8453; a sal
     quote.mock.restore();
   }
 });
+
+test("an order the relayer does not know yet (400 ORDER_NOT_FOUND) reads as not found, not as a rejection", async () => {
+  const orderHash = `0x${"cd".repeat(32)}` as const;
+  const axiosError = (status: number, data: unknown) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } });
+  const getStatus = mock.method(FusionSDK.prototype, "getOrderStatus", async () => {
+    throw axiosError(400, { error: "Bad Request", statusCode: 400, code: "ORDER_NOT_FOUND", message: `order ${orderHash} not found` });
+  });
+  try {
+    assert.equal(await new OneInchFusion("test-only-key").status(orderHash), null);
+    getStatus.mock.mockImplementation(async () => {
+      throw axiosError(400, { error: "Bad Request", statusCode: 400, code: "INVALID_ORDER_HASH", message: "bad hash" });
+    });
+    await assert.rejects(new OneInchFusion("test-only-key").status(orderHash), { statusCode: 422, code: "FUSION_REJECTED" });
+  } finally {
+    getStatus.mock.restore();
+  }
+});
