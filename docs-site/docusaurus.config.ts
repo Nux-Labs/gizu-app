@@ -12,7 +12,6 @@ const config: Config = {
   tagline: 'Onchain investing, off the record.',
   favicon: 'img/logo.svg',
 
-  // TODO: set to the final docs domain before the first deploy.
   url: 'https://docs.gizu.io',
   baseUrl: '/',
 

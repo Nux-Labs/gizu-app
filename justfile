@@ -219,3 +219,7 @@ docs-start:
 # Typecheck and build the user documentation site.
 docs-build:
     npm --prefix docs-site run typecheck && npm --prefix docs-site run build
+
+# Publish docs-site/build to docs.gizu.io (needs DOCS_* env and an AWS session; see deploy/docs/README.md).
+docs-publish: docs-build
+    deploy/docs/publish.sh docs-site/build

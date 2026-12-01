@@ -10,4 +10,4 @@ npm run build   # static site in ./build (just docs-build)
 
 Pages are in `docs/`, the sidebar in `sidebars.ts` and the Gizu theme in `src/css/custom.css`. The docs are served from the site root (`routeBasePath: '/'`).
 
-Before the first deploy, set `url` in `docusaurus.config.ts` to the final docs domain.
+Hosted at https://docs.gizu.io; see [`../deploy/docs`](../deploy/docs/README.md) for infrastructure and releases.
