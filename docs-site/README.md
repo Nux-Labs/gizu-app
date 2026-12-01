@@ -1,6 +1,6 @@
 # Gizu Docs
 
-User-facing documentation for Gizu, built with [Docusaurus](https://docusaurus.io/). Engineering documentation lives in [`../docs`](../docs/README.md).
+User and technical documentation for Gizu, built with [Docusaurus](https://docusaurus.io/). Engineering documentation lives in [`../docs`](../docs/README.md).
 
 ```sh
 npm ci          # or: just docs-install

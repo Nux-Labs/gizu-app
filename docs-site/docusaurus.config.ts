@@ -46,6 +46,8 @@ const config: Config = {
   ],
 
   themeConfig: {
+    docs: {sidebar: {hideable: false}},
+    tableOfContents: {minHeadingLevel: 2, maxHeadingLevel: 3},
     colorMode: {
       defaultMode: 'dark',
       disableSwitch: true,
@@ -60,12 +62,15 @@ const config: Config = {
         target: '_self',
       },
       items: [
-        {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs'},
+        {type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Guide'},
+        {to: '/architecture', label: 'Technical', position: 'left'},
+        {href: SITE_URL, label: 'gizu.io', position: 'right'},
         {href: APP_URL, label: 'Get early access', position: 'right', className: 'navbar-cta'},
       ],
     },
     footer: {
       style: 'dark',
+      logo: {alt: 'Gizu chameleon', src: 'img/chameleon.svg', href: SITE_URL, width: 46},
       links: [
         {
           title: 'Gizu',
@@ -82,12 +87,21 @@ const config: Config = {
             {label: 'FAQ', to: '/faq'},
           ],
         },
+        {
+          title: 'Technical',
+          items: [
+            {label: 'Architecture', to: '/architecture'},
+            {label: 'Transaction flows', to: '/transaction-flows'},
+            {label: 'Security model', to: '/security'},
+            {label: 'Networks & contracts', to: '/supported-networks'},
+          ],
+        },
       ],
-      copyright: `© ${new Date().getFullYear()} Gizu`,
+      copyright: `© ${new Date().getFullYear()} Gizu · Onchain investing, off the record.`,
     },
     prism: {
       theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
+      darkTheme: prismThemes.oneDark,
     },
   } satisfies Preset.ThemeConfig,
 };

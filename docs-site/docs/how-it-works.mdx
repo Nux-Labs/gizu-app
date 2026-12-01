@@ -1,0 +1,51 @@
+---
+id: how-it-works
+title: How Gizu works
+description: The Gizu journey, from creating a passkey wallet to following your position.
+---
+
+# How Gizu works
+
+A Gizu investment takes six steps. You make the decisions; Gizu handles the chains, bridges and wallets in between.
+
+<figure className="gizu-figure">
+  <img src="/img/art/shielding.webp" alt="A coin travels along a line through a frosted glass shield and comes out the other side." />
+  <figcaption>Your USDC passes through a confidential balance before it is invested.</figcaption>
+</figure>
+
+<ol className="gizu-steps">
+  <li>
+    <strong>Create a passkey wallet</strong>
+    Set up your wallet with Face ID, fingerprint or a supported passkey manager. There is no seed phrase, and nothing moves without your approval. <a href="./passkey-wallet">Passkey wallet</a>
+  </li>
+  <li>
+    <strong>Add USDC</strong>
+    Send USDC on Monad, Base, Arbitrum or Avalanche to your funding address. One balance covers every chain you invest on. <a href="./adding-funds">Adding funds</a>
+  </li>
+  <li>
+    <strong>Choose an investment</strong>
+    Pick a tokenized stock or a yield vault. Gizu shows the asset, chain, fees and the minimum you will receive before anything is signed. <a href="./investing">Investing</a>
+  </li>
+  <li>
+    <strong>Shielded first</strong>
+    When you confirm, your USDC is credited to your private balance, which block explorers can't read as an ordinary balance. <a href="./privacy#private-balance">Private balance</a>
+  </li>
+  <li>
+    <strong>Spread across fresh wallets</strong>
+    From the private balance, the amount is paid out to one to five new wallets on the target chain. Each one buys its share of the asset. <a href="./privacy#fresh-wallets">Fresh wallets</a>
+  </li>
+  <li>
+    <strong>Follow your position</strong>
+    Every holding, across every wallet and chain, shows up in one portfolio valued in USD. <a href="./portfolio">Portfolio & selling</a>
+  </li>
+</ol>
+
+## One approval, many transactions
+
+Behind a single confirmation, Gizu runs several transactions on different chains: a funding transfer, a private credit, payouts and one order per fresh wallet. These don't settle as one atomic transaction. Gizu saves progress after every step, so if your phone goes offline or the app is closed, you can pick up where it left off. You may be asked to approve again if a quote expired. See [Transaction flows](./transaction-flows.mdx#recovery).
+
+## Why you choose first, then shield
+
+USDC you add sits in a regular, public balance until you invest it. Gizu only moves it into the private balance once you confirm a specific investment, because the route (chain, recipients, amounts and fees) is planned for that investment and shown to you for review before you approve it.
+
+If you already have private USDC from an earlier sale, Gizu uses it first and only tops up from your public balance if needed.

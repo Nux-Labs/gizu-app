@@ -1,31 +1,19 @@
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
+const section = (label: string, items: string[]) => ({
+  type: 'category' as const,
+  label,
+  collapsible: false,
+  items,
+});
+
 const sidebars: SidebarsConfig = {
   docs: [
-    {
-      type: 'category',
-      label: 'Get started',
-      collapsible: false,
-      items: ['intro', 'getting-started', 'how-it-works'],
-    },
-    {
-      type: 'category',
-      label: 'Using Gizu',
-      collapsible: false,
-      items: ['passkey-wallet', 'adding-funds', 'investing', 'portfolio'],
-    },
-    {
-      type: 'category',
-      label: 'Privacy',
-      collapsible: false,
-      items: ['privacy'],
-    },
-    {
-      type: 'category',
-      label: 'Reference',
-      collapsible: false,
-      items: ['supported-networks', 'faq'],
-    },
+    section('Get started', ['intro', 'getting-started', 'how-it-works']),
+    section('Using Gizu', ['passkey-wallet', 'adding-funds', 'investing', 'portfolio', 'withdrawing']),
+    section('Privacy', ['privacy']),
+    section('Technical', ['architecture', 'transaction-flows', 'security', 'supported-networks']),
+    section('Reference', ['faq']),
   ],
 };
 

@@ -6,38 +6,47 @@ description: How Gizu keeps your investments off the record, and the limits of t
 
 # How privacy works
 
-On public blockchains, every transfer is visible forever. If someone knows your wallet address, they can usually see everything you have bought with it. Gizu is designed to break that direct link between the money you add and the investments you hold.
+On a public blockchain, every transfer is visible forever. If someone knows your address, they can usually see everything you've bought with it. Gizu is built to break that direct link between the money you add and what you hold.
 
 It does that with two layers.
 
-## Confidential balance
+<figure className="gizu-figure">
+  <img src="/img/art/fresh-wallets.webp" alt="A single stream of value splits into several separate glass wallets." />
+  <figcaption>One investment, several fresh wallets.</figcaption>
+</figure>
 
-When you confirm an investment, your USDC moves into a **confidential balance**. This balance and the transfers inside it do not appear as ordinary balances on block explorers. Every investment starts from there, so the path from your funds to your holdings is not visible as one straight line.
+## Private balance
+
+When you confirm an investment, your USDC is credited to a **private balance** held in [Aurora Confidential Intents](./architecture.mdx#external-services). That balance, and transfers inside it, don't appear as ordinary balances on block explorers. Every investment starts from here, so there is no straight public line from your funding address to your holdings.
+
+Sales and vault withdrawals come back to the same private balance.
 
 ## Fresh wallets
 
-Each investment lands in **one to five new wallets**, all controlled by your passkey. Your holdings are never collected in a single address, so no single address shows your full portfolio. In the app, you still see everything together.
+From the private balance, each investment is paid out to **one to five new wallets** on the target chain, all controlled by your wallet. Larger amounts use more wallets, and the split between them is randomized. No single address shows your full portfolio. In the app, you still see it all together.
 
-## What is private, and what is not
+## What is private, and what isn't
 
-Gizu makes your investments much harder to trace. It does not make them invisible.
+Gizu makes your investments much harder to trace. It doesn't make them invisible.
 
-| | Visible to the public |
+| | Publicly visible? |
 |---|---|
-| USDC arriving in your wallet | Yes |
-| The transfer into the confidential balance | Yes |
-| Your confidential balance and its internal transfers | No, not as ordinary balances |
-| Transfers to your fresh investment wallets | Yes, but not directly linked to the USDC you added |
-| The holdings in each fresh wallet | Yes, per wallet |
+| USDC arriving at your funding address | Yes |
+| The transfer from your funding address into the private layer | Yes |
+| Your private balance and transfers inside it | No, not as ordinary balances |
+| Payouts to your fresh wallets | Yes, but not directly linked to your funding address |
+| What each fresh wallet holds | Yes, per wallet |
+| Withdrawals to fresh receiving wallets | Yes, per wallet |
 
 :::warning The limits of privacy
-- **Providers can see parts of the flow.** The services that run the confidential balance and the trades can observe parts of an operation.
-- **Patterns can reveal relationships.** Timing, matching amounts or repeated patterns can let an outside observer infer that two wallets belong together.
-- **No guarantee of anonymity.** Gizu reduces the public connection between your funds and your holdings. It does not promise complete anonymity or guaranteed unlinkability.
+- **Providers see parts of the flow.** The services that run the private balance and execute trades can observe parts of an operation.
+- **Patterns can link wallets.** Timing, matching amounts or repeated habits can let an observer guess that two wallets belong together.
+- **No promise of anonymity.** Gizu reduces the public link between your funds and your holdings. It doesn't guarantee complete anonymity or unlinkability.
 :::
 
 ## Tips for stronger privacy
 
-- Avoid investing the exact amount you just deposited.
-- Spread investments over time instead of investing immediately after a deposit.
-- Don't share the addresses of your investment wallets.
+- Don't invest the exact amount you just deposited.
+- Leave some time between adding funds and investing.
+- Keep the addresses of your fresh wallets to yourself.
+- When you withdraw, don't send everything straight to an exchange account in your name in one go.
