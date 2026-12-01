@@ -72,3 +72,36 @@ test("provider errors and unexpected native payloads never reach recovery UI", a
   native.getWalletRecoveryStatus.mockResolvedValue({ ...status, revision: -1 });
   await expect(service.status("wallet")).rejects.toThrow(/recovery/);
 });
+
+test("iOS discovery exposes safe partial progress independently of sync and restore", async () => {
+  const { native } = setup();
+  const discovery = createWalletRecoveryService(
+    () => native,
+    async () => ({ walletDiscovery: true }),
+  );
+  const finding = {
+    chainId: 1,
+    cycle: 0,
+    role: "hold",
+    assets: ["USDC"],
+  };
+  const progress = {
+    ...status,
+    phase: "paused",
+    scanTargetCycle: 2,
+    scannedCandidates: 4,
+    messageCode: "scanUnavailable",
+    discoveredWallets: 1,
+    recoveryRequired: true,
+  };
+  native.discoverWallets.mockResolvedValue({
+    ...progress,
+    findings: [{ ...finding, address: "native-only address" }],
+  });
+
+  await expect(discovery.available()).resolves.toEqual({ recovery: false, discovery: true });
+  await expect(discovery.discover("wallet", 2)).resolves.toEqual({
+    ...progress,
+    findings: [finding],
+  });
+});

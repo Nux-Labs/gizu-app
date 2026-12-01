@@ -163,3 +163,31 @@ test("a stale recovery checkpoint directs the user to restore instead of blaming
   );
   expect(screen.getByRole("button", { name: "Restore saved wallet catalogue" })).toBeEnabled();
 });
+
+test("a restored iOS wallet can discover and resume with no catalogue sync capability", async () => {
+  const api = service();
+  api.available.mockResolvedValue({ recovery: false, discovery: true });
+  api.status.mockResolvedValue({ ...initial, recoveryRequired: true });
+  api.discover.mockResolvedValue({
+    ...initial,
+    phase: "paused",
+    scanTargetCycle: 2,
+    scannedCandidates: 9,
+    discoveredWallets: 1,
+    recoveryRequired: true,
+    messageCode: "scanIncomplete",
+    findings: [{ chainId: 4663, cycle: 0, role: "invest", slot: 1, assets: ["Vault shares"] }],
+  });
+  render(<WalletRecoveryAction walletId="wallet" service={api} />);
+  await userEvent.press(await screen.findByRole("button", { name: "Scan for more wallets" }));
+  expect(await screen.findByText("9 wallets checked · 1 with funds")).toBeVisible();
+  expect(
+    screen.getByText(/Robinhood · Cycle 0 · Investment wallet 2 · Vault shares/),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Sync encrypted recovery" })).toBeNull();
+  expect(api.discover).toHaveBeenCalledTimes(1);
+  expect(api.discover).toHaveBeenCalledWith("wallet", 2);
+  await userEvent.press(screen.getByRole("button", { name: "Resume wallet scan" }));
+  expect(api.discover).toHaveBeenCalledTimes(2);
+  expect(api.discover).toHaveBeenLastCalledWith("wallet", 2);
+});

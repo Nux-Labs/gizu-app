@@ -18,7 +18,14 @@ export function WalletRecoveryAction({
   const v = useWalletRecovery(walletId, service),
     row = v.status,
     bound = recoveryScanBound(v.bound),
-    disabled = v.running || v.cancelling || !v.capabilities.recovery;
+    disabled = v.running || v.cancelling;
+  const discoveryOnly = v.capabilities.discovery && !v.capabilities.recovery;
+  const scanTarget = Math.min(
+    1_000_000,
+    Math.max(row?.scanTargetCycle ?? -1, (row?.scannedThroughCycle ?? -1) + 3),
+  );
+  const resumeScan = row != null && row.scanTargetCycle > row.scannedThroughCycle;
+  const canScan = discoveryOnly && row?.recoveryRequired === true;
   return (
     <Surface>
       <View className="gap-4 p-5">
@@ -39,7 +46,7 @@ export function WalletRecoveryAction({
           <Typography>Checking wallet recovery…</Typography>
         ) : (
           <>
-            {!v.capabilities.recovery && (
+            {!v.capabilities.recovery && !v.capabilities.discovery && (
               <Typography>
                 Wallet recovery requires an updated native app with recovery support.
               </Typography>
@@ -49,7 +56,9 @@ export function WalletRecoveryAction({
                 Recovery metadata synced · revision {row.revision}
               </Typography>
             )}
-            {row && !row.synced && <Typography>Recovery metadata needs syncing.</Typography>}
+            {row && v.capabilities.recovery && !row.synced && (
+              <Typography>Recovery metadata needs syncing.</Typography>
+            )}
             {row?.recoveryRequired && (
               <Typography>
                 Saved activity requires verified reconciliation before spending. Discovery never
@@ -62,58 +71,130 @@ export function WalletRecoveryAction({
               </Typography>
             )}
             {v.message !== "" && <Typography accessibilityRole="alert">{v.message}</Typography>}
-            <Button
-              label="Restore saved wallet catalogue"
-              disabled={disabled}
-              onPress={() => void v.restore()}
-            />
-            <Button
-              label="Sync encrypted recovery"
-              variant="secondary"
-              disabled={disabled}
-              onPress={() => void v.sync()}
-            />
-            <HoldingDetails
-              label="Find missing wallets"
-              accessibilityLabel="Wallet discovery options"
-            >
-              <Typography variant="caption">
-                Read-only discovery · Last deposit cycle to check
-              </Typography>
-              <TextInput
-                accessibilityLabel="Last deposit cycle to scan"
-                keyboardType="number-pad"
-                value={v.bound}
-                onChangeText={v.setBound}
-                editable={!v.running && !v.cancelling}
-                className="min-h-14 rounded-xl bg-well px-4 py-3 text-text"
-              />
-              {row && row.scanTargetCycle >= 0 && (
-                <Typography>
-                  Scanned through cycle {row.scannedThroughCycle} of {row.scanTargetCycle} ·{" "}
-                  {row.discoveredWallets} wallets with activity
-                </Typography>
-              )}
-              {!v.capabilities.discovery && v.capabilities.recovery && (
-                <Typography>This native build does not support wallet discovery.</Typography>
-              )}
-              <Button
-                label="Scan for wallets"
-                disabled={
-                  disabled ||
-                  !v.capabilities.discovery ||
-                  bound === null ||
-                  (row !== null && bound !== null && bound < row.scannedThroughCycle)
-                }
-                onPress={() => {
-                  if (bound !== null) void v.discover(bound);
-                }}
-              />
-              <Typography variant="micro">
-                Reaching this bound does not prove that no later wallets exist. Empty wallets do not
-                prove an unused index.
-              </Typography>
-            </HoldingDetails>
+            {!discoveryOnly && (
+              <>
+                <Button
+                  label="Restore saved wallet catalogue"
+                  disabled={disabled || !v.capabilities.recovery}
+                  onPress={() => void v.restore()}
+                />
+                <Button
+                  label="Sync encrypted recovery"
+                  variant="secondary"
+                  disabled={disabled || !v.capabilities.recovery}
+                  onPress={() => void v.sync()}
+                />
+                <HoldingDetails
+                  label="Find missing wallets"
+                  accessibilityLabel="Wallet discovery options"
+                >
+                  <Typography variant="caption">
+                    Read-only discovery · Last deposit cycle to check
+                  </Typography>
+                  <TextInput
+                    accessibilityLabel="Last deposit cycle to scan"
+                    keyboardType="number-pad"
+                    value={v.bound}
+                    onChangeText={v.setBound}
+                    editable={!v.running && !v.cancelling}
+                    className="min-h-14 rounded-xl bg-well px-4 py-3 text-text"
+                  />
+                  {row && row.scanTargetCycle >= 0 && (
+                    <Typography>
+                      Scanned through cycle {row.scannedThroughCycle} of {row.scanTargetCycle} ·{" "}
+                      {row.discoveredWallets} wallets with activity
+                    </Typography>
+                  )}
+                  {!v.capabilities.discovery && v.capabilities.recovery && (
+                    <Typography>This native build does not support wallet discovery.</Typography>
+                  )}
+                  <Button
+                    label="Scan for wallets"
+                    disabled={
+                      disabled ||
+                      !v.capabilities.recovery ||
+                      !v.capabilities.discovery ||
+                      bound === null ||
+                      (row !== null && bound !== null && bound < row.scannedThroughCycle)
+                    }
+                    onPress={() => {
+                      if (bound !== null) void v.discover(bound);
+                    }}
+                  />
+                  <Typography variant="micro">
+                    Reaching this bound does not prove that no later wallets exist. Empty wallets do
+                    not prove an unused index.
+                  </Typography>
+                </HoldingDetails>
+              </>
+            )}
+            {discoveryOnly && row && !row.recoveryRequired && (
+              <Typography>Wallet discovery is available after restoring a backup.</Typography>
+            )}
+            {canScan && (
+              <>
+                <Button
+                  label={resumeScan ? "Resume wallet scan" : "Scan for more wallets"}
+                  disabled={disabled || (!resumeScan && scanTarget <= row.scannedThroughCycle)}
+                  onPress={() => void v.discover(resumeScan ? row.scanTargetCycle : scanTarget)}
+                />
+                {row.scanTargetCycle >= 0 && (
+                  <Typography>
+                    {row.scannedCandidates ?? 0} wallets checked · {row.discoveredWallets} with
+                    funds
+                  </Typography>
+                )}
+                {row.messageCode === "scanUnavailable" && (
+                  <Typography>Some wallets could not be checked. Resume to retry them.</Typography>
+                )}
+                {row.findings?.map((finding) => (
+                  <Typography
+                    key={`${finding.chainId}:${finding.cycle}:${finding.role}:${finding.slot ?? "legacy"}`}
+                    variant="caption"
+                  >
+                    {finding.chainId === 1 ? "Ethereum" : "Robinhood"} · Cycle {finding.cycle} ·{" "}
+                    {finding.role === "hold"
+                      ? "Holding wallet"
+                      : finding.role === "confidential"
+                        ? "Private wallet"
+                        : finding.slot === undefined
+                          ? "Investment wallet"
+                          : `Investment wallet ${finding.slot + 1}`}
+                    {" · "}
+                    {finding.assets.join(", ")}
+                  </Typography>
+                ))}
+                {row.findings && row.discoveredWallets > row.findings.length && (
+                  <Typography variant="micro">Showing the 50 most recent wallets found.</Typography>
+                )}
+                <HoldingDetails
+                  label="Advanced scan options"
+                  accessibilityLabel="Advanced scan options"
+                >
+                  <Typography variant="caption">Last deposit cycle to check</Typography>
+                  <TextInput
+                    accessibilityLabel="Last deposit cycle to scan"
+                    keyboardType="number-pad"
+                    value={v.bound}
+                    onChangeText={v.setBound}
+                    editable={!disabled}
+                    className="min-h-14 rounded-xl bg-well px-4 py-3 text-text"
+                  />
+                  <Button
+                    label="Scan through selected cycle"
+                    variant="secondary"
+                    disabled={disabled || bound === null || bound <= row.scannedThroughCycle}
+                    onPress={() => {
+                      if (bound !== null) void v.discover(bound);
+                    }}
+                  />
+                  <Typography variant="micro">
+                    The scan checks supported assets within this range. Later cycles and other
+                    assets may still hold funds.
+                  </Typography>
+                </HoldingDetails>
+              </>
+            )}
             {v.scanRunning && (
               <Button
                 label="Pause wallet discovery"
@@ -122,7 +203,7 @@ export function WalletRecoveryAction({
                 onPress={() => void v.cancel()}
               />
             )}
-            {v.capabilities.recovery && (
+            {(v.capabilities.recovery || v.capabilities.discovery) && (
               <Button
                 label="Check recovery progress"
                 variant="secondary"

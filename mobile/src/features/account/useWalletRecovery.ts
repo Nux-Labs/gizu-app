@@ -45,7 +45,8 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
       (old.revision > next.revision ||
         (old.revision === next.revision &&
           old.scanTargetCycle === next.scanTargetCycle &&
-          old.scannedThroughCycle > next.scannedThroughCycle))
+          (old.scannedThroughCycle > next.scannedThroughCycle ||
+            (old.scannedCandidates ?? 0) > (next.scannedCandidates ?? 0))))
         ? old
         : next,
     );
@@ -85,11 +86,13 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
         if (!caps) return;
         if (attempt !== generation.current) return;
         setCapabilities(caps);
-        if (caps.recovery) {
+        if (caps.recovery || caps.discovery) {
           const next = await service.status(walletId);
           if (attempt !== generation.current) return;
           accept(next);
-          if (next.scanTargetCycle >= 0) setBound(String(next.scanTargetCycle));
+          setBound(
+            String(next.scanTargetCycle >= 0 ? next.scanTargetCycle : caps.recovery ? 256 : 2),
+          );
         }
       })
       .catch(() => {
@@ -118,17 +121,16 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
   const scanRunning = action === "discover" || status?.phase === "discovering";
   useEffect(() => {
     discovering.current = scanRunning;
-    if (!running || !capabilities.recovery) return;
+    if (!running || (!capabilities.recovery && !capabilities.discovery)) return;
     const timer = setInterval(() => void refresh(), 2000);
     return () => clearInterval(timer);
-  }, [running, scanRunning, capabilities.recovery, refresh]);
+  }, [running, scanRunning, capabilities, refresh]);
   async function run(kind: Exclude<Action, null>, throughCycle?: number) {
     if (
       occupied.current ||
       running ||
       loading ||
-      !capabilities.recovery ||
-      (kind === "discover" && !capabilities.discovery)
+      (kind === "discover" ? !capabilities.discovery : !capabilities.recovery)
     )
       return;
     occupied.current = true;
@@ -145,6 +147,7 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
           if (attempt !== generation.current) break;
           accept(next);
           if (
+            !capabilities.recovery ||
             next.phase !== "paused" ||
             next.messageCode !== "scanIncomplete" ||
             next.scannedThroughCycle >= throughCycle!
@@ -162,6 +165,7 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
       await failed(attempt);
     } finally {
       if (attempt === generation.current) {
+        read.current++;
         occupied.current = false;
         setAction(null);
       }
@@ -191,10 +195,15 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
   }, [cancelling, capabilities.discovery, service, walletId, accept, failed]);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active" && discovering.current) void cancel();
+      // iOS passkey presentation can transiently make the app inactive.
+      if (
+        (state === "background" || (capabilities.recovery && state !== "active")) &&
+        discovering.current
+      )
+        void cancel();
     });
     return () => subscription.remove();
-  }, [cancel]);
+  }, [cancel, capabilities.recovery]);
   return {
     status,
     capabilities,

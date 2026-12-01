@@ -105,7 +105,11 @@ export async function getSignerCapabilities(): Promise<StoredSignerCapabilities>
       transfers: result.transfers === true,
       swaps: result.swaps === true,
       walletRecovery: Platform.OS === "android" && result.walletRecovery === true,
-      walletDiscovery: Platform.OS === "android" && result.walletDiscovery === true,
+      walletDiscovery:
+        result.walletDiscovery === true &&
+        typeof native.getWalletRecoveryStatus === "function" &&
+        typeof native.discoverWallets === "function" &&
+        typeof native.cancelWalletDiscovery === "function",
       earnWallets: result.earnWallets === true,
       earnVaultExecution: result.earnVaultExecution === true,
       earnSponsoredExecution: result.earnSponsoredExecution === true,
@@ -201,7 +205,7 @@ export type StoredWalletRecoveryBridge = {
 };
 export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | null {
   const native = nativeModule();
-  if (!native || Platform.OS !== "android") return null;
+  if (!native) return null;
   async function invoke(
     method: keyof StoredWalletRecoveryBridge,
     walletId: string,
@@ -209,7 +213,9 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
   ) {
     await checked(
       native!,
-      method === "discoverWallets" || method === "cancelWalletDiscovery"
+      method === "discoverWallets" ||
+        method === "cancelWalletDiscovery" ||
+        (method === "getWalletRecoveryStatus" && Platform.OS === "ios")
         ? "walletDiscovery"
         : "walletRecovery",
     );

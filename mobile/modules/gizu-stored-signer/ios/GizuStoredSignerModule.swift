@@ -5,10 +5,12 @@ public final class GizuStoredSignerModule: Module {
   @MainActor private static var occupied = false
   @MainActor private var ceremony: WalletCeremony?
   @MainActor private var task: Task<Void, Never>?
+  @MainActor private var discoveryWalletId: String?
   private static var supported: Bool { WalletBuildPolicy.isAvailable() }
 
   private func run(
     _ promise: Promise, operation: StaticString, timeout: UInt64 = 120_000_000_000,
+    discoveryWalletId: String? = nil,
     action: @escaping @MainActor (WalletCeremony) async throws -> Any
   ) {
     Task { @MainActor in
@@ -31,6 +33,7 @@ public final class GizuStoredSignerModule: Module {
       }
 
       Self.occupied = true
+      self.discoveryWalletId = discoveryWalletId
       self.task = Task { @MainActor in
         var timeoutTask: Task<Void, Never>?
         var timedOut = false
@@ -40,6 +43,7 @@ public final class GizuStoredSignerModule: Module {
           self.ceremony?.close()
           self.ceremony = nil
           self.task = nil
+          self.discoveryWalletId = nil
           Self.occupied = false
           diagnostics.event("released")
         }
@@ -80,11 +84,27 @@ public final class GizuStoredSignerModule: Module {
       }
     }
   }
+  @MainActor private func discoveryStatus(_ walletId: String, promise: Promise) {
+    do {
+      try require(Self.supported)
+      let storage = WalletStorage(files: try ProtectedFiles())
+      let record = try storage.load()
+      defer { record.close() }
+      try require(record.id == walletId && record.verified)
+      let state = try WalletDiscoveryStore(storage: storage, record: record).load()
+      promise.resolve(state.status(
+        recoveryRequired: record.earnRecoveryRequired, running: discoveryWalletId == walletId))
+    } catch {
+      promise.reject("UNAVAILABLE", "Wallet discovery status is unavailable.")
+    }
+  }
+
   public func definition() -> ModuleDefinition {
     Name("GizuStoredSigner")
     AsyncFunction("getCapabilities") { () -> [String: Any] in
       [
         "contractVersion": 1, "available": Self.supported, "walletStorage": Self.supported,
+        "walletDiscovery": Self.supported,
         "backup": Self.supported, "transfers": Self.supported, "swaps": Self.supported,
         "confidentialSaleProceeds": Self.supported,
         "fundingContractVersion": FundingCapabilities.contractVersion,
@@ -105,6 +125,25 @@ public final class GizuStoredSignerModule: Module {
 
     AsyncFunction("getWalletState") { (promise: Promise) in
       self.run(promise, operation: "getWalletState") { try $0.publicState() }
+    }
+
+    AsyncFunction("getWalletRecoveryStatus") { (walletId: String, promise: Promise) in
+      Task { @MainActor in self.discoveryStatus(walletId, promise: promise) }
+    }
+    AsyncFunction("discoverWallets") { (walletId: String, throughCycle: Int, promise: Promise) in
+      self.run(promise, operation: "discoverWallets", discoveryWalletId: walletId) {
+        try await $0.discoverWallets(walletId: walletId, throughCycle: throughCycle)
+      }
+    }
+    AsyncFunction("cancelWalletDiscovery") { (walletId: String, promise: Promise) in
+      Task { @MainActor in
+        if self.discoveryWalletId == walletId {
+          self.discoveryWalletId = nil
+          self.ceremony?.cancel()
+          self.task?.cancel()
+        }
+        self.discoveryStatus(walletId, promise: promise)
+      }
     }
 
     AsyncFunction("getConfidentialWithdrawal") { (walletId: String, promise: Promise) in

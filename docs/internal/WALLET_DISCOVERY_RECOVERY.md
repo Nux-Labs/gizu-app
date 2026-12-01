@@ -15,10 +15,9 @@ survive timeouts and restart; completed credits are replayed from saved evidence
 not inferred again from today's balance after spending. Cancelling future work
 does not erase an uncertain signed transfer.
 
-This feature is implemented on Android. The Account screen exposes native
-capability-gated sync, restore and read-only discovery controls. Older native
-builds and iOS do not advertise these capabilities. Rebuild the native app after
-updating the Rust bindings and Kotlin implementation.
+Android exposes capability-gated sync, catalogue restore and read-only discovery.
+iOS exposes read-only discovery after encrypted backup restore. Native apps must
+be rebuilt to include the discovery methods.
 
 ## Ownership and privacy
 
@@ -91,6 +90,20 @@ discovered identities are covered and reconciliation is safe; unresolved metadat
 continues to require recovery. A fresh device cannot prove server freshness from
 that server alone, so exported backups and bounded fallback discovery remain
 independent recovery paths.
+
+### iOS scan
+
+In Account → Wallet recovery, **Scan for more wallets** checks three deposit cycles
+by default. Advanced scan options set an inclusive target, and each approved
+foreground session checks at most three cycles. The app checkpoints each completed
+candidate and stores positive findings in protected native storage bound to the
+wallet generation. Results show supported assets observed in each wallet.
+Provider failures leave the affected candidate pending. Pausing, locking, or
+backgrounding ends the session, and resuming requires fresh passkey approval.
+
+iOS discovery records the observed cycle and assets in its local scan results.
+Earn execution and private cash-out still require authenticated catalogue
+recovery and reconciliation. Remote catalogue sync and restore remain Android capabilities.
 
 ## Backend rollout
 

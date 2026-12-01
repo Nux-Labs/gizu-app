@@ -42,7 +42,9 @@ import UniformTypeIdentifiers
     ])
   }
 
-  func show(_ title: String, _ message: String, action: String? = nil) {
+  func show(
+    _ title: String, _ message: String, action: String? = nil, cancelTitle: String = "Cancel"
+  ) {
     loadViewIfNeeded()
     stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
     for (text, style) in [
@@ -58,7 +60,7 @@ import UniformTypeIdentifiers
     }
 
     if let action { button(action, primary: true, selector: #selector(accept)) }
-    button("Cancel", primary: false, selector: #selector(cancel))
+    button(cancelTitle, primary: false, selector: #selector(cancel))
   }
 
   private func button(_ title: String, primary: Bool, selector: Selector) {

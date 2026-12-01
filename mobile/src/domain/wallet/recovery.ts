@@ -1,9 +1,19 @@
+type WalletDiscoveryFinding = {
+  chainId: 1 | 4663;
+  cycle: number;
+  role: "hold" | "invest" | "confidential";
+  slot?: number;
+  assets: string[];
+};
+
 export type WalletRecoveryStatus = {
   version: 1;
   phase: "idle" | "syncing" | "restoring" | "discovering" | "paused" | "ready" | "error";
   revision: number;
   synced: boolean;
   scannedThroughCycle: number;
+  scannedCandidates?: number;
+  findings?: WalletDiscoveryFinding[];
   scanTargetCycle: number;
   discoveredWallets: number;
   recoveryRequired: boolean;
@@ -56,15 +66,53 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
     "rollback",
     "reconciliationRequired",
     "scanIncomplete",
+    "scanUnavailable",
     "cancelled",
     "storageUnavailable",
   ];
+  const findings = row.findings;
+  if (findings !== undefined && (!Array.isArray(findings) || findings.length > 50)) {
+    throw new Error("Invalid wallet discovery findings.");
+  }
+  const parsedFindings = (findings as unknown[] | undefined)?.map((finding) => {
+    const item = finding as Partial<WalletDiscoveryFinding> | null;
+    if (
+      !item ||
+      (item.chainId !== 1 && item.chainId !== 4663) ||
+      typeof item.cycle !== "number" ||
+      !Number.isInteger(item.cycle) ||
+      item.cycle < 0 ||
+      item.cycle > scanTargetCycle ||
+      (item.role !== "hold" && item.role !== "invest" && item.role !== "confidential") ||
+      (item.slot !== undefined &&
+        (!Number.isInteger(item.slot) || item.slot < 0 || item.slot > 4)) ||
+      !Array.isArray(item.assets) ||
+      item.assets.length === 0 ||
+      item.assets.length > 4 ||
+      !item.assets.every((asset) =>
+        ["ETH", "USDC", "WETH", "USDG", "Vault shares", "Private USDC"].includes(asset),
+      )
+    ) {
+      throw new Error("Invalid wallet discovery finding.");
+    }
+    return {
+      chainId: item.chainId,
+      cycle: item.cycle,
+      role: item.role,
+      ...(item.slot !== undefined ? { slot: item.slot } : {}),
+      assets: item.assets,
+    };
+  });
   return {
     version: 1,
     phase: row.phase as WalletRecoveryStatus["phase"],
     revision,
     synced: row.synced,
     scannedThroughCycle,
+    ...(row.scannedCandidates !== undefined
+      ? { scannedCandidates: integer("scannedCandidates", 0, 16_000_016) }
+      : {}),
+    ...(parsedFindings !== undefined ? { findings: parsedFindings } : {}),
     scanTargetCycle,
     discoveredWallets: integer("discoveredWallets", 0),
     recoveryRequired: row.recoveryRequired,

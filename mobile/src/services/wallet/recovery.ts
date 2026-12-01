@@ -32,7 +32,7 @@ export function createWalletRecoveryService(
         const bridge = getBridge();
         return {
           recovery: !!bridge && value.walletRecovery === true,
-          discovery: !!bridge && value.walletRecovery === true && value.walletDiscovery === true,
+          discovery: !!bridge && value.walletDiscovery === true,
         };
       } catch {
         return { recovery: false, discovery: false };
