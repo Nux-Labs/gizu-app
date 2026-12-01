@@ -11,8 +11,14 @@ Squarespace; only one CNAME for `docs` (plus the ACM validation CNAME) is added 
 | `infra/site` | Private Frankfurt bucket `gizu-docs-<account>`, CloudFront + OAC, clean-URL function, cache/security policies, `gizu-docs-deploy` role | `docs-site/terraform.tfstate` |
 
 Both roots use the **existing landing state bucket** and its operator backend file
-(`deploy/landing/infra/operator.backend.hcl`). The bootstrap root lists the two docs keys
-so they get the same state-history cleanup and appear in `state_access_policy_json`.
+(`deploy/landing/infra/operator.backend.hcl`), under their own keys.
+
+:::warning Don't apply the landing bootstrap root
+The live landing site is served from that same bucket's `site/` prefix, and its CloudFront
+read grant was added to the bucket policy outside OpenTofu. Applying
+`deploy/landing/infra/bootstrap` as committed would remove that grant and take gizu.io down.
+Reconcile the bootstrap code with the live policy first.
+:::
 
 ## How it differs from the landing
 
@@ -32,10 +38,6 @@ check `aws sts get-caller-identity`) and the landing `operator.backend.hcl`.
 
 ```sh
 umask 077
-# 0. Track the docs state keys in the state bucket (lifecycle + policy template only).
-tofu -chdir=deploy/landing/infra/bootstrap plan -out=bootstrap.tfplan   # review
-tofu -chdir=deploy/landing/infra/bootstrap apply bootstrap.tfplan
-
 # 1. Certificate
 cp deploy/docs/infra/certificate/terraform.tfvars.example deploy/docs/infra/certificate/terraform.tfvars
 tofu -chdir=deploy/docs/infra/certificate init -input=false -lockfile=readonly -backend-config=../../../landing/infra/operator.backend.hcl

@@ -1,10 +1,6 @@
 locals {
   bucket_name = "gizu-landing-tofu-${var.aws_account_id}-eu-central-1"
-  state_keys = toset([
-    "bootstrap/terraform.tfstate", "certificate/terraform.tfstate", "site/terraform.tfstate",
-    # docs.gizu.io (deploy/docs/infra) shares this state bucket under its own keys.
-    "docs-certificate/terraform.tfstate", "docs-site/terraform.tfstate",
-  ])
+  state_keys  = toset(["bootstrap/terraform.tfstate", "certificate/terraform.tfstate", "site/terraform.tfstate"])
 }
 
 resource "aws_s3_bucket" "state" {
