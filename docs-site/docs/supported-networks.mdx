@@ -1,0 +1,65 @@
+---
+id: supported-networks
+title: Networks & contracts
+description: Chains, chain IDs, token contracts and protocols Gizu supports.
+---
+
+# Networks & contracts
+
+## Funding networks
+
+Where you can add USDC and receive withdrawals.
+
+<div className="gizu-logos">
+  <div className="gizu-logo"><img src="/img/logos/monad.png" alt="" /><div><span>Monad</span><small>chain 143</small></div></div>
+  <div className="gizu-logo"><img src="/img/logos/base.png" alt="" /><div><span>Base</span><small>chain 8453</small></div></div>
+  <div className="gizu-logo"><span className="gizu-monogram">ARB</span><div><span>Arbitrum One</span><small>chain 42161</small></div></div>
+  <div className="gizu-logo"><span className="gizu-monogram">AVAX</span><div><span>Avalanche C-Chain</span><small>chain 43114</small></div></div>
+</div>
+
+### Funding USDC
+
+Only native USDC at these addresses is accepted. Bridged variants (such as USDC.e) aren't.
+
+| Network | Chain ID | USDC contract | Gas paid via | Status |
+|---|---|---|---|---|
+| Monad | `143` | `0x754704bc059f8c67012fed69bc8a327a5aafb603` | Pimlico (EIP-7702) | <span className="gizu-pill gizu-pill--live">live</span> |
+| Base | `8453` | `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913` | Pimlico (EIP-7702) | <span className="gizu-pill gizu-pill--soon">rolling out</span> |
+| Arbitrum One | `42161` | `0xaf88d065e77c8cc2239327c5edb3a432268e5831` | Pimlico (EIP-7702) | <span className="gizu-pill gizu-pill--soon">rolling out</span> |
+| Avalanche C-Chain | `43114` | `0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e` | Biconomy permit | <span className="gizu-pill gizu-pill--soon">rolling out</span> |
+
+### Private asset
+
+| Field | Value |
+|---|---|
+| Venue | Aurora Confidential Intents |
+| Asset | Base-origin USDC, 6 decimals |
+| Asset ID | `nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near` |
+
+## Investment chains
+
+<div className="gizu-logos">
+  <div className="gizu-logo"><img src="/img/logos/robinhood-chain.svg" alt="" /><div><span>Robinhood Chain</span><small>chain 4663 · stocks</small></div></div>
+  <div className="gizu-logo"><img src="/img/logos/base.png" alt="" /><div><span>Base</span><small>chain 8453 · stocks</small></div></div>
+  <div className="gizu-logo"><img src="/img/logos/ethereum.svg" alt="" /><div><span>Ethereum</span><small>chain 1 · vaults</small></div></div>
+</div>
+
+| Chain | What you can do | Settlement asset | Execution |
+|---|---|---|---|
+| Robinhood Chain (`4663`) | Buy and sell Robinhood-issued stock tokens; vaults | USDG | 1inch Fusion |
+| Base (`8453`) | Buy and sell Coinbase-issued stock tokens | USDC | 1inch Fusion |
+| Ethereum (`1`) | Vaults; token discovery | USDC | Direct protocol calls |
+
+## Protocols
+
+<div className="gizu-logos">
+  <div className="gizu-logo"><img src="/img/logos/morpho.png" alt="" /><span>Morpho</span></div>
+  <div className="gizu-logo"><img src="/img/logos/curvance.png" alt="" /><span>Curvance</span></div>
+  <div className="gizu-logo"><img src="/img/logos/aave.png" alt="" /><span>Aave</span></div>
+</div>
+
+Vaults on these protocols are run and curated by third parties. Review each vault's strategy and risks in the app before investing.
+
+:::note
+Availability can differ between iOS and Android, and between builds, while Gizu is in testing. The app checks both device capabilities and enabled networks before it offers an action.
+:::

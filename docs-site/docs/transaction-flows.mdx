@@ -1,0 +1,91 @@
+---
+id: transaction-flows
+title: Transaction flows
+description: Step by step - how buys, sells, vault deposits and withdrawals move through Gizu.
+---
+
+# Transaction flows
+
+Every Gizu operation passes through the same private middle: **private USDC** held in Aurora Confidential Intents. Public transactions go in on one side and come out on the other.
+
+## The private asset
+
+Gizu's private balance is six-decimal, Base-origin USDC inside Aurora Confidential Intents:
+
+```text
+nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near
+```
+
+USDC from any funding network is converted into this one asset, so a deposit on Avalanche and a deposit on Monad end up in the same balance. Gizu matches the exact asset ID, not just the symbol: vault shares, USDG or USDC on other chains are never counted as private cash.
+
+## Buy
+
+<div className="gizu-flow">
+  <div className="gizu-flow__node"><span className="gizu-flow__tag">Public</span><span className="gizu-flow__name">Funding USDC</span><span className="gizu-flow__detail">Monad, Base, Arbitrum or Avalanche</span></div>
+  <div className="gizu-flow__arrow">→</div>
+  <div className="gizu-flow__node gizu-flow__node--private"><span className="gizu-flow__tag">Private</span><span className="gizu-flow__name">Private USDC</span><span className="gizu-flow__detail">Aurora Confidential Intents</span></div>
+  <div className="gizu-flow__arrow">→</div>
+  <div className="gizu-flow__node"><span className="gizu-flow__tag">Public</span><span className="gizu-flow__name">1–5 fresh wallets</span><span className="gizu-flow__detail">USDG on Robinhood Chain or USDC on Base</span></div>
+  <div className="gizu-flow__arrow">→</div>
+  <div className="gizu-flow__node"><span className="gizu-flow__tag">Public</span><span className="gizu-flow__name">Stock token</span><span className="gizu-flow__detail">One 1inch Fusion order per wallet</span></div>
+</div>
+
+1. **Quote.** The app asks for an Aurora quote and a Fusion estimate before showing the review.
+2. **Fund.** After approval, existing private USDC is used first. Any remainder comes from the funding account on one or more networks, sent to the quote's deposit address. Gas is paid in USDC (Pimlico on Monad, Base and Arbitrum; Biconomy permit on Avalanche).
+3. **Credit.** Aurora settles the deposit into the private balance. The app verifies the credit before going on.
+4. **Pay out.** The private balance pays the reviewed fresh wallets on the target chain.
+5. **Trade.** Each wallet signs a 1inch Fusion order that swaps its stablecoin for the stock.
+
+## Sell
+
+<div className="gizu-flow">
+  <div className="gizu-flow__node"><span className="gizu-flow__tag">Public</span><span className="gizu-flow__name">Stock token</span><span className="gizu-flow__detail">Every wallet that holds it</span></div>
+  <div className="gizu-flow__arrow">→</div>
+  <div className="gizu-flow__node"><span className="gizu-flow__tag">Public</span><span className="gizu-flow__name">Fusion sale</span><span className="gizu-flow__detail">Proceeds sent straight to an Aurora deposit address</span></div>
+  <div className="gizu-flow__arrow">→</div>
+  <div className="gizu-flow__node gizu-flow__node--private"><span className="gizu-flow__tag">Private</span><span className="gizu-flow__name">Private USDC</span><span className="gizu-flow__detail">Verified credit</span></div>
+</div>
+
+A sale covers the full holding across all wallets that hold it (vault recipients excluded). For each wallet, the app gets a Fusion estimate and an Aurora quote; each wallet signs a permit and a Fusion order whose proceeds go **directly** to that quote's deposit address. Gizu only counts the sale as done once authenticated Aurora history matches those transfers. There are no public payout legs.
+
+## Withdraw
+
+<div className="gizu-flow">
+  <div className="gizu-flow__node gizu-flow__node--private"><span className="gizu-flow__tag">Private</span><span className="gizu-flow__name">Private USDC</span><span className="gizu-flow__detail">Chosen amount, fees included</span></div>
+  <div className="gizu-flow__arrow">→</div>
+  <div className="gizu-flow__node"><span className="gizu-flow__tag">Public</span><span className="gizu-flow__name">1–5 fresh receiving wallets</span><span className="gizu-flow__detail">Native USDC on the chosen network</span></div>
+</div>
+
+The user picks an amount and one of the four funding networks. The withdrawal is a versioned, immutable proposal (`gizu-cashout-group:v2`) that binds the destination chain and token. The review shows the exact debit and the guaranteed minimum received. Delivery is confirmed with independent, finalized receipts on the destination chain.
+
+## Vault deposit and withdrawal
+
+Guided vault deposits use the same funding, private credit and fresh-wallet payouts as a buy; the last step is a vault deposit instead of a Fusion order. A requested vault withdrawal (partial or full) exits the chosen amount and returns it to private USDC, leaving the rest invested.
+
+## Fresh-wallet distribution
+
+The number of fresh wallets depends on the amount:
+
+| Amount (USDC) | Wallets |
+|---|---|
+| under 5 | 1 |
+| 5 – 20 | 2 |
+| over 20 – 100 | 2 or 3 |
+| over 100 – 1,000 | 3 or 4 |
+| over 1,000 | 4 or 5 |
+
+Each wallet's weight is drawn randomly between 70% and 130% of an equal share; weights total 10,000 basis points, and the last wallet takes the rounding remainder. Wallets are freshly derived and reserved before use, and are never reused. The count, weights and recipients are saved before approval and **don't change on retry**.
+
+## Fees and budgets
+
+The amount you enter is a gross budget. Source gas, routing fees and execution reserves come out of it; whatever remains is invested. Every review shows the exact debit and a guaranteed minimum. Quotes and final preparation have to fit inside the caps you approved, or the operation stops before signing.
+
+## Recovery
+
+Cross-chain steps settle independently, so interruption is normal, not exceptional. Gizu handles it like this:
+
+- **Journals.** Each operation writes an encrypted journal on the device before and after every step, bound to the wallet.
+- **Reconcile, then continue.** On resume, saved state is compared with provider and chain observations. Steps that already happened are never resent.
+- **Signed means kept.** Signed operations keep their original terms through outages, expired quotes or a network being disabled for new starts.
+- **Cancel only what's unsigned.** Cancelling stops unsigned work. Anything already signed is followed through to completion or refund.
+- **One at a time.** An active withdrawal blocks new swaps and vault operations, and vice versa, so balances aren't double-spent.
