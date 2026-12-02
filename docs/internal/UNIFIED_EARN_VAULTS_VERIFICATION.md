@@ -72,3 +72,22 @@ The two pre-existing certificate edits in
 `frontend/public/.well-known/assetlinks.json` and
 `mobile/src/config/passkey-identity.json` are outside the vault implementation
 commit. The separate `feat/funding-expansion` checkout is unchanged.
+
+## Merge with the iOS catalogue restore change
+
+Main commit `b4736f1` was integrated after the initial verification above. The
+three storage conflicts preserve main's opt-in staged catalogue restore, exact
+snapshot archival and spending barrier. Compatibility changes retain the
+independent vault/discovery fields, accept both version-4 wallet-record forms
+and preserve the catalogue marker through wallet updates. No remote catalogue
+format, default feature flag or v3 admission setting changed.
+
+New storage regressions reproduced five failures before the compatibility fix;
+17 focused storage/catalogue tests then passed. The full available partial macOS
+host harness passed 129 tests, including the complete repository storage suite
+and main's catalogue tests. All 76 maintained native Swift sources plus generated
+bindings typechecked with both default and `GIZU_IOS_CATALOGUE_RESTORE` builds.
+The full Android Debug signer suite passed 708 tests with no failures or skips.
+The existing Swift actor warning remains. The official simulator suite still
+cannot run because no available iPhone runtime is installed. No device or funded
+operation was performed for this merge.

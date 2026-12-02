@@ -125,7 +125,7 @@ import Foundation
       verified: currentWallet.verified, journalId: currentWallet.journalId, roleRegistry: currentWallet.roleRegistry,
       earnChain: chain, earnRecoveryRequired: currentWallet.earnRecoveryRequired, earnCycleIndex: cycle,
       earnCycles: currentWallet.earnCycles, discoveryHighWater: currentWallet.discoveryHighWater,
-      discoveryRecoveryRequired: currentWallet.discoveryRecoveryRequired)
+      discoveryRecoveryRequired: currentWallet.discoveryRecoveryRequired, catalogueRevision: currentWallet.catalogueRevision)
     defer { selectedWallet.close() }
     let plan = try await policy.prepare(record: selectedWallet, reservation: reservation)
     try checkAuthorization()

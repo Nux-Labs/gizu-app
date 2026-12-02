@@ -29,23 +29,26 @@ internal final class WalletStorage {
     try require(clear.count > 32)
     let metadata = try JSONDecoder().decode(Metadata.self, from: clear.dropLast(32))
     try require([1, 2, 3, 4].contains(metadata.version))
-    try require(metadata.version == 4 || encrypted.count <= WalletLimits.walletRecordBytes)
+    if let revision = metadata.catalogueRevision { try require(revision > 0 && metadata.earnRecoveryRequired) }
     let wallet = try WalletRecord(
       id: metadata.id, credential: metadata.credential, entropy: Data(clear.suffix(32)),
       verified: metadata.verified, journalId: metadata.journalId, roleRegistry: metadata.roleRegistry,
       earnChain: metadata.earnChain, earnRecoveryRequired: metadata.earnRecoveryRequired,
-      earnCycleIndex: metadata.earnCycleIndex, earnCycles: metadata.earnCycles, discoveryHighWater: metadata.discoveryHighWater, discoveryRecoveryRequired: metadata.discoveryRecoveryRequired)
-    try require(wallet.hasVaultCycles == (metadata.version == 4))
+      earnCycleIndex: metadata.earnCycleIndex, earnCycles: metadata.earnCycles, discoveryHighWater: metadata.discoveryHighWater, discoveryRecoveryRequired: metadata.discoveryRecoveryRequired, catalogueRevision: metadata.catalogueRevision)
+    // Both branches introduced v4: vault metadata and staged catalogue recovery
+    // have independent markers. Accept either (or both), retaining legacy limits.
+    try require((metadata.version == 4) == (wallet.hasVaultCycles || wallet.catalogueRevision != nil))
+    try require(wallet.hasVaultCycles || encrypted.count <= WalletLimits.walletRecordBytes)
     return wallet
   }
 
   func save(_ record: WalletRecord, allowKeyCreation: Bool = false) throws {
     var clear = try JSONEncoder().encode(
       Metadata(
-        version: record.hasVaultCycles ? 4 : 3, id: record.id, journalId: record.journalId, credential: record.credential,
+        version: record.hasVaultCycles || record.catalogueRevision != nil ? 4 : 3, id: record.id, journalId: record.journalId, credential: record.credential,
         verified: record.verified, roleRegistry: record.roleRegistry, earnChain: record.earnChain,
         earnRecoveryRequired: record.earnRecoveryRequired, earnCycleIndex: record.earnCycleIndex,
-        earnCycles: record.earnCycles, discoveryHighWater: record.discoveryHighWater, discoveryRecoveryRequired: record.discoveryRecoveryRequired))
+        earnCycles: record.earnCycles, discoveryHighWater: record.discoveryHighWater, discoveryRecoveryRequired: record.discoveryRecoveryRequired, catalogueRevision: record.catalogueRevision))
     clear.append(record.entropy)
     defer { clear.wipe() }
     let limit = record.hasVaultCycles ? WalletLimits.vaultWalletRecordBytes : WalletLimits.walletRecordBytes
@@ -64,7 +67,7 @@ internal final class WalletStorage {
     defer { committed.close() }
     try require(
       committed.id == record.id && committed.entropy == record.entropy
-        && committed.verified == record.verified && committed.roleRegistry == record.roleRegistry
+        && committed.catalogueRevision == record.catalogueRevision && committed.verified == record.verified && committed.roleRegistry == record.roleRegistry
         && committed.earnChain == record.earnChain
         && committed.earnRecoveryRequired == record.earnRecoveryRequired
         && committed.earnCycleIndex == record.earnCycleIndex && committed.earnCycles == record.earnCycles
@@ -77,15 +80,39 @@ internal final class WalletStorage {
     try save(record, allowKeyCreation: true)
   }
 
-  func restore(_ record: WalletRecord) throws {
+  func restore(_ record: WalletRecord, catalogue: WalletCatalogue.Archive? = nil) throws {
     try require(["absent", "recoveryRequired"].contains(state()))
     // Reuse an accessible storage key, or create one if lost. Never replace a healthy wallet.
+    let generation = UUID().uuidString
+    var registry = record.roleRegistry
+    if let catalogue, try registryNext(catalogue.metadata.roleRegistry) > registryNext(registry) {
+      registry = catalogue.metadata.roleRegistry
+    }
+    let cycles = try catalogue?.mergeCycles(with: record)
     let restored = try WalletRecord(
       id: record.id, credential: record.credential, entropy: record.entropy, verified: true,
-      journalId: UUID().uuidString, roleRegistry: record.roleRegistry, earnChain: record.earnChain,
-      earnRecoveryRequired: true, earnCycleIndex: record.earnCycleIndex, earnCycles: record.earnCycles, discoveryHighWater: record.discoveryHighWater, discoveryRecoveryRequired: record.discoveryRecoveryRequired)
+      journalId: generation, roleRegistry: registry, earnChain: cycles?.chain ?? record.earnChain,
+      earnRecoveryRequired: true, earnCycleIndex: cycles?.index ?? record.earnCycleIndex,
+      earnCycles: cycles?.json ?? record.earnCycles, discoveryHighWater: record.discoveryHighWater,
+      discoveryRecoveryRequired: record.discoveryRecoveryRequired, catalogueRevision: catalogue?.revision)
     defer { restored.close() }
+    if let catalogue {
+      // Publish the new wallet generation only after retaining all authenticated history.
+      let key = try keys.existing() ?? keys.create()
+      let aad = Data("gizu-catalogue:v1:\(record.id):\(generation)".utf8)
+      var clear = withUnsafeBytes(of: UInt32(catalogue.revision).bigEndian) { Data($0) }
+      clear.append(catalogue.snapshot)
+      defer { clear.wipe() }
+      try files.write("gizu-catalogue-\(generation).enc",
+        bytes: WalletEnvelope.encrypt(clear, key: key, aad: aad))
+    }
     try save(restored, allowKeyCreation: true)
+  }
+
+  func requireReconciledCatalogue() throws {
+    let record = try load()
+    defer { record.close() }
+    try require(record.catalogueRevision == nil)
   }
 
   func persistRegistry(_ registry: String, expectedId: String) throws {
@@ -99,7 +126,7 @@ internal final class WalletStorage {
       id: current.id, credential: current.credential, entropy: Data(current.entropy),
       verified: current.verified, journalId: current.journalId, roleRegistry: registry,
       earnChain: current.earnChain, earnRecoveryRequired: current.earnRecoveryRequired,
-      earnCycleIndex: current.earnCycleIndex, earnCycles: current.earnCycles, discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired)
+      earnCycleIndex: current.earnCycleIndex, earnCycles: current.earnCycles, discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired, catalogueRevision: current.catalogueRevision)
     defer { updated.close() }
     try save(updated)
   }
@@ -133,7 +160,7 @@ internal final class WalletStorage {
     let updated = try WalletRecord(id: current.id, credential: current.credential, entropy: Data(current.entropy),
       verified: true, journalId: current.journalId, roleRegistry: current.roleRegistry, earnChain: chain,
       earnCycleIndex: cycle, earnCycles: String(decoding: JSONSerialization.data(withJSONObject: history), as: UTF8.self),
-      discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired)
+      discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired, catalogueRevision: current.catalogueRevision)
     defer { updated.close() }
     try save(updated)
     return encoded
@@ -169,7 +196,7 @@ internal final class WalletStorage {
       verified: current.verified, journalId: current.journalId, roleRegistry: current.roleRegistry, earnChain: current.earnChain,
       earnRecoveryRequired: current.earnRecoveryRequired, earnCycleIndex: current.earnCycleIndex,
       earnCycles: String(decoding: try JSONSerialization.data(withJSONObject: history, options: [.sortedKeys]), as: UTF8.self),
-      discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired)
+      discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired, catalogueRevision: current.catalogueRevision)
     defer { updated.close() }
     try save(updated)
     return encoded
@@ -195,7 +222,7 @@ internal final class WalletStorage {
       id: current.id, credential: current.credential, entropy: Data(current.entropy),
       verified: true, journalId: current.journalId, roleRegistry: current.roleRegistry,
       earnChain: chain, earnRecoveryRequired: current.earnRecoveryRequired,
-      earnCycleIndex: current.earnCycleIndex, earnCycles: cycles, discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired)
+      earnCycleIndex: current.earnCycleIndex, earnCycles: cycles, discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired, catalogueRevision: current.catalogueRevision)
     defer { updated.close() }
     try save(updated)
   }
@@ -205,6 +232,7 @@ internal final class WalletStorage {
     let id: String
     let journalId: String
     let credential: StoredCredential
+    let catalogueRevision: Int?
     let verified: Bool
     let roleRegistry: String
     let earnChain: Int
@@ -216,7 +244,8 @@ internal final class WalletStorage {
 
     init(version: Int, id: String, journalId: String, credential: StoredCredential, verified: Bool,
       roleRegistry: String, earnChain: Int, earnRecoveryRequired: Bool, earnCycleIndex: Int,
-      earnCycles: String, discoveryHighWater: Int, discoveryRecoveryRequired: Bool) {
+      earnCycles: String, discoveryHighWater: Int, discoveryRecoveryRequired: Bool, catalogueRevision: Int?) {
+      self.catalogueRevision = catalogueRevision
       self.version = version
       self.id = id
       self.journalId = journalId
@@ -233,12 +262,13 @@ internal final class WalletStorage {
 
     private enum CodingKeys: String, CodingKey {
       case version, id, journalId, credential, verified, roleRegistry, earnChain
-      case earnRecoveryRequired, earnCycleIndex, earnCycles, discoveryHighWater, discoveryRecoveryRequired
+      case earnRecoveryRequired, earnCycleIndex, earnCycles, discoveryHighWater, discoveryRecoveryRequired, catalogueRevision
     }
 
     init(from decoder: Decoder) throws {
       let values = try decoder.container(keyedBy: CodingKeys.self)
       version = try values.decode(Int.self, forKey: .version)
+      catalogueRevision = try values.decodeIfPresent(Int.self, forKey: .catalogueRevision)
       id = try values.decode(String.self, forKey: .id)
       journalId = try values.decode(String.self, forKey: .journalId)
       credential = try values.decode(StoredCredential.self, forKey: .credential)

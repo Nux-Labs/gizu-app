@@ -65,6 +65,15 @@ public final class GizuStoredSignerModule: Module {
           }
 
           try scope.checkAuthorization()
+          // Staged history may contain outstanding spends in any journal. Only the
+          // reviewed read paths are available until native reconciliation is complete.
+          switch operation.description {
+          case "getWalletState", "createWallet", "restoreWallet", "openWallet", "discoverWallets",
+            "getMainnetPortfolio", "getEarnIntent", "readEarnBalance":
+            break
+          default:
+            try scope.store.requireReconciledCatalogue()
+          }
           let result = try await action(scope)
           try scope.checkAuthorization()
           diagnostics.mark("resolve")

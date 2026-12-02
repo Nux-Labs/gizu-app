@@ -158,7 +158,7 @@ final class WalletStorageTests: WalletTestCase {
     XCTAssertThrowsError(try store.create(wallet))
     XCTAssertThrowsError(try store.files.write("../escape", bytes: Data([1])))
     XCTAssertThrowsError(
-      try store.files.write("wallet.enc", bytes: Data(repeating: 0, count: 4 * 1024 * 1024 + 1)))
+      try store.files.write("wallet.enc", bytes: Data(repeating: 0, count: WalletLimits.vaultWalletRecordBytes + 1)))
     XCTAssertEqual(try store.files.read("wallet.enc"), Data([1, 2, 3]))
   }
 }

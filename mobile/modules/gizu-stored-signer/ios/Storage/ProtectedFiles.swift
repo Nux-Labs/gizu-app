@@ -50,10 +50,17 @@ internal final class ProtectedFiles: WalletFiles {
 
   func write(_ name: String, bytes: Data) throws {
     let limit: Int
-    if name == "wallet.enc" { limit = WalletLimits.vaultWalletRecordBytes }
-    else if name.hasPrefix("backup-") && name.hasSuffix(".json") { limit = WalletLimits.vaultBackupBytes }
-    else if name.hasPrefix("gizu-swap-") && name.hasSuffix(".enc") { limit = WalletLimits.swapFileBytes }
-    else { limit = WalletLimits.protectedFileBytes }
+    if name == "wallet.enc" {
+      limit = WalletLimits.vaultWalletRecordBytes
+    } else if name.hasPrefix("backup-") && name.hasSuffix(".json") {
+      limit = WalletLimits.vaultBackupBytes
+    } else if name.hasPrefix("gizu-swap-") && name.hasSuffix(".enc") {
+      limit = WalletLimits.swapFileBytes
+    } else if name.hasPrefix("gizu-catalogue-") && name.hasSuffix(".enc") {
+      limit = WalletCatalogue.maxSize + 36  // Revision prefix and GSW1 envelope
+    } else {
+      limit = WalletLimits.protectedFileBytes
+    }
     try require(!bytes.isEmpty && bytes.count <= limit)
     let target = try url(name)
     let temporary = root.appendingPathComponent(UUID().uuidString + ".tmp")

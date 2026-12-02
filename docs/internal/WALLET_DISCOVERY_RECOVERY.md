@@ -105,6 +105,43 @@ iOS discovery records the observed cycle and assets in its local scan results.
 Earn execution and private cash-out still require authenticated catalogue
 recovery and reconciliation. Remote catalogue sync and restore remain Android capabilities.
 
+### iOS staged catalogue restore
+
+An iOS build compiled with `GIZU_IOS_CATALOGUE_RESTORE` reads the native v1
+catalogue during exported-backup restore, after original-passkey verification.
+The default build continues to use local backup restore. A missing remote root
+permits the existing backup-only flow. A missing page, failed authentication,
+conflicting cycle record or unavailable service stops the staged restore before
+the new wallet generation is published.
+
+The staged build takes the higher recipient counter, merges identical or
+additional Earn cycles, and stores the exact authenticated snapshot under the
+device key with the wallet ID and fresh journal generation as associated data.
+The encrypted wallet record carries the catalogue revision. Wallets carrying
+that revision have read-only access while their transaction history is staged.
+A fresh installation has no independent minimum revision for rollback detection.
+
+The fixtures in `ios/Tests/Fixtures/{android,ios}-wallet-catalogue.json` in the
+stored-signer module exercise both directions with synthetic entropy 00 through
+1f, a later Earn cycle and a signed transfer record. Each platform produced its
+own root and page ciphertext with a random nonce.
+
+**Wallet storage compatibility.** The unified-vault branch and staged catalogue
+restore both introduced encrypted wallet-record version 4. The merged reader
+accepts validated v3 vault-cycle metadata, a staged `catalogueRevision`, or both;
+older wallet versions remain readable. A catalogue revision still requires the
+recovery barrier and survives registry, Earn-chain and discovery updates. Only
+validated vault-cycle records receive the larger wallet-record bound; non-vault
+records retain the original limit. The remote catalogue wire format remains v1,
+and the staged restore feature flag and spending gate are unchanged.
+
+**Writer release dependency.** Android funding reservations store batches with
+legs, expiry and signed/completed flags. iOS stores per-source entries with an
+optional operation ID. Reconciliation must preserve outstanding ownership,
+expiry and signed evidence across both formats before either client can publish
+an updated shared catalogue from imported history. The staged reader retains
+these bytes for reconciliation. It has no upload or broadcast path.
+
 ## Backend rollout
 
 Deploy the backend changes with PostgreSQL available and the same stable

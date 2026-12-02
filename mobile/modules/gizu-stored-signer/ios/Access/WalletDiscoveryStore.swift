@@ -119,7 +119,7 @@ internal struct WalletDiscoveryStore {
       verified: current.verified, journalId: current.journalId, roleRegistry: current.roleRegistry,
       earnChain: current.earnChain, earnRecoveryRequired: current.earnRecoveryRequired,
       earnCycleIndex: current.earnCycleIndex, earnCycles: current.earnCycles,
-      discoveryHighWater: high, discoveryRecoveryRequired: unresolved)
+      discoveryHighWater: high, discoveryRecoveryRequired: unresolved, catalogueRevision: current.catalogueRevision)
     defer { updated.close() }
     try storage.save(updated)
   }
