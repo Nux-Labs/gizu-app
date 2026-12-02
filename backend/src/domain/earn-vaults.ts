@@ -1,0 +1,125 @@
+import { z } from "zod";
+import { keccak256, stringToHex, verifyMessage } from "viem";
+
+export const earnChainIds = [1, 143, 4663, 8453, 42161, 43114] as const;
+export const earnChainSchema = z.union(earnChainIds.map((id) => z.literal(id)));
+export type EarnChainId = z.infer<typeof earnChainSchema>;
+export const vaultFamilySchema = z.enum(["erc4626", "morpho-v1", "morpho-v2"]);
+export type VaultFamily = z.infer<typeof vaultFamilySchema>;
+export const earnActionSchema = z.enum(["deposit", "withdraw", "redeem", "private-payout", "private-return", "gas-bootstrap"]);
+export type EarnAction = z.infer<typeof earnActionSchema>;
+const address = z.string().regex(/^0x[0-9a-f]{40}$/).refine((v) => !/^0x0{40}$/.test(v));
+export const hashSchema = z.string().regex(/^0x[0-9a-f]{64}$/);
+export const revisionSchema = z.string().regex(/^(0|[1-9][0-9]{0,19})$/);
+const policyId = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,127}$/);
+export const vaultAssetSchema = z.strictObject({
+  address, symbol: z.enum(["USDC", "USDT", "USDG"]), decimals: z.number().int().min(0).max(36),
+  assetId: z.string().min(8).max(256).regex(/^nep(141|245):[a-z0-9_.:-]+$/),
+});
+const descriptorFields = {
+  vaultId: z.string().regex(/^eip155:(1|143|4663|8453|42161|43114):0x[0-9a-f]{40}$/),
+  chainId: earnChainSchema, address, family: vaultFamilySchema, asset: vaultAssetSchema,
+  shareDecimals: z.number().int().min(0).max(36), executionPolicyId: policyId,
+};
+
+/** Arrays retain their semantic order; callers sort registry sets explicitly. */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number" && Number.isSafeInteger(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  throw new Error("Invalid canonical registry data");
+}
+export function descriptorHash(value: unknown): string {
+  const { descriptorHash: _ignored, ...descriptor } = value as Record<string, unknown>;
+  return keccak256(stringToHex(canonicalJson(descriptor)));
+}
+export const vaultCandidateSchema = z.strictObject(descriptorFields).superRefine((v, ctx) => {
+  if (v.vaultId !== `eip155:${v.chainId}:${v.address}`) ctx.addIssue({ code: "custom", message: "Vault identity mismatch" });
+  if (v.asset.address === v.address) ctx.addIssue({ code: "custom", message: "Vault cannot be its underlying asset" });
+});
+export const vaultDescriptorSchema = z.strictObject({ ...descriptorFields, descriptorHash: hashSchema }).superRefine((v, ctx) => {
+  if (v.vaultId !== `eip155:${v.chainId}:${v.address}`) ctx.addIssue({ code: "custom", message: "Vault identity mismatch" });
+  if (v.asset.address === v.address || v.descriptorHash !== descriptorHash(v)) ctx.addIssue({ code: "custom", message: "Vault descriptor mismatch" });
+});
+export type VaultCandidateV1 = z.infer<typeof vaultCandidateSchema>;
+export type VaultDescriptorV1 = z.infer<typeof vaultDescriptorSchema>;
+export const vaultRefSchema = z.strictObject({ vaultId: descriptorFields.vaultId, descriptorHash: hashSchema, registryRevision: revisionSchema });
+export type VaultRefV1 = z.infer<typeof vaultRefSchema>;
+export const earnPolicyTupleSchema = z.strictObject({ executionPolicyId: policyId, chainId: earnChainSchema,
+  family: vaultFamilySchema, actions: z.array(earnActionSchema).min(1).max(6).refine((a) => new Set(a).size === a.length),
+});
+export type EarnPolicyTupleV1 = z.infer<typeof earnPolicyTupleSchema>;
+export const earnRegistryBodySchema = z.strictObject({ version: z.literal(1), revision: revisionSchema,
+  issuedAtMs: z.number().int().nonnegative().safe(), validUntilMs: z.number().int().positive().safe(),
+  entries: z.array(z.strictObject({ descriptor: vaultDescriptorSchema, depositEnabled: z.boolean() })).max(256),
+  executionPolicies: z.array(earnPolicyTupleSchema).max(128),
+}).superRefine((v, ctx) => {
+  if (v.validUntilMs <= v.issuedAtMs) ctx.addIssue({ code: "custom", message: "Invalid registry lifetime" });
+  if (new Set(v.entries.map((e) => e.descriptor.vaultId)).size !== v.entries.length ||
+      new Set(v.executionPolicies.map((p) => p.executionPolicyId)).size !== v.executionPolicies.length) {
+    ctx.addIssue({ code: "custom", message: "Duplicate registry identity" });
+  }
+  for (const { descriptor: d } of v.entries) {
+    if (!v.executionPolicies.some((p) => p.executionPolicyId === d.executionPolicyId && p.chainId === d.chainId && p.family === d.family &&
+      ["deposit", "private-payout", "private-return", "gas-bootstrap"].every((action) => p.actions.includes(action as EarnAction)) &&
+      (p.actions.includes("withdraw") || p.actions.includes("redeem")))) {
+      ctx.addIssue({ code: "custom", message: "Missing complete vault execution policy" });
+    }
+  }
+});
+export type EarnRegistryBodyV1 = z.infer<typeof earnRegistryBodySchema>;
+export const signedEarnRegistrySchema = z.strictObject({ body: earnRegistryBodySchema, signature: z.string().regex(/^0x[0-9a-f]{130}$/) });
+export type SignedEarnRegistryV1 = z.infer<typeof signedEarnRegistrySchema>;
+export function registryMessage(body: EarnRegistryBodyV1): string {
+  return `gizu:earn-vault-registry:v1\n${canonicalJson({ ...body,
+    entries: [...body.entries].sort((a, b) => a.descriptor.vaultId.localeCompare(b.descriptor.vaultId, "en")),
+    executionPolicies: [...body.executionPolicies].sort((a, b) => a.executionPolicyId.localeCompare(b.executionPolicyId, "en")),
+  })}`;
+}
+export function parseEarnVaultCandidates(json: string): VaultCandidateV1[] {
+  if (Buffer.byteLength(json) > 262144) throw new Error("Vault candidates too large");
+  const candidates = z.array(vaultCandidateSchema).min(1).max(256).parse(JSON.parse(json));
+  if (new Set(candidates.map((v) => v.vaultId)).size !== candidates.length) throw new Error("Duplicate vault candidate");
+  return candidates;
+}
+
+/** Release data is independent of public funding and the legacy two-profile API. */
+export class EarnVaultRegistry {
+  private constructor(private readonly signed: SignedEarnRegistryV1 | null, private readonly chains: readonly number[], private readonly now: () => number) {}
+  static async load(json?: string, signer?: string, chains: readonly number[] = [], nowMs?: number, minimumRevision = "0"): Promise<EarnVaultRegistry> {
+    revisionSchema.parse(minimumRevision);
+    if (!json) return new EarnVaultRegistry(null, chains, () => nowMs ?? Date.now());
+    if (Buffer.byteLength(json) > 1048576) throw new Error("Registry too large");
+    const signed = signedEarnRegistrySchema.parse(JSON.parse(json));
+    if (!signer || !/^0x[0-9a-f]{40}$/i.test(signer)) throw new Error("Missing registry signature identity");
+    let verified = false;
+    try { verified = await verifyMessage({ address: signer as `0x${string}`, message: registryMessage(signed.body), signature: signed.signature as `0x${string}` }); } catch { /* fixed public error below */ }
+    if (!verified) throw new Error("Invalid registry signature");
+    if (BigInt(signed.body.revision) < BigInt(minimumRevision)) throw new Error("Registry revision rollback");
+    return new EarnVaultRegistry(signed, chains, () => nowMs ?? Date.now());
+  }
+  private fresh(): boolean {
+    return !!this.signed && this.signed.body.issuedAtMs <= this.now() && this.now() < this.signed.body.validUntilMs;
+  }
+  resolveVault(input: VaultRefV1, purpose: "new-deposit" | "withdraw" | "recover"): VaultDescriptorV1 {
+    const ref = vaultRefSchema.parse(input);
+    const row = this.signed?.body.entries.find((entry) => entry.descriptor.vaultId === ref.vaultId);
+    if (!row || row.descriptor.descriptorHash !== ref.descriptorHash) throw new Error("Vault descriptor unavailable");
+    if (BigInt(ref.registryRevision) > BigInt(this.signed!.body.revision)) throw new Error("Unknown registry revision");
+    if (purpose === "new-deposit") {
+      if (!this.fresh()) throw new Error("Registry expired or not yet valid");
+      if (!row.depositEnabled || !this.chains.includes(row.descriptor.chainId)) throw new Error("Vault deposit disabled");
+      if (ref.registryRevision !== this.signed!.body.revision) throw new Error("Stale registry revision");
+    }
+    return structuredClone(row.descriptor);
+  }
+  capabilities() {
+    const entries = this.fresh() ? this.signed!.body.entries.filter((e) => e.depositEnabled && this.chains.includes(e.descriptor.chainId)) : [];
+    return structuredClone({ earnVaultContractVersion: 3 as const, registry: this.signed, entries,
+      executionPolicies: this.fresh() ? this.signed!.body.executionPolicies.filter((p) => entries.some((e) => e.descriptor.executionPolicyId === p.executionPolicyId)) : [],
+    });
+  }
+}

@@ -96,6 +96,8 @@ import { registerAdminEarlyAccessRoutes } from "./http/routes/admin-early-access
 import { PgDatabaseProbe } from "./adapters/postgres/pg-database-probe.ts";
 import { createPgPool } from "./adapters/postgres/pg-pool.ts";
 import type { ApiEnv } from "./env.schema.ts";
+import { EarnVaultRegistry } from "./domain/earn-vaults.ts";
+import { registerEarnCapabilitiesRoutes } from "./http/routes/earn-capabilities.routes.ts";
 import { HealthController } from "./http/controllers/health.controller.ts";
 import { OpportunitiesController } from "./http/controllers/opportunities.controller.ts";
 import { mapRequestError } from "./http/map-request-error.ts";
@@ -134,6 +136,10 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   app.setSerializerCompiler(serializerCompiler);
 
   registerPrivateHttp(app);
+  const earnVaultRegistry = await EarnVaultRegistry.load(
+    secret.EARN_REGISTRY_MANIFEST_JSON, secret.EARN_REGISTRY_SIGNER_ADDRESS, secret.EARN_CHAIN_IDS,
+  );
+  registerEarnCapabilitiesRoutes(app, earnVaultRegistry);
   const pgPool = createPgPool(secret.DATABASE_URL);
   const coordinationStore = new PgOperationCoordination(pgPool);
   const coordination = new OperationCoordinator(

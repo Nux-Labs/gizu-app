@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { earnChainSchema, parseEarnVaultCandidates, signedEarnRegistrySchema } from "./domain/earn-vaults.ts";
 import {
   catalogChainsSchema,
   catalogVaultsSchema,
@@ -100,6 +101,15 @@ const apiEnvSchema = z
     // Legacy client admission only; new native settlement uses balance snapshots.
     EARN_AURORA_HISTORY_QUALIFIED: z.enum(["true", "false"]).optional(),
     EARN_ANVIL_PATH: z.string().min(1).optional(),
+    EARN_CHAIN_IDS: z.string().max(128).transform((s) => s === "" ? [] : s.split(",").map((id) => Number(id.trim())))
+      .pipe(z.array(earnChainSchema).max(6).refine((ids) => new Set(ids).size === ids.length)).optional(),
+    EARN_VAULTS_JSON: z.string().max(262144).superRefine((s, ctx) => {
+      try { parseEarnVaultCandidates(s); } catch { ctx.addIssue({ code: "custom", message: "Invalid Earn vault candidates" }); }
+    }).optional(),
+    EARN_REGISTRY_MANIFEST_JSON: z.string().max(1048576).superRefine((s, ctx) => {
+      try { signedEarnRegistrySchema.parse(JSON.parse(s)); } catch { ctx.addIssue({ code: "custom", message: "Invalid signed Earn registry" }); }
+    }).optional(),
+    EARN_REGISTRY_SIGNER_ADDRESS: z.string().regex(/^0x[0-9a-f]{40}$/i).optional(),
     EARN_AURORA_FEE_QUALIFICATION_JSON: z.string().min(1).max(16384).optional(),
     VAULT_CHAINS: vaultChainsEnvironment.optional(),
     CATALOG_CHAINS_JSON: jsonEnvironment(catalogChainsSchema).optional(),
