@@ -134,7 +134,10 @@ test("disabled chains are rejected for lists and details", async () => {
     /not enabled/,
   );
   await assert.rejects(
-    catalog.tvlRecords({ id: `configured:4663:${address.toLowerCase()}`, items: 30 }),
+    catalog.tvlRecords({
+      id: `configured:4663:${address.toLowerCase()}`,
+      items: 30,
+    }),
     /not enabled/,
   );
 });
@@ -378,7 +381,10 @@ test("protocol facets list catalog protocols, apply search and ignore the protoc
 });
 
 test("protocol facets count rows per protocol, most vaults first", () => {
-  const protocol = (id: string, name: string) => ({ ...row, protocol: { id, name } });
+  const protocol = (id: string, name: string) => ({
+    ...row,
+    protocol: { id, name },
+  });
   assert.deepEqual(
     protocolFacets([
       protocol("curvance", "Curvance"),
@@ -412,5 +418,116 @@ test("featured vaults are listed before regular vaults on the same chain", async
   assert.deepEqual(
     page.list.map((row) => row.name),
     ["Promoted", "Regular"],
+  );
+});
+
+test("same-chain ERC-4626 registry rows alone supply separate Base catalog entries and lose admission independently of metadata caches", async (t) => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { EarnVaultRegistry, registryMessage, descriptorHash } =
+    await import("../../src/domain/earn-vaults.ts");
+  const { vault } = await import("../fixtures/earn-vaults.ts");
+  const descriptor = vault(),
+    signer = privateKeyToAccount(`0x${"01".repeat(32)}`);
+  const peerAddress = "0x" + "66".repeat(20);
+  const peer = {
+    ...descriptor,
+    address: peerAddress,
+    vaultId: `eip155:8453:${peerAddress}`,
+    shareDecimals: 8,
+  };
+  peer.descriptorHash = descriptorHash(peer);
+  const body: import("../../src/domain/earn-vaults.ts").EarnRegistryBodyV1 = {
+    version: 1,
+    revision: "12",
+    issuedAtMs: 1000,
+    validUntilMs: 5000,
+    entries: [
+      { descriptor, depositEnabled: true },
+      { descriptor: peer, depositEnabled: true },
+    ],
+    executionPolicies: [
+      {
+        chainId: 8453,
+        family: "erc4626",
+        executionPolicyId: descriptor.executionPolicyId,
+        actions: [
+          "deposit",
+          "withdraw",
+          "redeem",
+          "private-return",
+          "private-payout",
+          "gas-bootstrap",
+        ],
+      },
+    ],
+  };
+  const signed = {
+    body,
+    signature: await signer.signMessage({ message: registryMessage(body) }),
+  };
+  let active = true,
+    now = 2000;
+  t.mock.method(Date, "now", () => now);
+  const registry = await EarnVaultRegistry.load(
+    JSON.stringify(signed),
+    signer.address,
+    [8453],
+    undefined,
+    "0",
+    {
+      executionPolicies: body.executionPolicies,
+      revisionStore: { observe: async () => active },
+    },
+  );
+  let calls = 0;
+  const source = new ConfiguredOpportunities(
+    catalogConfig.defaultCatalogChains,
+    [],
+    {
+      lookup: async () => {
+        calls++;
+        return null;
+      },
+    },
+    registry,
+  );
+  const page = await source.list({
+    chainId: 8453,
+    protocol: "all",
+    search: "",
+    items: 8,
+    page: 0,
+  });
+  assert.equal(page.list.length, 2);
+  assert.equal(page.list[1]?.earnVault?.vault.vaultId, peer.vaultId);
+  assert.equal(page.list[1]?.earnVault?.descriptor.shareDecimals, 8);
+
+  assert.equal(page.list[0]?.protocol.id, "erc4626");
+  assert.equal(page.list[0]?.totalApr, null);
+  assert.equal(page.list[0]?.earnVault?.vault.registryRevision, "12");
+  assert.equal(page.list[0]?.earnVaultAdmittedUntilMs, 5000);
+  assert.equal(calls, 0);
+  assert.deepEqual(
+    (await source.getById(page.list[0]!.id)).earnVault?.descriptor,
+    descriptor,
+  );
+  const expiring = new ConfiguredOpportunities(
+    catalogConfig.defaultCatalogChains,
+    [],
+    { lookup: async () => null },
+    registry,
+  );
+  assert.equal(
+    (await expiring.catalogChains()).some((c) => c.id === 8453),
+    true,
+  );
+  now = 5000;
+  await assert.rejects(expiring.getById(page.list[0]!.id));
+  now = 2000;
+  active = false;
+  await assert.rejects(source.getById(page.list[0]!.id));
+  assert.equal(
+    (await source.catalogChains()).some((c) => c.id === 8453),
+    false,
   );
 });

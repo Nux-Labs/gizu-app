@@ -33,6 +33,8 @@ export class OpportunitiesController {
       items: request.query.items,
       chainId: request.query.chainId,
     });
+    if (response.list.some((row) => row.earnVault))
+      reply.header("Cache-Control", "no-store");
     return reply.code(200).send({
       list: response.list,
       page: request.query.page,
@@ -57,6 +59,8 @@ export class OpportunitiesController {
       items: request.query.items,
       chainId: request.query.chainId,
     });
+    if (response.list.some((row) => row.earnVault))
+      reply.header("Cache-Control", "no-store");
     return reply.code(200).send({
       list: response.list,
       page: request.query.page,
@@ -72,11 +76,15 @@ export class OpportunitiesController {
     reply: FastifyReply,
   ) => {
     const opportunity = await this.getOpportunity.execute(request.params.id);
+    if (opportunity.earnVault) reply.header("Cache-Control", "no-store");
     return reply.code(200).send({ opportunity });
   };
 
   tvlRecords = async (
-    request: FastifyRequest<{ Params: TvlRecordsParams; Querystring: TvlRecordsQuery }>,
+    request: FastifyRequest<{
+      Params: TvlRecordsParams;
+      Querystring: TvlRecordsQuery;
+    }>,
     reply: FastifyReply,
   ) => {
     const list = await this.getOpportunityTvlRecords.execute({

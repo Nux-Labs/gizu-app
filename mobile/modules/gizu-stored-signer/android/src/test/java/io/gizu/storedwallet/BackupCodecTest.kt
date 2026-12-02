@@ -15,6 +15,80 @@ class BackupCodecTest {
   private val prf = ByteArray(32) { (it + 7).toByte() }
 
   @Test
+  fun v4CannotDefaultMissingOrCoercedRecoveryCoverage() {
+    val row =
+      checkNotNull(javaClass.getResourceAsStream("/vault-cycle-v3.json")).bufferedReader().use {
+        it.readText()
+      }
+    record().use { base ->
+      WalletRecord(
+          base.id,
+          base.credential,
+          base.entropy.copyOf(),
+          earnChain = 8453,
+          earnCycleIndex = 5,
+          earnCycles = "[$row]",
+          discoveryHighWater = 53,
+        )
+        .use { wallet ->
+          val original = BackupCodec.encrypt(wallet, prf)
+          for ((field, value) in
+            listOf(
+              "discoveryHighWater" to null,
+              "discoveryHighWater" to "53",
+              "discoveryHighWater" to 53.5,
+              "discoveryRecoveryRequired" to null,
+              "discoveryRecoveryRequired" to "false",
+            )) {
+            val header = JSONObject(String(original))
+            val aad =
+              listOf(
+                  "gizu-stored-wallet",
+                  "4",
+                  "gizu.io",
+                  "gizu-stored-evm-v1",
+                  header.getString("walletId"),
+                  header.getString("credentialId"),
+                  header.getString("x"),
+                  header.getString("y"),
+                )
+                .joinToString(":")
+                .toByteArray()
+            val key = javax.crypto.spec.SecretKeySpec(prf, "AES")
+            val clear =
+              CryptoEnvelope.decrypt(
+                key,
+                java.util.Base64.getUrlDecoder().decode(header.getString("envelope")),
+                aad,
+              )
+            val metadata = JSONObject(String(clear))
+            clear.fill(0)
+            if (value == null) metadata.remove(field) else metadata.put(field, value)
+            header.put(
+              "envelope",
+              java.util.Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(CryptoEnvelope.encrypt(key, metadata.toString().toByteArray(), aad)),
+            )
+            assertThrows(Exception::class.java) {
+              BackupCodec.decrypt(header.toString().toByteArray(), prf)
+            }
+          }
+          assertThrows(Exception::class.java) {
+            WalletRecord(
+              base.id,
+              base.credential,
+              base.entropy.copyOf(),
+              earnChain = 1,
+              earnCycleIndex = 5,
+              earnCycles = "[$row]",
+            )
+          }
+        }
+    }
+  }
+
+  @Test
   fun backup_v1_v2_v3_read_v4_roundtrip() {
     val row =
       checkNotNull(javaClass.getResourceAsStream("/vault-cycle-v3.json")).bufferedReader().use {

@@ -36,6 +36,7 @@ internal class EarnDepositHost(
   ): Map<String, Any> {
     check(!busy)
     val row = journal.get(id)
+    requireLegacyDeposit(row)
     check(
       row.getInt("revision") == revision &&
         row.getString("phase") == if (remaining) "paused" else "review"

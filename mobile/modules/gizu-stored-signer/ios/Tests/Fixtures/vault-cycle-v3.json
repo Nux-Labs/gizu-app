@@ -26,12 +26,18 @@
     "executionPolicyId": "base-erc4626",
     "chainId": 8453,
     "family": "erc4626",
-    "actions": [
-      "deposit",
-      "withdraw",
-      "private-payout",
-      "private-return",
-      "gas-bootstrap"
-    ]
-  }
+    "actions": ["deposit", "withdraw", "private-payout", "private-return", "gas-bootstrap"]
+  },
+  "registryBodyHash": "0x58d860a5a336ac412b71d8ddb8c5106475eed9c900625d7f863716e324ebcf5d",
+  "walletGeneration": "fixture-generation",
+  "intentId": "earn-v3:fixture-generation:eip155:8453:0x1111111111111111111111111111111111111111:5",
+  "investmentSlot": 0,
+  "distribution": {
+    "version": 1,
+    "weightsBps": [10000]
+  },
+  "distributionBudgetAtoms": "3000000",
+  "depositJourneyId": "fixture_draft",
+  "privateAccount": "shared",
+  "depositFinished": false
 }

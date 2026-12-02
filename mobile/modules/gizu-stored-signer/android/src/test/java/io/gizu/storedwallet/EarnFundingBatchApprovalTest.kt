@@ -7,6 +7,62 @@ import org.junit.Test
 
 class EarnFundingBatchApprovalTest {
   @Test
+  fun descriptorManifestBindsSourceAccountOneVaultAndTargetChain() {
+    val scope =
+      JSONObject()
+        .put("walletGeneration", wallet)
+        .put("cycleIndex", 2)
+        .put("chainId", 8453)
+        .put("vaultRef", "first")
+    val rows =
+      listOf(
+        row(1).also {
+          it.put("vaultScope", scope)
+          it.getJSONObject("proposal").put("profileChainId", 8453).put("fundingBatchSize", 1)
+        }
+      )
+    val closure = ledger(rows)
+    val grant =
+      EarnFundingBatchApproval.createManifest(
+        rows,
+        wallet,
+        wallet,
+        2,
+        "batch1",
+        registry,
+        closure,
+        vaultScope = scope,
+      )
+    assertEquals(3, JSONObject(grant.manifestJson).getInt("version"))
+    assertThrows(IllegalStateException::class.java) { approval(rows, closure) }
+    assertThrows(IllegalStateException::class.java) {
+      EarnFundingBatchApproval.createManifest(
+        rows,
+        wallet,
+        wallet,
+        2,
+        "batch1",
+        registry,
+        closure,
+        vaultScope = JSONObject(scope.toString()).put("vaultRef", "second"),
+      )
+    }
+    rows[0].getJSONObject("proposal").put("sourceAccountIndex", 0)
+    assertThrows(IllegalStateException::class.java) {
+      EarnFundingBatchApproval.createManifest(
+        rows,
+        wallet,
+        wallet,
+        2,
+        "batch1",
+        registry,
+        closure,
+        vaultScope = scope,
+      )
+    }
+  }
+
+  @Test
   fun sameAccountOneOnTwoNetworksIsOneReviewedFundingBatch() {
     val rows =
       listOf(143, 8453).map { chain ->

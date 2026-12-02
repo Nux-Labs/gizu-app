@@ -7,6 +7,101 @@ import org.junit.Test
 
 class EarnDepositJournalTest {
   @Test
+  fun vaultDraftLookupUsesSealedRefAndPreservesGrossAllocation() {
+    val fixture =
+      JSONObject(
+        checkNotNull(javaClass.getResourceAsStream("/vault-cycle-v3.json")).bufferedReader().use {
+          it.readText()
+        }
+      )
+    val id = "deposit_fixture"
+    val distribution = chooseEarnDistribution("25000001")
+    fixture
+      .put("walletGeneration", DepositFixtures.wallet)
+      .put("depositJourneyId", id)
+      .put("registryBodyHash", "0x" + "a".repeat(64))
+      .put(
+        "intentId",
+        "earn-v3:${DepositFixtures.wallet}:${fixture.getJSONObject("vaultRef").getString("vaultId")}:5",
+      )
+      .put("distributionBudgetAtoms", "25000001")
+      .put("distribution", distribution)
+    DepositFixtures.record().use { base ->
+      WalletRecord(
+          base.id,
+          base.credential,
+          base.entropy.copyOf(),
+          true,
+          base.journalId,
+          earnChain = 8453,
+          earnCycleIndex = 5,
+          earnCycles = "[$fixture]",
+        )
+        .use { record ->
+          val j = testDepositJournal()
+          fun verify(cycle: JSONObject): (String, String) -> String = { registry, ref ->
+            check(
+              registry == "sealed-fixture" &&
+                nativeJsonEqual(JSONObject(ref), cycle.getJSONObject("vaultRef"))
+            )
+            JSONObject()
+              .put("descriptor", cycle.getJSONObject("descriptor"))
+              .put("policy", cycle.getJSONObject("executionPolicy"))
+              .put("bodyHash", cycle.getString("registryBodyHash"))
+              .toString()
+          }
+          val vaultId = fixture.getJSONObject("vaultRef").getString("vaultId")
+          j.loadVaultDraft(record, "sealed-fixture", verify(fixture))
+          val again = j.loadVaultDraft(record, "sealed-fixture", verify(fixture))
+          assertEquals(1, again.getInt("revision"))
+          assertTrue(nativeJsonEqual(distribution, again.getJSONObject("distribution")))
+          assertNull(j.pendingVaultSnapshot(record, vaultId.dropLast(1) + "2"))
+          val public = JSONObject(j.pendingVaultSnapshot(record, vaultId)!!)
+          assertEquals(3, public.getInt("version"))
+          assertEquals("ETH", public.getJSONObject("gasAsset").getString("symbol"))
+          assertEquals("25000001", public.getString("budgetAtoms"))
+          assertTrue(
+            nativeJsonEqual(public.getJSONObject("vault"), fixture.getJSONObject("vaultRef"))
+          )
+          // Second same-chain, same-asset descriptor from the independently signed Rust fixture.
+          val otherAddress = "0x" + "2".repeat(40)
+          val otherId = "eip155:8453:$otherAddress"
+          val otherHash = "0xc09d4be05ef76a10c74a7a5d2a27e2c761f3e8019fcf35522a5f1e262e77e150"
+          val other =
+            JSONObject(fixture.toString())
+              .put("cycleIndex", 6)
+              .put("intentId", "earn-v3:${DepositFixtures.wallet}:$otherId:6")
+              .put("depositJourneyId", "deposit_second")
+          other.getJSONObject("vaultRef").put("vaultId", otherId).put("descriptorHash", otherHash)
+          other
+            .getJSONObject("descriptor")
+            .put("vaultId", otherId)
+            .put("descriptorHash", otherHash)
+            .put("address", otherAddress)
+          WalletRecord(
+              base.id,
+              base.credential,
+              base.entropy.copyOf(),
+              true,
+              base.journalId,
+              earnChain = 8453,
+              earnCycleIndex = 6,
+              earnCycles = "[$fixture,$other]",
+            )
+            .use { second ->
+              j.loadVaultDraft(second, "sealed-fixture", verify(other))
+              assertEquals(id, j.pendingVaultSnapshot(second, vaultId)!!["journeyId"])
+              assertEquals("deposit_second", j.pendingVaultSnapshot(second, otherId)!!["journeyId"])
+            }
+          assertFalse(public.toString().contains("sealed-fixture"))
+          assertThrows(IllegalStateException::class.java) {
+            j.update(id, 1) { it.getJSONObject("vaultRef").put("registryRevision", "15") }
+          }
+        }
+    }
+  }
+
+  @Test
   fun pendingLookupRecoversConvertedDepositWithoutWritingOrExposingPrivateData() {
     distributionDepositRecord(budgetAtoms = "2400000").use { record ->
       val file = File()

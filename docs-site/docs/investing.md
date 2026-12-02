@@ -12,10 +12,10 @@ Gizu brings onchain investments from different chains into one app. You pick the
 
 Onchain tokens that track listed stocks. Open **Swap**, pick a stock, enter an amount in USDC and review.
 
-| Chain | Issuer | Settles in | Trading hours |
-|---|---|---|---|
-| Robinhood Chain | Robinhood | USDG | Follows the issuer's market sessions |
-| Base | Coinbase | USDC | Onchain, any time |
+| Chain           | Issuer    | Settles in | Trading hours                        |
+| --------------- | --------- | ---------- | ------------------------------------ |
+| Robinhood Chain | Robinhood | USDG       | Follows the issuer's market sessions |
+| Base            | Coinbase  | USDC       | Onchain, any time                    |
 
 If a stock exists on both chains, it appears twice: once with the Robinhood Chain mark and once with a **Base** badge. Robinhood Chain rows come first.
 

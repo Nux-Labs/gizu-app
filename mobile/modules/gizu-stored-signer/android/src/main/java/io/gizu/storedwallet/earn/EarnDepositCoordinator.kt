@@ -2,8 +2,112 @@ package io.gizu.storedwallet
 
 import java.math.BigInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.gizu_stored_signer_core.EarnChildEngine
+import uniffi.gizu_stored_signer_core.EarnNextAction
+import uniffi.gizu_stored_signer_core.nextEarnAction
+
+internal data class EarnVaultDepositBinding(
+  val generation: String,
+  val cycle: Int,
+  val journeyId: String,
+  val vaultId: String,
+  val descriptorHash: String,
+  val registryRevision: String,
+  val executionPolicyId: String,
+  val chainId: Int,
+  val termsHash: String,
+) {
+  companion object {
+    fun fromRow(row: JSONObject): EarnVaultDepositBinding {
+      val ref = row.getJSONObject("vaultRef")
+      return EarnVaultDepositBinding(
+        row.getString("generation"),
+        row.getInt("cycleIndex"),
+        row.getString("journeyId"),
+        ref.getString("vaultId"),
+        ref.getString("descriptorHash"),
+        ref.getString("registryRevision"),
+        row.getJSONObject("executionPolicy").getString("executionPolicyId"),
+        row.getInt("chainId"),
+        depositDigest(
+          depositCanonical(
+            JSONArray()
+              .put(row.get("registryBodyHash"))
+              .put(row.get("review"))
+              .put(row.get("vaultChildren"))
+          )
+        ),
+      )
+    }
+  }
+}
+
+/**
+ * A signed receipt group can attribute funds only after every member has signed. Only independent
+ * payout siblings can be selected ahead of an earlier submitted payout.
+ */
+internal fun vaultDepositNextAction(
+  observations: List<JSONObject>,
+  joint: Boolean,
+  authorized: Boolean,
+): EarnNextAction {
+  val manifest = JSONObject().put("earnContractVersion", 3).put("children", JSONArray(observations))
+  if (joint) manifest.put("jointPayoutReceipts", true).put("allowPreparedPayouts", authorized)
+  return nextEarnAction(manifest.toString())
+}
+
+internal interface EarnVaultChildObserver {
+  val boundJourney: EarnVaultDepositBinding
+
+  val usesJointPayoutReceipts: Boolean
+    get() = false
+
+  suspend fun canRetrySigned(childId: String, engine: EarnChildEngine): Boolean = false
+
+  fun finalizedAllowancePrefix(childId: String): Boolean = false
+
+  fun durableStatus(childId: String, engine: EarnChildEngine): String
+
+  fun verifiedCreditAtoms(): String
+
+  fun verifiedPayouts(): Map<Int, String>
+
+  fun verifiedInvestments(): Map<Int, DepositInvestment>
+
+  suspend fun reconcile(childId: String, engine: EarnChildEngine)
+}
+
+/** A native, passkey-approved adapter. Each method must reload its own signed child journal. */
+internal interface EarnVaultDepositChildDriver : EarnVaultChildObserver {
+  suspend fun retrySigned(childId: String, engine: EarnChildEngine) {}
+
+  fun assertFreshExecution(childId: String, engine: EarnChildEngine)
+
+  suspend fun execute(childId: String, engine: EarnChildEngine)
+}
+
+internal enum class EarnVaultProgress {
+  WAITING_APPROVAL,
+  ADVANCED,
+  RECOVERY_REQUIRED,
+  COMPLETE,
+}
+
+/** Descriptor-bound work needs independent executor qualification before any legacy engine call. */
+internal fun requireLegacyDeposit(row: JSONObject) {
+  check(
+    row.optInt("version", 1) in 1..2 &&
+      !row.has("vaultRef") &&
+      row.optInt("earnContractVersion", 1) in 1..2 &&
+      row.optJSONObject("review")?.optInt("version", 1) != 3
+  ) {
+    "EARN_VAULT_EXECUTOR_UNAVAILABLE"
+  }
+}
 
 internal data class DepositInvestment(
   val assets: String,
@@ -13,9 +117,14 @@ internal data class DepositInvestment(
 
 /** Implemented solely by an adapter to the existing semantic signing/reconciliation engines. */
 internal interface EarnDepositEngines {
+  /** Selected by native runtime pins only. Legacy engines have no v3 policy. */
+  fun vaultObserver(row: JSONObject): EarnVaultChildObserver? = null
+
   fun useGrant(grant: EarnDepositApproval?) {}
 
   fun invested(journeyId: String) {}
+
+  fun vaultInvested(binding: EarnVaultDepositBinding) {}
 
   suspend fun registerFunding(row: JSONObject): JSONObject
 
@@ -44,10 +153,166 @@ internal class EarnDepositCoordinator(
   private val engines: EarnDepositEngines,
   private val reportFailure: (String, String) -> Unit = { _, _ -> },
 ) {
+  companion object {
+    private val vaultAdvance = Mutex()
+  }
+
   private var activeGrant: EarnDepositApproval? = null
+
+  /**
+   * Each invocation reloads the sealed plan and durable engine records before choosing an action.
+   */
+  suspend fun advanceVaultJourney(
+    journeyId: String,
+    approved: EarnVaultDepositChildDriver?,
+    observer: EarnVaultChildObserver,
+  ): EarnVaultProgress =
+    vaultAdvance.withLock {
+      var row = journal.get(journeyId)
+      val binding = EarnVaultDepositBinding.fromRow(row)
+      check(row.getInt("earnContractVersion") == 3 && observer.boundJourney == binding)
+      check(approved == null || approved.boundJourney == binding)
+      if (row.getString("phase") == "invested") {
+        engines.vaultInvested(binding)
+        return@withLock EarnVaultProgress.COMPLETE
+      }
+      val children = row.getJSONArray("vaultChildren")
+      val observations =
+        children.objects().map { child ->
+          val stage = child.getString("engine")
+          val engine =
+            EarnChildEngine.valueOf(stage.replace('-', '_').uppercase(java.util.Locale.ROOT))
+          val id = child.getString("childId")
+          val observed = observer.durableStatus(id, engine)
+          val previous = row.optJSONObject("vaultObserved")?.optString(id)
+          when (previous) {
+            "complete",
+            "failed" -> check(observed == previous) { "Terminal child evidence changed" }
+            "signed",
+            "submitted",
+            "uncertain" ->
+              check(
+                observed != "prepared" ||
+                  engine == EarnChildEngine.VAULT_DEPOSIT && observer.finalizedAllowancePrefix(id)
+              ) {
+                "Signed child evidence missing"
+              }
+          }
+          JSONObject().put("childId", id).put("engine", stage).put("status", observed)
+        }
+      val action =
+        vaultDepositNextAction(observations, observer.usesJointPayoutReceipts, approved != null)
+      val statuses = JSONObject()
+      for (observation in observations) if (observation.getString("status") != "prepared")
+        statuses.put(observation.getString("childId"), observation.getString("status"))
+      if (statuses.length() > 0 && !nativeJsonEqual(row.opt("vaultObserved"), statuses)) {
+        row =
+          journal.update(journeyId, row.getInt("revision")) { it.put("vaultObserved", statuses) }
+      }
+      when (action) {
+        is EarnNextAction.RunPrepared -> {
+          if (
+            approved == null ||
+              row.optString("pauseReason") in setOf("cancelled", "recoveryRequired")
+          )
+            return@withLock EarnVaultProgress.WAITING_APPROVAL
+          approved.assertFreshExecution(action.childId, action.engine)
+          setPhase(
+            journeyId,
+            when (action.engine) {
+              EarnChildEngine.SOURCE_FUNDING -> "funding"
+              EarnChildEngine.PRIVATE_CREDIT -> "settlingCredit"
+              EarnChildEngine.PRIVATE_PAYOUT -> "payouts"
+              else -> "depositing"
+            },
+          )
+          approved.execute(action.childId, action.engine)
+          EarnVaultProgress.ADVANCED
+        }
+        is EarnNextAction.Reconcile -> {
+          observer.reconcile(action.childId, action.engine)
+          if (observer.canRetrySigned(action.childId, action.engine)) {
+            if (approved == null) return@withLock EarnVaultProgress.WAITING_APPROVAL
+            approved.retrySigned(action.childId, action.engine)
+          }
+          if (
+            approved == null &&
+              observer.usesJointPayoutReceipts &&
+              action.engine == EarnChildEngine.PRIVATE_PAYOUT &&
+              observations.any {
+                it.getString("engine") == "private-payout" && it.getString("status") == "prepared"
+              }
+          )
+            EarnVaultProgress.WAITING_APPROVAL
+          else EarnVaultProgress.ADVANCED
+        }
+        is EarnNextAction.RecoveryRequired -> {
+          journal.pause(journeyId, "recoveryRequired")
+          EarnVaultProgress.RECOVERY_REQUIRED
+        }
+        EarnNextAction.Complete -> {
+          val receipts = observer.verifiedInvestments()
+          val payouts = observer.verifiedPayouts()
+          val credited = depositAtoms(observer.verifiedCreditAtoms(), true)
+          val reviewSources = row.getJSONObject("review").getJSONArray("sources").objects()
+          check(
+            credited >=
+              reviewSources.sumOf { depositAtoms(it.getString("minimumCreditAtoms"), true) }
+          )
+          journal.update(journeyId, row.getInt("revision")) { current ->
+            val slots = current.getJSONArray("investments").objects()
+            check(slots.indices.toSet() == receipts.keys && receipts.keys == payouts.keys)
+            var received = BigInteger.ZERO
+            var deposited = BigInteger.ZERO
+            var shares = BigInteger.ZERO
+            slots.forEachIndexed { i, slot ->
+              val proof = receipts.getValue(i)
+              val assets = depositAtoms(proof.assets, true)
+              val payout = depositAtoms(payouts.getValue(i), true)
+              val approvedSlot =
+                row.getJSONObject("review").getJSONArray("deposits").getJSONObject(i)
+              val minimumPayout =
+                reviewSources.sumOf {
+                  depositAtoms(
+                    it.getJSONArray("allocations").getJSONObject(i).getString("minimumOutputAtoms"),
+                    true,
+                  )
+                }
+              check(slot.getInt("slot") == i && assets <= payout && payout >= minimumPayout)
+              check(assets >= depositAtoms(approvedSlot.getString("minimumAssetsAtoms"), true))
+              check(
+                depositAtoms(proof.shares, true) >=
+                  depositAtoms(approvedSlot.getString("minimumSharesAtoms"), true)
+              )
+              check(proof.transactionHash.matches(Regex("0x[0-9a-fA-F]{64}")))
+              received += payout
+              deposited += assets
+              shares += depositAtoms(proof.shares, true)
+              slot
+                .put("receivedAtoms", payout.toString())
+                .put("depositedAtoms", proof.assets)
+                .put("sharesAtoms", proof.shares)
+                .put("transactionHash", proof.transactionHash)
+                .put("status", "invested")
+            }
+            current.remove("pauseReason")
+            current
+              .put("phase", "invested")
+              .put("creditedAtoms", credited.toString())
+              .put("investReceivedAtoms", received.toString())
+              .put("depositedAtoms", deposited.toString())
+              .put("sharesAtoms", shares.toString())
+              .put("completedSteps", JSONArray(listOf("funding", "credit", "payouts", "deposit")))
+          }
+          engines.vaultInvested(binding)
+          EarnVaultProgress.COMPLETE
+        }
+      }
+    }
 
   suspend fun confirmed(journeyId: String, revision: Int, grant: EarnDepositApproval) {
     val row = journal.get(journeyId)
+    requireLegacyDeposit(row)
     check(
       activeGrant == null &&
         row.getInt("revision") == revision &&
@@ -62,6 +327,7 @@ internal class EarnDepositCoordinator(
 
   suspend fun resume(journeyId: String, revision: Int, grant: EarnDepositApproval) {
     val row = journal.get(journeyId)
+    requireLegacyDeposit(row)
     check(
       activeGrant == null &&
         row.getInt("revision") == revision &&
@@ -118,6 +384,13 @@ internal class EarnDepositCoordinator(
 
   suspend fun advance(id: String, grant: EarnDepositApproval?, retrySavedPayouts: Boolean = false) {
     val start = journal.get(id)
+    if (start.optInt("earnContractVersion") == 3) {
+      check(grant == null) { "EARN_VAULT_EXECUTOR_UNAVAILABLE" }
+      val observer = engines.vaultObserver(start) ?: return
+      advanceVaultJourney(id, null, observer)
+      return
+    }
+    requireLegacyDeposit(start)
     if (start.getString("phase") == "invested") return
     if (grant != null) check(activeGrant === grant)
     try {

@@ -1,3 +1,10 @@
+import { verifySponsoredVaultOrigin } from "../earn/sponsored-vault-origin.ts";
+import { sponsoredExpectation } from "../earn/vault-sponsored-transport.ts";
+import {
+  providerAssetById,
+  type ConfiguredAsset,
+} from "../earn/vault-provider-assets.ts";
+import { fundingChain } from "../pimlico/funding-chains.ts";
 import { ethereumUsdcAssetId, robinhoodUsdgAssetId } from "../aurora/assets.ts";
 import type { MinimumReturnOrigin } from "../aurora/minimum-return.ts";
 import type { SettlementExpectation } from "../aurora/settlement.ts";
@@ -25,8 +32,10 @@ export class MinimumReturnOriginReceipts implements MinimumReturnOrigin {
   private readonly fetcher: typeof fetch;
   constructor(
     private options: {
+      providerAssets?: readonly ConfiguredAsset[];
       ethereumRpcUrl: string;
       robinhoodRpcUrl: string;
+      rpcOverrides?: Record<number, string | undefined>;
       fetcher?: typeof fetch;
     },
   ) {
@@ -58,12 +67,75 @@ export class MinimumReturnOriginReceipts implements MinimumReturnOrigin {
       baselineTimestampMs: number;
     },
   ): Promise<void> {
+    if (expected.sponsoredTransfer) {
+      const route = providerAssetById(
+          expected.originAsset,
+          this.options.providerAssets,
+        ),
+        binding = expected.sponsoredTransfer;
+      if (
+        expected.vaultQuoteVersion !== 3 ||
+        !route ||
+        route.chainId !== binding.chainId ||
+        binding.chainId !== 8453 ||
+        !expected.userOperationHash ||
+        expected.transferNonce !== undefined
+      )
+        throw Error("Wrong sponsored origin scope");
+      const url =
+        this.options.rpcOverrides?.[8453] ?? fundingChain(8453).rpcUrl;
+      const proof = await verifySponsoredVaultOrigin(
+        (method, params) => this.rpc(url, method, params),
+        sponsoredExpectation(
+          binding,
+          expected.sourceOwner,
+          expected.transactionHash,
+          expected.userOperationHash,
+        ),
+      );
+      if (
+        proof.timestamp < BigInt(window.quoteCreatedAt - 5) ||
+        proof.timestamp <
+          BigInt(Math.floor(window.baselineTimestampMs / 1000) - 5) ||
+        proof.timestamp > BigInt(window.expiresAt)
+      )
+        throw Error("Sponsored origin outside funding window");
+      const transfers = proof.logs.filter(
+        (log) =>
+          same(log.address, route.token) &&
+          log.topics.length === 3 &&
+          same(log.topics[0], transferTopic) &&
+          same("0x" + log.topics[1]!.slice(-40), expected.sourceOwner) &&
+          same("0x" + log.topics[2]!.slice(-40), expected.depositAddress),
+      );
+      if (
+        transfers.length !== 1 ||
+        BigInt(transfers[0]!.data) !== BigInt(expected.amountAtoms)
+      )
+        throw Error("Wrong sponsored return transfer");
+      return;
+    }
     const hood = expected.originAsset === robinhoodUsdgAssetId,
       native = expected.originAsset === "nep141:eth.omft.near";
-    if (!hood && !native && expected.originAsset !== ethereumUsdcAssetId)
+    const route =
+      expected.vaultQuoteVersion === 3 && expected.transferNonce !== undefined
+        ? providerAssetById(expected.originAsset, this.options.providerAssets)
+        : undefined;
+    if (
+      !route &&
+      !hood &&
+      !native &&
+      expected.originAsset !== ethereumUsdcAssetId
+    )
       throw Error("Unsupported return origin");
-    const chainId = hood ? 4663n : 1n,
-      url = hood ? this.options.robinhoodRpcUrl : this.options.ethereumRpcUrl;
+    const chainId = route ? BigInt(route.chainId) : hood ? 4663n : 1n,
+      url =
+        route && route.chainId !== 1 && route.chainId !== 4663
+          ? (this.options.rpcOverrides?.[route.chainId] ??
+            fundingChain(route.chainId).rpcUrl)
+          : hood
+            ? this.options.robinhoodRpcUrl
+            : this.options.ethereumRpcUrl;
     if (quantity(await this.rpc(url, "eth_chainId", [])) !== chainId)
       throw Error("Wrong origin chain");
     const receipt = record(
@@ -104,7 +176,7 @@ export class MinimumReturnOriginReceipts implements MinimumReturnOrigin {
       timestamp > BigInt(window.expiresAt)
     )
       throw Error("Noncanonical origin or funding window");
-    if (!hood) {
+    if (!hood || expected.transferNonce !== undefined) {
       const finalized = record(
         await this.rpc(url, "eth_getBlockByNumber", ["finalized", false]),
       );
@@ -119,9 +191,25 @@ export class MinimumReturnOriginReceipts implements MinimumReturnOrigin {
       )
         throw Error("Wrong native funding transfer");
     } else {
-      const token = hood
-        ? "0x5fc5360d0400a0fd4f2af552add042d716f1d168"
-        : "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+      const token = route
+        ? route.token
+        : hood
+          ? "0x5fc5360d0400a0fd4f2af552add042d716f1d168"
+          : "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+      if (
+        expected.transferNonce !== undefined &&
+        (!same(transaction.from, expected.sourceOwner) ||
+          !same(transaction.to, token) ||
+          quantity(transaction.nonce) !== BigInt(expected.transferNonce) ||
+          quantity(transaction.value) !== 0n ||
+          !same(
+            transaction.input,
+            "0xa9059cbb" +
+              expected.depositAddress.slice(2).toLowerCase().padStart(64, "0") +
+              BigInt(expected.amountAtoms).toString(16).padStart(64, "0"),
+          ))
+      )
+        throw Error("Wrong fenced return transfer");
       if (!Array.isArray(receipt.logs) || receipt.logs.length > 512)
         throw Error("Missing funding events");
       const transfers = receipt.logs

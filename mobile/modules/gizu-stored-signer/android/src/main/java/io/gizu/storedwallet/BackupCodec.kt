@@ -105,6 +105,13 @@ internal object BackupCodec {
       val metadata =
         if (h.getInt("version") >= 3) JSONObject(String(clear, Charsets.UTF_8)) else null
       if (metadata != null) require(metadata.getInt("version") == h.getInt("version"))
+      if (h.getInt("version") == 4) {
+        require(
+          metadata != null &&
+            metadata.get("discoveryHighWater") is Int &&
+            metadata.get("discoveryRecoveryRequired") is Boolean
+        )
+      }
       entropy = if (metadata != null) dec(metadata.getString("entropy")) else clear.copyOf()
       return WalletRecord(
           h.getString("walletId"),

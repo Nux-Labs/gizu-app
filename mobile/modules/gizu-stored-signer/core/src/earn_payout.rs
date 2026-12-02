@@ -3,6 +3,7 @@
 //! operation and role, and journals signed bytes before submission. Nonce-first-
 //! seen is local journal evidence; it is not an on-chain unused-nonce assertion.
 //! Unknown submission locks that role/nonce until authenticated reconciliation.
+use crate::private_earn_payout::VaultPayoutContext;
 use crate::{SignerError, address};
 use alloy_primitives::{Address, B256, U256, keccak256};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,6 +11,7 @@ use bip32::XPrv;
 use bip39::{Language, Mnemonic};
 use chrono::DateTime;
 use serde::Deserialize;
+use serde_json::Value;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -179,7 +181,24 @@ impl<'de> Deserialize<'de> for SingleToken {
 fn zero_atoms() -> String {
     "0".into()
 }
+fn funding_confidential_key(
+    vault: bool,
+    seed: &[u8; 64],
+    chain: u64,
+    cycle: u32,
+    expected: &str,
+) -> Result<XPrv, SignerError> {
+    if !vault {
+        return crate::earn_confidential_key(seed, chain, cycle, expected);
+    }
+    let key = crate::roles::derive_key(seed, crate::CONFIDENTIAL_ACCOUNT)?;
+    if addr(&address(key.private_key().verifying_key()))? != addr(expected)? {
+        return Err(SignerError::InvalidInput);
+    }
+    Ok(key)
+}
 struct Inner {
+    vault: Option<VaultPayoutContext>,
     expected_source_owner: String,
     proposal_hash: B256,
     withdrawal_return_id: Option<String>,
@@ -203,13 +222,40 @@ pub struct EarnPayoutOperation {
 impl EarnPayoutOperation {
     #[uniffi::constructor]
     pub fn new(proposal: String, entropy: Vec<u8>) -> Result<Arc<Self>, SignerError> {
+        Self::construct(proposal, entropy, None)
+    }
+    #[uniffi::constructor]
+    pub fn new_v3(
+        registry_json: String,
+        saved_row_json: String,
+        runtime_json: String,
+        terms_json: String,
+        entropy: Vec<u8>,
+    ) -> Result<Arc<Self>, SignerError> {
+        let (vault, proposal) =
+            VaultPayoutContext::load(registry_json, saved_row_json, runtime_json, terms_json)?;
+        Self::construct(proposal, entropy, Some(vault))
+    }
+}
+impl EarnPayoutOperation {
+    fn construct(
+        proposal: String,
+        entropy: Vec<u8>,
+        vault: Option<VaultPayoutContext>,
+    ) -> Result<Arc<Self>, SignerError> {
         let p: Proposal = parse(&proposal)?;
         let clock = now_ms()?;
         let entropy = Zeroizing::new(entropy);
-        if p.kind != "confidentialPayout"
+        if p.kind
+            != if vault.is_some() {
+                "confidentialPayoutV3"
+            } else {
+                "confidentialPayout"
+            }
             || entropy.len() != 32
             || p.revision == 0
-            || ![1, 4663].contains(&p.profile_chain_id)
+            || (vault.is_none() && ![1, 4663].contains(&p.profile_chain_id))
+            || (vault.is_some() && p.source_account_index != crate::roles::FUNDING_ACCOUNT)
             || p.deadline_ms <= clock
             || p.deadline_ms > clock.checked_add(600000).ok_or(SignerError::InvalidInput)?
         {
@@ -228,7 +274,12 @@ impl EarnPayoutOperation {
             None => return Err(SignerError::InvalidInput),
         };
         let amount = if let Some(plan) = &p.distribution {
-            plan.allocations(credit, offset)?[slot.ok_or(SignerError::InvalidInput)? as usize]
+            let slot = slot.ok_or(SignerError::InvalidInput)? as usize;
+            if let Some(v) = &vault {
+                v.amount(plan, slot, credit, offset)?
+            } else {
+                plan.allocations(credit, offset)?[slot]
+            }
         } else {
             let hold = offset
                 .checked_add(credit)
@@ -256,7 +307,8 @@ impl EarnPayoutOperation {
                 .verifying_key(),
         );
         let confidential = address(
-            crate::earn_confidential_key(
+            funding_confidential_key(
+                vault.is_some(),
                 &seed,
                 p.profile_chain_id,
                 p.cycle_index,
@@ -290,6 +342,7 @@ impl EarnPayoutOperation {
         let expires_at_ms = p.deadline_ms;
         Ok(Arc::new(Self {
             state: Mutex::new(Inner {
+                vault,
                 expected_source_owner,
                 proposal_hash: keccak256(proposal.as_bytes()),
                 withdrawal_return_id: None,
@@ -307,6 +360,9 @@ impl EarnPayoutOperation {
             }),
         }))
     }
+}
+#[uniffi::export]
+impl EarnPayoutOperation {
     pub fn prepare(
         &self,
         revision: u64,
@@ -315,11 +371,105 @@ impl EarnPayoutOperation {
         payload: String,
         journal: NativeEarnPayoutJournalEvidence,
     ) -> Result<String, SignerError> {
+        self.prepare_checked(revision, credit, quote, payload, journal, None)
+    }
+    /// Preserves the native credit, quote and journal records and binds their independent v3 scope.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_v3(
+        &self,
+        revision: u64,
+        credit: NativeEarnSourceCreditProof,
+        quote: NativeEarnPayoutQuoteBinding,
+        payload: String,
+        journal: NativeEarnPayoutJournalEvidence,
+        quote_json: String,
+        journal_scope_json: String,
+    ) -> Result<String, SignerError> {
+        self.prepare_checked(
+            revision,
+            credit,
+            quote,
+            payload,
+            journal,
+            Some((quote_json, journal_scope_json)),
+        )
+    }
+}
+impl EarnPayoutOperation {
+    fn prepare_checked(
+        &self,
+        revision: u64,
+        credit: NativeEarnSourceCreditProof,
+        quote: NativeEarnPayoutQuoteBinding,
+        payload: String,
+        journal: NativeEarnPayoutJournalEvidence,
+        evidence: Option<(String, String)>,
+    ) -> Result<String, SignerError> {
         let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
         live(&mut s)?;
         if revision != s.p.revision || s.payload.is_some() {
             return Err(SignerError::InvalidInput);
         }
+        let scope_review = match (&s.vault, evidence) {
+            (Some(v), Some((raw, scope))) => {
+                let q: Value = parse(&raw)?;
+                let j: Value = parse(&scope)?;
+                v.validate_journal(&j, &s.p.operation_id, s.p.revision)?;
+                if q["suballocation"] != v.split
+                    || q["earnContractVersion"] != 3
+                    || q["vaultBinding"] != v.row["vaultRef"]
+                    || q["journeyId"] != v.row["depositJourneyId"]
+                    || q["cycleIndex"] != s.p.cycle_index
+                    || q["leg"] != s.p.leg
+                    || q["distribution"] != v.row["distribution"]
+                    || q["operationId"] != s.p.operation_id
+                    || q["revision"] != s.p.revision
+                    || q["profileChainId"] != quote.profile_chain_id
+                    || q["sourceQuoteId"] != quote.source_quote_id
+                    || q["sourceTransactionHash"] != quote.source_transaction_hash
+                    || q["sourceHistoryId"] != quote.source_history_id
+                    || q["sourceAssetId"] != quote.source_asset_id
+                    || q["privateTokenId"] != quote.private_token_id
+                    || q["depositId"] != quote.deposit_id
+                    || q["confidentialAccount"] != quote.confidential_account
+                    || q["refundAccount"] != quote.refund_account
+                    || q["deadlineMs"] != quote.deadline_ms
+                    || q["expiresAtMs"] != quote.expires_at_ms
+                    || q["observedAtMs"] != quote.observed_at_ms
+                    || q["sourceAccountIndex"] != s.p.source_account_index
+                    || q["splitOffsetAtoms"] != s.p.split_offset_atoms
+                    || q["destinationChainId"] != s.p.profile_chain_id
+                    || q["destinationAsset"] != v.asset
+                    || q["quoteId"] != quote.quote_id
+                    || q["payloadHash"] != quote.payload_hash
+                    || q["sourceCreditBodyHash"] != credit.authenticated_body_hash
+                    || q["authenticatedBodyHash"] != quote.authenticated_body_hash
+                    || q["feePolicy"]
+                        != parse::<Value>(
+                            quote
+                                .fee_policy
+                                .as_deref()
+                                .ok_or(SignerError::InvalidInput)?,
+                        )?
+                    || q["feeBps"] != quote.fee_bps
+                    || quote.fee_bps > v.fee_cap
+                    || q["minimumDestinationAtoms"] != quote.minimum_destination_atoms
+                    || q["amountAtoms"] != quote.amount_atoms
+                    || q["destinationToken"] != quote.destination_token
+                    || q["destinationRecipient"] != quote.destination_recipient
+                {
+                    return Err(SignerError::InvalidInput);
+                }
+                Some(format!(
+                    "{} · authenticated quote {:#x} · reservation scope {:#x}",
+                    v.review(),
+                    keccak256(raw.as_bytes()),
+                    keccak256(scope.as_bytes())
+                ))
+            }
+            (None, None) => None,
+            _ => return Err(SignerError::InvalidInput),
+        };
         check_credit(&s, &credit)?;
         check_quote(&s, &credit, &quote)?;
         let message: Payload = parse(&payload)?;
@@ -353,7 +503,9 @@ impl EarnPayoutOperation {
             quote.refund_account,
             crate::earn_fees::review(
                 quote.fee_policy.as_deref(),
-                if s.withdrawal_return_id.is_some() {
+                if let Some(v) = &s.vault {
+                    v.route.as_str()
+                } else if s.withdrawal_return_id.is_some() {
                     "withdrawal"
                 } else if s.p.profile_chain_id == 1 {
                     "payoutEthereum"
@@ -409,6 +561,18 @@ impl EarnPayoutOperation {
         } else {
             review
         };
+        let review = if let Some(scope) = scope_review {
+            format!(
+                "{}\n{}",
+                review.replace(
+                    "Confirmed Monad USDC source credit",
+                    "Confirmed private Base USDC source credit"
+                ),
+                scope
+            )
+        } else {
+            review
+        };
         let mut binding = review.as_bytes().to_vec();
         binding.extend_from_slice(s.proposal_hash.as_slice());
         binding.extend(credit.authenticated_body_hash.as_bytes());
@@ -422,6 +586,9 @@ impl EarnPayoutOperation {
         s.journal = Some(journal);
         Ok(review)
     }
+}
+#[uniffi::export]
+impl EarnPayoutOperation {
     pub fn review_hash(&self) -> Result<String, SignerError> {
         let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
         live(&mut s)?;
@@ -442,12 +609,38 @@ impl EarnPayoutOperation {
         revision: u64,
         current: NativeEarnPayoutJournalEvidence,
     ) -> Result<NativeSignedEarnPayout, SignerError> {
+        self.sign_checked(revision, current, None)
+    }
+    pub fn sign_v3(
+        &self,
+        revision: u64,
+        current: NativeEarnPayoutJournalEvidence,
+        journal_scope_json: String,
+    ) -> Result<NativeSignedEarnPayout, SignerError> {
+        self.sign_checked(revision, current, Some(journal_scope_json))
+    }
+}
+impl EarnPayoutOperation {
+    fn sign_checked(
+        &self,
+        revision: u64,
+        current: NativeEarnPayoutJournalEvidence,
+        scope: Option<String>,
+    ) -> Result<NativeSignedEarnPayout, SignerError> {
         let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
         live(&mut s)?;
         if !s.approved {
             return Err(SignerError::InvalidInput);
         }
         let checked = (|| {
+            match (&s.vault, scope) {
+                (Some(v), Some(raw)) => {
+                    v.validate_journal(&parse(&raw)?, &s.p.operation_id, s.p.revision)?
+                }
+                (None, None) => {}
+                _ => return Err(SignerError::InvalidInput),
+            }
+
             if revision != s.p.revision {
                 return Err(SignerError::InvalidInput);
             }
@@ -470,7 +663,8 @@ impl EarnPayoutOperation {
             payload.len(),
             payload
         ));
-        let (sig, rec) = crate::earn_confidential_key(
+        let (sig, rec) = funding_confidential_key(
+            s.vault.is_some(),
             &seed,
             s.p.profile_chain_id,
             s.p.cycle_index,
@@ -497,6 +691,9 @@ impl EarnPayoutOperation {
             nonce: current.nonce,
         })
     }
+}
+#[uniffi::export]
+impl EarnPayoutOperation {
     pub fn invalidate(&self) {
         if let Ok(mut s) = self.state.lock() {
             s.seed = None;
@@ -620,7 +817,12 @@ fn check_credit(s: &Inner, c: &NativeEarnSourceCreditProof) -> Result<(), Signer
         }
     } else {
         check_private_token(&c.private_token_id, crate::swap::pins::PRIVATE_USDC_ASSET)?;
-        let source = crate::swap::pins::funding_source(143).ok_or(SignerError::InvalidInput)?;
+        let source = crate::swap::pins::funding_source(if s.vault.is_some() {
+            c.source_chain_id
+        } else {
+            143
+        })
+        .ok_or(SignerError::InvalidInput)?;
         if c.source_chain_id != source.chain_id
             || addr(&c.source_token)? != source.usdc
             || c.source_asset_id != source.origin_asset
@@ -669,20 +871,26 @@ fn check_quote(
         || q.private_token_id != c.private_token_id
         || q.amount_atoms != s.p.amount_atoms
         || addr(&q.destination_token)?
-            != addr(if s.withdrawal_return_id.is_some() {
-                MONAD_USDC
-            } else if s.p.profile_chain_id == 1 {
-                ETH_USDC
+            != if let Some(v) = &s.vault {
+                v.token
             } else {
-                HOOD_USDG
-            })?
+                addr(if s.withdrawal_return_id.is_some() {
+                    MONAD_USDC
+                } else if s.p.profile_chain_id == 1 {
+                    ETH_USDC
+                } else {
+                    HOOD_USDG
+                })?
+            }
         || addr(&q.destination_recipient)? != addr(&s.recipient)?
         || q.minimum_destination_atoms != s.p.minimum_destination_atoms
         || q.deadline_ms != s.p.deadline_ms
         || q.expires_at_ms < s.p.deadline_ms
         || crate::earn_fees::review(
             q.fee_policy.as_deref(),
-            if s.withdrawal_return_id.is_some() {
+            if let Some(v) = &s.vault {
+                v.route.as_str()
+            } else if s.withdrawal_return_id.is_some() {
                 "withdrawal"
             } else if s.p.profile_chain_id == 1 {
                 "payoutEthereum"
@@ -925,6 +1133,7 @@ impl ConfidentialEarnWithdrawalOperation {
                     .verifying_key(),
                 ),
                 proposal_hash: keccak256(proposal_json.as_bytes()),
+                vault: None,
                 withdrawal_return_id: Some(return_id),
                 p: proposal,
                 seed: Some(seed),
@@ -1520,6 +1729,174 @@ mod tests {
                 .prepare(7, credit, quote, payload, journal)
                 .is_err()
         );
+    }
+    #[test]
+    fn funded_v3_binds_explicit_base_route_and_journal_scope_before_signing() {
+        let chain = 8453;
+        let seed = crate::roles::seed_from_entropy(vec![0; 32]).unwrap();
+        let signer = address(
+            crate::roles::derive_key(&seed, crate::CONFIDENTIAL_ACCOUNT)
+                .unwrap()
+                .private_key()
+                .verifying_key(),
+        );
+        let mut p = proposal(1, "invest");
+        p["sourceAccountIndex"] = json!(1);
+        p["kind"] = json!("confidentialPayoutV3");
+        p["profileChainId"] = json!(chain);
+        p["expectedSigner"] = json!(signer);
+        p["expectedRecipient"] = json!(crate::distribution_test_address(chain, 0, 0));
+        p["leg"] = json!("invest:0");
+        p["quoteId"] = json!("quote-invest:0");
+        p["amountAtoms"] = p["creditedAtoms"].clone();
+        p["distribution"] = json!({"version":1,"weightsBps":[10000]});
+        let source = crate::swap::pins::funding_source(chain).unwrap();
+        let row = json!({"walletGeneration":"generation","intentId":"intent","vaultRef":{"vaultId":"fixture","descriptorHash":hash(3),"registryRevision":"1"},"cycleIndex":0,"investmentSlot":0,"depositJourneyId":"journey","distribution":p["distribution"]});
+        let ctx = VaultPayoutContext {
+            row: row.clone(),
+            split: Value::Null,
+            decimals: 6,
+            address: source.usdc.to_string(),
+            route: "payoutBaseUsdc".into(),
+            name: "Base",
+            fee_cap: 4,
+            token: source.usdc,
+            asset: source.origin_asset.into(),
+            symbol: "USDC".into(),
+        };
+        assert!(EarnPayoutOperation::new(p.to_string(), vec![0; 32]).is_err());
+        let op = EarnPayoutOperation::construct(p.to_string(), vec![0; 32], Some(ctx)).unwrap();
+        let mut template = p.clone();
+        template["profileChainId"] = json!(1);
+        let (mut credit, mut q, payload, mut journal) = evidence(&template);
+        let mut message: Value = parse(&payload).unwrap();
+        message["signer_id"] = json!(signer.to_lowercase());
+        let payload = message.to_string();
+        q.payload_hash = format!("{:#x}", keccak256(payload.as_bytes()));
+        credit.source_owner = address(
+            crate::roles::derive_key(&seed, crate::roles::FUNDING_ACCOUNT)
+                .unwrap()
+                .private_key()
+                .verifying_key(),
+        );
+        credit.profile_chain_id = chain;
+        credit.confidential_account = signer.clone();
+        credit.source_chain_id = chain;
+        credit.source_token = source.usdc.to_checksum(None);
+        credit.source_asset_id = source.origin_asset.into();
+        q.profile_chain_id = chain;
+        q.confidential_account = signer.clone();
+        q.refund_account = signer;
+        q.source_asset_id = source.origin_asset.into();
+        q.destination_token = source.usdc.to_checksum(None);
+        q.destination_recipient = p["expectedRecipient"].as_str().unwrap().into();
+        journal.profile_chain_id = chain;
+        journal.payload_hash = q.payload_hash.clone();
+        let fee = json!({"version":"fixture","route":"payoutBaseUsdc","totalBps":0,"integratorFeeBps":0,"applicationFeeAtoms":"0","appFees":[],"referral":null});
+        q.fee_bps = 0;
+        q.fee_policy = Some(fee.to_string());
+        let mut raw = json!({"earnContractVersion":3,"vaultBinding":row["vaultRef"],"journeyId":"journey","cycleIndex":0,"leg":p["leg"],"distribution":p["distribution"],"operationId":p["operationId"],"revision":7,"sourceAccountIndex":1,"splitOffsetAtoms":"0","destinationChainId":chain,"destinationAsset":source.origin_asset,"quoteId":q.quote_id,"payloadHash":q.payload_hash,"authenticatedBodyHash":q.authenticated_body_hash,"sourceCreditBodyHash":credit.authenticated_body_hash,"feePolicy":fee,"feeBps":0,"minimumDestinationAtoms":q.minimum_destination_atoms,"amountAtoms":q.amount_atoms,"destinationToken":q.destination_token,"destinationRecipient":q.destination_recipient});
+        for (key, value) in [
+            ("profileChainId", json!(q.profile_chain_id)),
+            ("sourceQuoteId", json!(q.source_quote_id)),
+            ("sourceTransactionHash", json!(q.source_transaction_hash)),
+            ("sourceHistoryId", json!(q.source_history_id)),
+            ("sourceAssetId", json!(q.source_asset_id)),
+            ("privateTokenId", json!(q.private_token_id)),
+            ("depositId", json!(q.deposit_id)),
+            ("confidentialAccount", json!(q.confidential_account)),
+            ("refundAccount", json!(q.refund_account)),
+            ("deadlineMs", json!(q.deadline_ms)),
+            ("expiresAtMs", json!(q.expires_at_ms)),
+            ("observedAtMs", json!(q.observed_at_ms)),
+        ] {
+            raw[key] = value;
+        }
+        let scope = json!({"walletGeneration":"generation","intentId":"intent","vaultRef":row["vaultRef"],"journeyId":"journey","cycleIndex":0,"investmentSlot":0,"operationId":p["operationId"],"revision":7});
+        let mut wrong = raw.clone();
+        wrong["destinationAsset"] = json!("other");
+        assert!(
+            op.prepare_v3(
+                7,
+                credit.clone(),
+                q.clone(),
+                payload.clone(),
+                journal.clone(),
+                wrong.to_string(),
+                scope.to_string()
+            )
+            .is_err()
+        );
+        assert!(
+            op.prepare(
+                7,
+                credit.clone(),
+                q.clone(),
+                payload.clone(),
+                journal.clone()
+            )
+            .is_err()
+        );
+        let make = || {
+            EarnPayoutOperation::construct(
+                p.to_string(),
+                vec![0; 32],
+                Some(VaultPayoutContext {
+                    row: row.clone(),
+                    split: Value::Null,
+                    decimals: 6,
+                    address: source.usdc.to_string(),
+                    route: "payoutBaseUsdc".into(),
+                    name: "Base",
+                    fee_cap: 4,
+                    token: source.usdc,
+                    asset: source.origin_asset.into(),
+                    symbol: "USDC".into(),
+                }),
+            )
+            .unwrap()
+        };
+        for (n, authority) in [op, make(), make()].into_iter().enumerate() {
+            let review = authority
+                .prepare_v3(
+                    7,
+                    credit.clone(),
+                    q.clone(),
+                    payload.clone(),
+                    journal.clone(),
+                    raw.to_string(),
+                    scope.to_string(),
+                )
+                .unwrap();
+            assert!(review.contains("Wallet generation"));
+            authority
+                .approve(7, authority.review_hash().unwrap())
+                .unwrap();
+            if n == 0 {
+                assert!(
+                    authority
+                        .sign_v3(7, journal.clone(), scope.to_string())
+                        .is_ok()
+                );
+            } else {
+                let mut changed = scope.clone();
+                changed[if n == 1 {
+                    "walletGeneration"
+                } else {
+                    "intentId"
+                }] = json!("stale");
+                assert!(
+                    authority
+                        .sign_v3(7, journal.clone(), changed.to_string())
+                        .is_err()
+                );
+                assert!(
+                    authority
+                        .sign_v3(7, journal.clone(), scope.to_string())
+                        .is_err()
+                );
+            }
+        }
     }
     #[test]
     fn distribution_payouts_conserve_full_credit_and_bind_each_slot() {

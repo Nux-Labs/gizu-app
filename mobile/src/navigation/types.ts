@@ -17,12 +17,15 @@ export type RootStackParamList = {
   OpportunityDetail: { id: string };
   Activity: undefined;
   Earn: { opportunityId: string } | undefined;
-  EarnInvestment: { intentId: string };
-  VaultPosition: { profileId: import("@/domain/earn/types").EarnProfileId; opportunityId?: string };
-  VaultWithdrawal: {
-    profileId: import("@/domain/earn/types").EarnProfileId;
-    historyOnly?: boolean;
-  };
+  EarnInvestment: { intentId: string; vault?: import("@/domain/earn/vaults").RegisteredEarnVault };
+  VaultPosition: (
+    | { profileId: import("@/domain/earn/types").EarnProfileId; vault?: never }
+    | { vault: import("@/domain/earn/vaults").RegisteredEarnVault; profileId?: never }
+  ) & { opportunityId?: string };
+  VaultWithdrawal: (
+    | { profileId: import("@/domain/earn/types").EarnProfileId; vault?: never }
+    | { vault: import("@/domain/earn/vaults").RegisteredEarnVault; profileId?: never }
+  ) & { historyOnly?: boolean };
   Notifications: undefined;
   AccountPage: { page: AccountPage };
   Transaction: { kind?: OperationKind; vaultId?: string; resume?: boolean };

@@ -9,7 +9,7 @@ import { Typography } from "@/components/atoms/Typography";
 import { Button } from "@/components/atoms/Button";
 import { Surface } from "@/components/molecules/Surface";
 import { HoldingDetails } from "@/components/molecules/HoldingDetails";
-import { formatUsdc } from "@/domain/wallet/amounts";
+import { formatUsdc, holdingAmount } from "@/domain/wallet/amounts";
 import { portfolioVaultPosition, portfolioAssetAmount } from "@/domain/wallet/portfolioValue";
 import { useMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
 import { PrivateBalanceRefresh } from "@/features/wallet/PrivateBalanceRefresh";
@@ -21,33 +21,50 @@ import colors from "@/theme/colors.json";
 
 export function RequestedVaultWithdrawalScreen({
   navigation,
+  route,
   renderSavedWithdrawal,
 }: NativeStackScreenProps<RootStackParamList, "VaultWithdrawal"> & {
   renderSavedWithdrawal: () => ReactNode;
 }) {
-  const v = useRequestedWithdrawal(),
+  const target = route.params.vault,
+    symbol = target?.descriptor.asset.symbol ?? "USDG",
+    decimals = target?.descriptor.asset.decimals ?? 6;
+  const display = (atoms: string) => holdingAmount(atoms, decimals);
+  const v = useRequestedWithdrawal(target),
     earn = useEarn(),
     portfolio = useMainnetWallet();
   const [childBusy, setChildBusy] = useState(false);
-  const position = portfolioVaultPosition(portfolio.snapshot, "robinhood-usdg");
-  const invested = position ? portfolioAssetAmount(position, true) : null;
+  const position = target ? null : portfolioVaultPosition(portfolio.snapshot, "robinhood-usdg");
+  const invested = target
+    ? v.loading || v.batch || v.message
+      ? null
+      : v.total
+    : position
+      ? portfolioAssetAmount(position, true)
+      : null;
   if (v.legacyRecovery) return renderSavedWithdrawal();
   return (
     <Screen>
       <BackAction fallback="Vaults" />
       <Typography variant="title">Withdraw</Typography>
-      <Typography variant="caption">Steakhouse USDG</Typography>
-      <Surface>
-        <View className="gap-3 p-5">
-          <Typography variant="label11">Your vault position</Typography>
-          <Typography variant="value" className="!text-[28px] !leading-9">
-            {invested !== null ? `${formatUsdc(invested)} USDG` : "Checking deposited amount…"}
-          </Typography>
-          <Typography variant="caption">
-            Returns to your private USDC balance after fees.
-          </Typography>
-        </View>
-      </Surface>
+      <Typography variant="caption">{target?.name ?? "Steakhouse USDG"}</Typography>
+      {(!target || !v.batch) && (
+        <Surface>
+          <View className="gap-3 p-5">
+            <Typography variant="label11">Your vault position</Typography>
+            <Typography variant="value" className="!text-[28px] !leading-9">
+              {invested !== null
+                ? `${display(invested)} ${symbol}`
+                : v.message && target
+                  ? "Unavailable"
+                  : "Checking deposited amount…"}
+            </Typography>
+            <Typography variant="caption">
+              Returns to your private USDC balance after fees.
+            </Typography>
+          </View>
+        </Surface>
+      )}
       {v.loading && (
         <Typography accessibilityLiveRegion="polite">
           Checking withdrawal amounts and saved progress…
@@ -63,20 +80,20 @@ export function RequestedVaultWithdrawalScreen({
           </Typography>
           <Button label="Done" onPress={() => navigation.goBack()} />
         </>
-      ) : !v.intent && !v.selection ? (
+      ) : !v.intent && !v.selection && !v.batch ? (
         <Surface>
           <View className="gap-3 p-5">
             <View className="flex-row items-center justify-between gap-3">
-              <Typography variant="label11">Amount in USDG</Typography>
+              <Typography variant="label11">Amount in {symbol}</Typography>
               <Button
                 label="Max"
                 variant="quiet"
                 disabled={v.loading || earn.busy || v.total === "0"}
-                onPress={() => v.setAmount(formatUsdc(v.total))}
+                onPress={v.selectMax}
               />
             </View>
             <TextInput
-              accessibilityLabel="USDG withdrawal amount"
+              accessibilityLabel={`${symbol} withdrawal amount`}
               value={v.amount}
               onChangeText={v.setAmount}
               editable={!v.loading && !earn.busy}
@@ -86,7 +103,9 @@ export function RequestedVaultWithdrawalScreen({
               className="min-h-16 rounded-2xl bg-well px-4 py-3 font-sans text-[28px] text-text"
               maxLength={38}
             />
-            <Typography>Available: {formatUsdc(v.total)} USDG</Typography>
+            <Typography>
+              Available: {display(v.total)} {symbol}
+            </Typography>
             <Button
               label="Review withdrawal amount"
               disabled={v.loading || earn.busy || v.total === "0"}
@@ -95,6 +114,67 @@ export function RequestedVaultWithdrawalScreen({
           </View>
         </Surface>
       ) : null}
+      {target && v.batch && !v.complete && (
+        <Surface>
+          <View className="gap-3 p-5">
+            <Typography variant="heading">Withdrawal review</Typography>
+            <Typography>
+              Requested: {display(v.batch.amount)} {symbol}
+            </Typography>
+            <Typography>
+              Shares selected:{" "}
+              {holdingAmount(v.batch.selectedShares, target.descriptor.shareDecimals)}
+            </Typography>
+            <Typography>
+              Maximum asset fee: {display(v.batch.assetFee)} {symbol}
+            </Typography>
+            <Typography>
+              Maximum network fee: {holdingAmount(v.batch.gasFee, v.batch.gasDecimals)}{" "}
+              {v.batch.gasSymbol}
+            </Typography>
+            <Typography>
+              Minimum private return: {formatUsdc(v.batch.minimumPrivateCredit)} USDC
+            </Typography>
+            {v.batch.recoveryRequired && (
+              <Typography accessibilityRole="alert">
+                This withdrawal needs recovery. Refresh to check the saved transactions.
+              </Typography>
+            )}
+            {v.batch.phase === "review" && v.batch.expiresAtMs !== undefined && (
+              <Typography variant="caption">
+                Approval expires {new Date(v.batch.expiresAtMs).toLocaleString()}.
+              </Typography>
+            )}
+            <WithdrawalLadder
+              started={v.batch.phase !== "review"}
+              withdrawn={v.batch.phase === "returning"}
+              quoteReady={v.batch.phase === "returning"}
+              sent={false}
+              received={false}
+              paused={v.batch.phase === "paused"}
+            />
+            {!v.batch.recoveryRequired && ["review", "paused"].includes(v.batch.phase) && (
+              <Button
+                label={
+                  v.batch.phase === "review"
+                    ? "Approve withdrawal and private return"
+                    : "Resume withdrawal"
+                }
+                disabled={v.loading || earn.busy || Boolean(v.message)}
+                onPress={() => void v.advance(v.batch!.phase === "review" ? "confirm" : "resume")}
+              />
+            )}
+            {v.batch.phase === "review" && (
+              <Button
+                label="Choose a different amount"
+                variant="quiet"
+                disabled={v.loading || Boolean(v.message)}
+                onPress={() => void v.advance("cancel")}
+              />
+            )}
+          </View>
+        </Surface>
+      )}
       {v.selection && !v.complete && (
         <Typography>
           Requested: {formatUsdc(v.selection.amountAtoms)} USDG · {v.completed} of{" "}
@@ -146,8 +226,9 @@ export function RequestedVaultWithdrawalScreen({
           balance in Account 2 after fees.
         </Typography>
         <Typography variant="caption">
-          Enter the amount before network and private-return fees. Review shows estimated proceeds;
-          the private return quotes its minimum after the vault receipt.
+          {target
+            ? "Review the maximum fees and minimum private USDC return before approving."
+            : "Enter the amount before network and private-return fees. Review shows estimated proceeds; the private return quotes its minimum after the vault receipt."}
         </Typography>
       </HoldingDetails>
     </Screen>

@@ -198,6 +198,36 @@ internal class RecoveredHistoryImporter(
     val newer = if (ar > br) a else b
     val older = if (ar > br) b else a
     if (cashout) validateCashoutMerge(older, newer)
+    if (older.optInt("earnContractVersion") == 3 || newer.optInt("earnContractVersion") == 3) {
+      val frozen =
+        listOf(
+          "earnContractVersion",
+          "version",
+          "walletId",
+          "generation",
+          "journeyId",
+          "intentId",
+          "chainId",
+          "cycleIndex",
+          "vaultRef",
+          "descriptor",
+          "executionPolicy",
+          "registryBodyHash",
+          "sealedRegistry",
+          "budgetAtoms",
+          "distributionBudgetAtoms",
+          "distribution",
+          "gasAsset",
+          "destinations",
+        )
+      check(frozen.all { canonical(older.opt(it)) == canonical(newer.opt(it)) }) {
+        "RECOVERY_VAULT_BINDING_CONFLICT"
+      }
+      for (field in listOf("vaultChildren", "review")) if (older.has(field))
+        check(canonical(older.get(field)) == canonical(newer.opt(field))) {
+          "RECOVERY_VAULT_REVIEW_CONFLICT"
+        }
+    }
     val signed = signedEvidence(older)
     val current = signedEvidence(newer)
     check(signed.all { (path, value) -> current[path] == value }) {
@@ -466,6 +496,13 @@ internal class RecoveredHistoryImporter(
       val journeys = root.getJSONArray("journeys")
       for (i in 0 until journeys.length()) {
         val row = journeys.getJSONObject(i)
+        if (row.optInt("earnContractVersion") == 3) {
+          check(row.getString("walletId") == walletId && historicalVaultJourney(row))
+          row.optJSONObject("review")?.let { review ->
+            check(review.getString("generation") == row.getString("generation"))
+          }
+          continue
+        }
         check(
           row.getString("walletId") == walletId && row.getString("generation") == sourceGeneration
         )
@@ -638,6 +675,51 @@ internal class RecoveredHistoryImporter(
             it.getString(id)
           },
         )
+    if (
+      domain == "gizu-earn-withdrawal" && (a.has("vaultSelections") || b.has("vaultSelections"))
+    ) {
+      val selections = JSONObject()
+      for (root in listOf(a, b)) {
+        val incoming = root.optJSONObject("vaultSelections") ?: continue
+        for (id in incoming.keys()) {
+          val entry = incoming.getJSONObject(id)
+          val request = entry.getJSONObject("request")
+          val snapshot = entry.getJSONObject("snapshot")
+          check(request.getString("requestId") == id && snapshot.getString("walletId") == walletId)
+          val previous = selections.optJSONObject(id)
+          if (previous == null) {
+            selections.put(id, entry)
+            continue
+          }
+          check(canonical(previous.get("request")) == canonical(request))
+          val prior = previous.getJSONObject("snapshot")
+          fun immutable(value: JSONObject) =
+            JSONObject(value.toString()).also {
+              for (field in listOf("phase", "revision", "pauseReason", "observed")) it.remove(field)
+            }
+          check(canonical(immutable(prior)) == canonical(immutable(snapshot))) {
+            "RECOVERY_VAULT_WITHDRAWAL_CONFLICT"
+          }
+          val oldRevision = prior.getInt("revision")
+          val revision = snapshot.getInt("revision")
+          if (oldRevision == revision) check(canonical(prior) == canonical(snapshot))
+          else {
+            val older = if (oldRevision < revision) prior else snapshot
+            val newer = if (oldRevision < revision) snapshot else prior
+            if (
+              older.getString("phase") in setOf("completed", "cancelled") ||
+                older.optString("pauseReason") == "cancelled"
+            )
+              check(
+                older.optString("phase") == newer.optString("phase") &&
+                  older.optString("pauseReason") == newer.optString("pauseReason")
+              )
+            if (revision > oldRevision) selections.put(id, entry)
+          }
+        }
+      }
+      merged.put("vaultSelections", selections)
+    }
     if (domain == "gizu-earn-payout") {
       val groups = JSONObject((a.optJSONObject("groups") ?: JSONObject()).toString())
       val incoming = b.optJSONObject("groups") ?: JSONObject()
@@ -823,9 +905,9 @@ internal suspend fun reconcileRecoveredHistory(context: Context, store: WalletSt
       val key = checkNotNull(AndroidWalletKeys().existing())
       fun file(prefix: String) =
         AndroidWalletFile(context, "$prefix-${record.journalId}.enc", 16 * 1024 * 1024)
-      fun rows(prefix: String): List<JSONObject> {
+      fun recoveredRoot(prefix: String): JSONObject? {
         val source = file(prefix)
-        if (!source.exists()) return emptyList()
+        if (!source.exists()) return null
         val domain = if (prefix == "gizu-operations") "gizu-stored-operations" else prefix
         val clear =
           CryptoEnvelope.decrypt(
@@ -836,13 +918,42 @@ internal suspend fun reconcileRecoveredHistory(context: Context, store: WalletSt
         try {
           val root = JSONObject(String(clear, Charsets.UTF_8))
           check(root.getString("walletId") == record.id)
-          val values =
-            root.getJSONArray(if (prefix == "gizu-earn-deposit") "journeys" else "operations")
-          return (0 until values.length()).map(values::getJSONObject)
+          return root
         } finally {
           clear.fill(0)
         }
       }
+      fun rows(prefix: String) =
+        recoveredRoot(prefix)
+          ?.getJSONArray(if (prefix == "gizu-earn-deposit") "journeys" else "operations")
+          ?.objects()
+          .orEmpty()
+      val vaultCycles = JSONArray(record.earnCycles).objects().filter { it.has("vaultRef") }
+      if (vaultCycles.isNotEmpty()) {
+        // Legacy reconciliation cannot attest uncertain descriptor-bound children or absent
+        // journals.
+        val parents = rows("gizu-earn-deposit").associateBy { it.getString("journeyId") }
+        for (cycle in vaultCycles) {
+          val parent = parents[cycle.getString("depositJourneyId")] ?: return@use false
+          if (
+            !historicalVaultJourney(parent) ||
+              parent.getString("generation") != cycle.getString("walletGeneration") ||
+              !nativeJsonEqual(parent.get("vaultRef"), cycle.get("vaultRef")) ||
+              !nativeJsonEqual(parent.get("descriptor"), cycle.get("descriptor")) ||
+              parent.optString("phase") !in setOf("invested", "cancelled")
+          )
+            return@use false
+        }
+      }
+      val selections = recoveredRoot("gizu-earn-withdrawal")?.optJSONObject("vaultSelections")
+      if (
+        selections != null &&
+          selections.keys().asSequence().any {
+            selections.getJSONObject(it).getJSONObject("snapshot").getString("phase") !in
+              setOf("completed", "cancelled")
+          }
+      )
+        return@use false
       val quotes = EarnQuoteJournal(file("gizu-earn-quotes"), { key }, record.id, record.journalId)
       if (file("gizu-operations").exists()) {
         val journal = operationJournal(context, record)

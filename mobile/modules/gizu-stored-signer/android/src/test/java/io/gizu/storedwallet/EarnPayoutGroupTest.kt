@@ -638,6 +638,90 @@ class EarnPayoutGroupTest {
   }
 
   @Test
+  fun groupSelectorSubmitsEachDurableSiblingOnceBeforeGasAndPreservesEvidenceOnRestart(): Unit =
+    runBlocking {
+      val file = File()
+      val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+      fun journal() = EarnPayoutJournal(file, { key }, "wallet", "generation")
+      val fixture = children()
+      val ids =
+        fixture.mapIndexed { i, row ->
+          journal()
+            .create(
+              row.getJSONObject("proposal"),
+              row.getString("preparedText"),
+              "nonce$i",
+              hash("a"),
+              hash("b"),
+            )
+            .getString("operationId")
+        }
+      fun child(id: String, engine: String, status: String) =
+        JSONObject().put("childId", id).put("engine", engine).put("status", status)
+      fun next(approved: Boolean): uniffi.gizu_stored_signer_core.EarnNextAction {
+        val observed =
+          ids.map { id ->
+            val op = journal().get(id)
+            val status =
+              when (op.getString("status")) {
+                "planned" -> "prepared"
+                "submissionUnknown" -> "uncertain"
+                "submitted" -> "submitted"
+                "paid" -> {
+                  check(op.has("groupId"))
+                  "complete"
+                }
+                else -> error("Unexpected payout")
+              }
+            child(id, "private-payout", status)
+          }
+        return vaultDepositNextAction(
+          listOf(
+            child("funding", "source-funding", "complete"),
+            child("credit", "private-credit", "complete"),
+          ) + observed + child("gas", "gas-bootstrap", "prepared"),
+          true,
+          approved,
+        )
+      }
+      for ((i, id) in ids.withIndex()) {
+        val selected = next(true) as uniffi.gizu_stored_signer_core.EarnNextAction.RunPrepared
+        assertEquals(id, selected.childId)
+        journal()
+          .saveSigned(id, "invest:0", 1, fixture[i].getString("signedData"), "review", hash("c"))
+        val signed = journal().get(id)
+        journal().update(id, "invest:0", signed.getInt("revision")) {
+          it.put("status", "submitted")
+        }
+        assertThrows(IllegalStateException::class.java) {
+          journal().saveSigned(id, "invest:0", 1, "second", "review", hash("c"))
+        }
+        if (i < ids.lastIndex) {
+          val readOnly = next(false)
+          assertTrue(
+            readOnly is uniffi.gizu_stored_signer_core.EarnNextAction.Reconcile ||
+              readOnly is uniffi.gizu_stored_signer_core.EarnNextAction.RunPrepared
+          )
+          assertEquals(i + 1, journal().all().count { it.has("signedData") })
+        }
+      }
+      assertTrue(next(true) is uniffi.gizu_stored_signer_core.EarnNextAction.Reconcile)
+      val rows = ids.map { journal().get(it) }
+      val target = group()
+      val result = gateway(Rpc(listOf(log("1", "321", 0)))).status(target, rows, JSONObject())
+      assertEquals("paid", result.getString("status"))
+      journal().saveGroup(target, rows, result)
+      assertEquals(
+        "gas",
+        (next(true) as uniffi.gizu_stored_signer_core.EarnNextAction.RunPrepared).childId,
+      )
+      assertEquals(
+        fixture.map { it.getString("signedData") },
+        ids.map { journal().get(it).getString("signedData") },
+      )
+    }
+
+  @Test
   fun atomicGroupWriteSurvivesFailureRestartAndFreezesProofAgainstLaterGifts() {
     val file = File()
     val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -711,5 +795,66 @@ class EarnPayoutGroupTest {
       )
     }
     assertArrayEquals(old, file.read())
+  }
+
+  @Test
+  fun splitGroupPreservesBothSignedSiblingsAcrossRestartAndCreditsThemAtomically() {
+    val file = File()
+    val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    fun journal() = EarnPayoutJournal(file, { key }, "wallet", "generation")
+    val original = children().first()
+    val ref =
+      JSONObject().put("vaultId", "v").put("descriptorHash", hash("2")).put("registryRevision", "1")
+    val common =
+      JSONObject()
+        .put("walletGeneration", "generation")
+        .put("intentId", "intent")
+        .put("vaultRef", ref)
+        .put("journeyId", "journey")
+        .put("cycleIndex", 0)
+        .put("investmentSlot", 0)
+        .put("operationId", "source0")
+        .put("revision", 1)
+    val ids = mutableListOf<String>()
+    for ((i, purpose) in listOf("gas-reserve", "vault-underlying").withIndex()) {
+      val spec =
+        JSONObject()
+          .put("purpose", purpose)
+          .put("distributionBudgetAtoms", "100")
+          .put("slotGasInputUsdcAtoms", "20")
+      val proposal =
+        JSONObject(original.getJSONObject("proposal").toString()).put("suballocation", spec)
+      val id = "child_" + i
+      journal()
+        .create(
+          proposal,
+          original.getString("preparedText"),
+          "nonce$i",
+          hash("a"),
+          hash("b"),
+          vaultScope = JSONObject(common.toString()).put("suballocation", spec),
+          manifestChildId = id,
+        )
+      journal().saveSigned(id, "invest:0", 1, original.getString("signedData"), "review", hash("c"))
+      ids += id
+    }
+    fun receipt(d: String) =
+      JSONObject()
+        .put("transactionHash", hash(d))
+        .put("receivedAtoms", "8")
+        .put("kind", "direct-native")
+    assertThrows(IllegalStateException::class.java) {
+      journal().saveSplitGroup("journey", ref, ids.associateWith { receipt("1") })
+    }
+    check(ids.all { journal().get(it).getString("status") != "paid" })
+    val proofs = mapOf(ids[0] to receipt("1"), ids[1] to receipt("2"))
+    journal().saveSplitGroup("journey", ref, proofs)
+    journal().saveSplitGroup("journey", ref, proofs)
+    check(
+      ids.all {
+        journal().get(it).getString("status") == "paid" &&
+          journal().get(it).getString("signedData") == original.getString("signedData")
+      }
+    )
   }
 }

@@ -1,3 +1,8 @@
+import {
+  providerAssetById,
+  type ConfiguredAsset,
+} from "../earn/vault-provider-assets.ts";
+import type { VaultRefV1 } from "../../domain/earn-vaults.ts";
 import { createHmac } from "node:crypto";
 import { InfrastructureError } from "../../domain/errors/infrastructure-error.ts";
 import type {
@@ -18,6 +23,23 @@ import {
 import { auroraApi } from "./http.ts";
 import type { SettlementExpectation } from "./settlement.ts";
 
+export type VaultMinimumScope = {
+  version: number;
+  vault: VaultRefV1;
+  exitTransactionHash: string;
+  exitUserOperationHash?: string;
+  returnUserOperationHash?: string;
+  operationId: string;
+  revision: number;
+  sourceOwner: string;
+  confidentialAccount: string;
+  depositAddress: string;
+  originAsset: string;
+  privateAssetId: string;
+  amountAtoms: string;
+  minimumCreditAtoms: string;
+  returnTransactionHash: string;
+};
 export type MinimumReturnOrigin = {
   confirm(
     expected: SettlementExpectation,
@@ -29,6 +51,7 @@ export type MinimumReturnOrigin = {
   ): Promise<void>;
 };
 type Options = {
+  providerAssets?: readonly ConfiguredAsset[];
   key?: string;
   recoveryKey?: string;
   store?: MinimumReturnStore;
@@ -161,6 +184,19 @@ export class MinimumReturnVerifier {
   private validate(expected: SettlementExpectation) {
     const addr = (value: string) =>
       /^0x[0-9a-f]{40}$/i.test(value) && !/^0x0{40}$/i.test(value);
+    const supportedOrigin =
+      expected.vaultQuoteVersion === 3
+        ? (expected.transferNonce !== undefined ||
+            expected.sponsoredTransfer !== undefined) &&
+          providerAssetById(
+            expected.originAsset,
+            this.options.providerAssets,
+          ) !== undefined
+        : [
+            robinhoodUsdgAssetId,
+            ethereumUsdcAssetId,
+            "nep141:eth.omft.near",
+          ].includes(expected.originAsset);
     if (
       !/^[-a-zA-Z0-9_]{1,128}$/.test(expected.operationId) ||
       !Number.isSafeInteger(expected.revision) ||
@@ -180,11 +216,7 @@ export class MinimumReturnVerifier {
       !positive(expected.amountAtoms) ||
       !positive(expected.minimumCreditAtoms) ||
       !/^0x[0-9a-f]{64}$/i.test(expected.transactionHash) ||
-      ![
-        robinhoodUsdgAssetId,
-        ethereumUsdcAssetId,
-        "nep141:eth.omft.near",
-      ].includes(expected.originAsset) ||
+      !supportedOrigin ||
       expected.settlementEnvelope !== undefined
     )
       throw Error("Invalid return expectation");
@@ -196,8 +228,14 @@ export class MinimumReturnVerifier {
       this.recovery.open("private-balance", expected.baselineEnvelope),
     );
     const quote = record(
-      record(this.recovery.open("native-quote", expected.quoteEnvelope))
-        .settlement,
+      record(
+        this.recovery.open(
+          expected.vaultQuoteVersion === 3
+            ? "vault-native-quote-v3"
+            : "native-quote",
+          expected.quoteEnvelope,
+        ),
+      ).settlement,
     );
     if (
       !same(baseline.confidentialAddress, signer) ||
@@ -211,9 +249,16 @@ export class MinimumReturnVerifier {
         !sequence(baseline.observationSequence))
     )
       throw Error("Invalid baseline");
-    const chainId = expected.originAsset === robinhoodUsdgAssetId ? 4663 : 1;
-    const token =
-      chainId === 4663
+    const route =
+      expected.vaultQuoteVersion === 3
+        ? providerAssetById(expected.originAsset, this.options.providerAssets)
+        : undefined;
+    const chainId =
+      route?.chainId ??
+      (expected.originAsset === robinhoodUsdgAssetId ? 4663 : 1);
+    const token = route
+      ? route.token
+      : chainId === 4663
         ? "0x5fc5360d0400a0fd4f2af552add042d716f1d168"
         : expected.originAsset === ethereumUsdcAssetId
           ? "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
@@ -260,6 +305,7 @@ export class MinimumReturnVerifier {
     expected: SettlementExpectation,
     signer: string,
     receipt?: MinimumReturnReceipt,
+    verifiedVaultScope?: VaultMinimumScope,
   ) {
     const base = {
       operationId: expected.operationId,
@@ -290,6 +336,7 @@ export class MinimumReturnVerifier {
       observedAtMs: receipt.observedAtMs,
       minimumReturnEnvelope: this.recovery.seal("minimum-return", {
         binding: this.binding(expected),
+        ...(verifiedVaultScope ? { vaultScope: verifiedVaultScope } : {}),
         verifiedMinimumAtoms: receipt.minimumAtoms,
         observedAtMs: receipt.observedAtMs,
         verification: "minimum-return-v1",
@@ -317,10 +364,20 @@ export class MinimumReturnVerifier {
   async minimumReturn(
     auth: ReadAuthentication,
     expected: SettlementExpectation,
+    verifiedVaultScope?: VaultMinimumScope,
+    claimVerifiedOrigin?: () => Promise<void>,
   ) {
     this.configured();
     let signer: string;
     try {
+      if (
+        expected.vaultQuoteVersion === 3 &&
+        (!verifiedVaultScope ||
+          (expected.transferNonce === undefined &&
+            !expected.sponsoredTransfer) ||
+          !providerAssetById(expected.originAsset, this.options.providerAssets))
+      )
+        throw Error("Missing v3 return scope");
       this.validate(expected);
       signer = await authenticateEarnRead(auth, this.now);
       if (!same(signer, expected.confidentialAccount))
@@ -339,14 +396,19 @@ export class MinimumReturnVerifier {
           expected.originAsset,
           expected.depositAddress.toLowerCase(),
         ]),
-        commitment: this.digest("binding", this.binding(expected)),
+        commitment: verifiedVaultScope
+          ? this.digest("vault-binding-v3", [
+              this.binding(expected),
+              verifiedVaultScope,
+            ])
+          : this.digest("binding", this.binding(expected)),
       };
       const existing = await this.durable((store) =>
         store.receipt(identity.routeKey),
       );
       if (existing) {
         this.checkReceipt(existing, identity, expected.minimumCreditAtoms);
-        return this.proof(expected, signer, existing);
+        return this.proof(expected, signer, existing, verifiedVaultScope);
       }
       const { baseline, quote } = this.saved(expected, signer);
       const expectedSequence = baseline.observationSequence ?? "0";
@@ -363,6 +425,7 @@ export class MinimumReturnVerifier {
         expiresAt: quote.expiresAt as number,
         baselineTimestampMs: baseline.timestampMs as number,
       });
+      if (claimVerifiedOrigin) await claimVerifiedOrigin();
       const route = await auroraApi(
         this.options.key!,
         this.fetcher,
@@ -401,7 +464,7 @@ export class MinimumReturnVerifier {
       );
       if (!finished) conflict();
       this.checkReceipt(finished, identity, expected.minimumCreditAtoms);
-      return this.proof(expected, signer, finished);
+      return this.proof(expected, signer, finished, verifiedVaultScope);
     } catch (error) {
       if (error instanceof InfrastructureError) throw error;
       throw new InfrastructureError(

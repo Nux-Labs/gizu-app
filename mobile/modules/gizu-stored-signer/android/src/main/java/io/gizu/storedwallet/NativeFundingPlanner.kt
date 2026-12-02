@@ -24,15 +24,31 @@ internal class NativeFundingPlanner(
     feature: String = "earn",
     depositBudgetAtoms: String = budgetAtoms,
     allowedSourceChainIds: Set<Int>? = null,
+    vaultJourney: JSONObject? = null,
   ): Map<String, Any?> {
     require(feature in setOf("swap", "earn"))
     require(budgetAtoms.matches(Regex("[1-9][0-9]{0,19}")))
     check(record.verified && !record.earnRecoveryRequired)
     if (feature == "earn") {
       requireDistributionBudget(record, depositBudgetAtoms)
-      requireSponsoredWallet(record, record.id)
+      val existing =
+        if (vaultJourney == null) {
+          requireSponsoredWallet(record, record.id)
+          earnSponsoredJournal(context, record).all()
+        } else {
+          val cycle = checkNotNull(savedEarnCycle(record))
+          check(
+            record.journalId == vaultJourney.getString("generation") &&
+              record.id == vaultJourney.getString("walletId") &&
+              record.earnCycleIndex == vaultJourney.getInt("cycleIndex") &&
+              nativeJsonEqual(cycle.get("vaultRef"), vaultJourney.get("vaultRef")) &&
+              cycle.getString("depositJourneyId") == vaultJourney.getString("journeyId") &&
+              !record.discoveryRecoveryRequired
+          )
+          scopedSponsoredJournal(context, record, null).allSourceRows()
+        }
       val funded =
-        currentCycleRows(record, earnSponsoredJournal(context, record).all()).any {
+        currentCycleRows(record, existing).any {
           it.getJSONObject("proposal").getString("kind") == "sourceFunding" &&
             (it.sponsoredSpendSaved() || it.sponsoredBlocked())
         }
@@ -86,6 +102,7 @@ internal class NativeFundingPlanner(
           )
           .map { (it["accountIndex"] as Number).toInt() } + indices)
         .distinct()
+        .filter { vaultJourney == null || it == 1 }
     val sources = JSONArray()
     var available = BigInteger.ZERO
     val recipient =

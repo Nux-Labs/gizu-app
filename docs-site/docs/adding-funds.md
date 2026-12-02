@@ -16,12 +16,12 @@ Gizu runs on **USDC**. Add it once, and you can invest it on any supported chain
 
 The balance shows up in Gizu once the transfer confirms.
 
-| Network | Token | Notes |
-|---|---|---|
-| Monad | USDC | Default network |
-| Base | USDC | |
-| Arbitrum | USDC | Native USDC, not USDC.e |
-| Avalanche C-Chain | USDC | Native USDC, not USDC.e |
+| Network           | Token | Notes                   |
+| ----------------- | ----- | ----------------------- |
+| Monad             | USDC  | Default network         |
+| Base              | USDC  |                         |
+| Arbitrum          | USDC  | Native USDC, not USDC.e |
+| Avalanche C-Chain | USDC  | Native USDC, not USDC.e |
 
 Contract addresses are on [Networks & contracts](./supported-networks.mdx#funding-usdc).
 

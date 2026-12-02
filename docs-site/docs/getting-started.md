@@ -10,10 +10,10 @@ Gizu is in early access. Request an invitation, install the test build, then cre
 
 ## Requirements
 
-| | Minimum |
-|---|---|
-| iPhone | iOS 18 or later |
-| Android | Android 9 (API 28) or later |
+|         | Minimum                                                                                |
+| ------- | -------------------------------------------------------------------------------------- |
+| iPhone  | iOS 18 or later                                                                        |
+| Android | Android 9 (API 28) or later                                                            |
 | Passkey | A passkey provider with PRF support. iCloud Keychain and Google Password Manager work. |
 
 ## 1. Request access

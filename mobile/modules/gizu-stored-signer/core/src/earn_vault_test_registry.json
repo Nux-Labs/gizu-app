@@ -47,13 +47,7 @@
         "executionPolicyId": "base-erc4626",
         "chainId": 8453,
         "family": "erc4626",
-        "actions": [
-          "deposit",
-          "withdraw",
-          "private-payout",
-          "private-return",
-          "gas-bootstrap"
-        ]
+        "actions": ["deposit", "withdraw", "private-payout", "private-return", "gas-bootstrap"]
       }
     ]
   },

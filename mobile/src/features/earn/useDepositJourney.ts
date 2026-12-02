@@ -6,7 +6,7 @@ import {
   type DepositPauseCode,
   type DepositSnapshot,
 } from "@/domain/earn/depositJourney";
-import type { EarnProfileId } from "@/domain/earn/types";
+import { earnDepositTargetKey, type EarnDepositTarget } from "@/domain/earn/vaults";
 import { useFundingWallet } from "@/features/wallet/WalletProvider";
 import { useEarn } from "./EarnProvider";
 import { formatUsdc } from "@/domain/wallet/amounts";
@@ -39,7 +39,13 @@ export function depositBudgetAtoms(text: string): string | null {
   return atoms > 10000n ? atoms.toString() : null;
 }
 const running = ["authorizing", "funding", "settlingCredit", "payouts", "depositing"];
-export function useDepositJourney(profileId: EarnProfileId, savedJourneyId?: string) {
+export function useDepositJourney(target: EarnDepositTarget, savedJourneyId?: string) {
+  const profileId = earnDepositTargetKey(target);
+  const descriptorHash = typeof target === "string" ? null : target.vault.descriptorHash;
+  const currentTarget = useRef(target);
+  useLayoutEffect(() => {
+    currentTarget.current = target;
+  }, [target]);
   const isFocused = useIsFocused();
   const wallet = useFundingWallet(),
     { depositJourney: service } = useEarn();
@@ -93,18 +99,30 @@ export function useDepositJourney(profileId: EarnProfileId, savedJourneyId?: str
   useLayoutEffect(() => {
     focused.current = isFocused;
   }, [isFocused]);
+  const remember = useCallback(
+    (next: DepositSnapshot) => {
+      if (
+        next.profileId !== profileId ||
+        (descriptorHash !== null && next.vault?.descriptorHash !== descriptorHash)
+      )
+        throw new Error("The saved deposit belongs to a different vault.");
+      if (saved.current?.journeyId === next.journeyId && saved.current.revision > next.revision)
+        return saved.current;
+      saved.current = next;
+      return next;
+    },
+    [profileId, descriptorHash],
+  );
   const accept = useCallback(
     (next: DepositSnapshot) => {
-      if (next.profileId !== profileId)
-        throw new Error("The saved deposit belongs to a different vault.");
-      saved.current = next;
+      if (remember(next) !== next) return;
       if (next.distribution) setAmountText(formatUsdc(next.budgetAtoms));
       if (next.phase === "review") setClock(Date.now());
       setSnapshot((old) =>
         old && old.journeyId === next.journeyId && old.revision > next.revision ? old : next,
       );
     },
-    [profileId],
+    [remember],
   );
   const revoke = useCallback(() => {
     const row = saved.current,
@@ -159,15 +177,16 @@ export function useDepositJourney(profileId: EarnProfileId, savedJourneyId?: str
         setLoading(true);
         setAuthorizing(false);
         setPreparingReview(false);
-        return service.available();
+        return service.available(currentTarget.current);
       })
       .then(async (enabled) => {
         if (!mounted.current || attempt !== request.current) return;
         setAvailable(enabled);
-        if (enabled) {
+        const readable = enabled || (await service.readable?.(currentTarget.current)) === true;
+        if (readable) {
           const next = savedJourneyId
             ? await service.status(owner, savedJourneyId)
-            : await service.pending(owner, profileId);
+            : await service.pending(owner, currentTarget.current);
           if (mounted.current && attempt === request.current) {
             if (next) {
               if (!savedJourneyId) setAmountText(formatUsdc(next.budgetAtoms));
@@ -203,7 +222,7 @@ export function useDepositJourney(profileId: EarnProfileId, savedJourneyId?: str
       subscription.remove();
       revoke();
     };
-  }, [service, owner, savedJourneyId, accept, revoke, profileId, lookupAttempt]);
+  }, [service, owner, savedJourneyId, accept, revoke, profileId, descriptorHash, lookupAttempt]);
   useEffect(() => {
     if (!isFocused) {
       ++request.current;
@@ -302,11 +321,13 @@ export function useDepositJourney(profileId: EarnProfileId, savedJourneyId?: str
         void service.cancel(owner, next.journeyId, next.revision).catch(() => undefined);
         return;
       }
-      saved.current = next;
-      if (mounted.current && foreground.current && isFocused && attempt === request.current)
-        accept(next);
-      else if (!mounted.current || !foreground.current || !focused.current)
-        void service.cancel(owner, next.journeyId, next.revision).catch(() => undefined);
+      // Preserve the native draft identity even if the editable amount changed meanwhile.
+      const latest = remember(next);
+      if (mounted.current && foreground.current && focused.current && attempt === request.current)
+        accept(latest);
+      else if (!mounted.current || !foreground.current || !focused.current) {
+        void service.cancel(owner, latest.journeyId, latest.revision).catch(() => undefined);
+      }
     } catch (error) {
       if (mounted.current && attempt === request.current) {
         setMessage(
@@ -430,9 +451,10 @@ export function useDepositJourney(profileId: EarnProfileId, savedJourneyId?: str
       // Preparation can renew read-only authentication in system credential UI.
       // Native lifecycle guards still cancel real departures and device locks.
       ceremony.current = true;
+      const selectedTarget = currentTarget.current;
       try {
         await perform(
-          () => service.prepare(owner, profileId, atoms, saved.current?.journeyId),
+          () => service.prepare(owner, selectedTarget, atoms, saved.current?.journeyId),
           atoms,
         );
       } finally {

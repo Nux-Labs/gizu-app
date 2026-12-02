@@ -58,11 +58,18 @@ class GizuStoredSignerModule : Module() {
     observeDepositDepartures(checkNotNull(appContext.currentActivity ?: appContext.reactContext))
   }
   private var depositHost: EarnDepositHost? = null
+  private var activeVaultWithdrawal: Pair<String, Job>? = null
+  @Volatile private var vaultWithdrawalApprovalDigest: String? = null
+  @Volatile private var guardedDepositApproval: EarnVaultDepositBinding? = null
+  @Volatile private var guardedDepositTask: Job? = null
   private var openWithdrawal: OpenWithdrawalApproval? = null
   private var depositPreparingId: String? = null
   private var departureContext: Context? = null
   private val depositLifecycle = EarnDepositLifecycle {
     discoveryConsent.clear()
+    vaultWithdrawalApprovalDigest = null
+    guardedDepositApproval = null
+    guardedDepositTask?.cancel()
     depositHost?.revoke("approvalExpired")
     task?.cancel()
   }
@@ -307,7 +314,7 @@ class GizuStoredSignerModule : Module() {
       try {
         WalletRecoveryRuntime.initialize(activity!!.applicationContext)
         if (readOnly) requireVisible(activity) else requireForeground(activity)
-        check(depositHost?.busy != true) {
+        check(depositHost?.busy != true && guardedDepositTask?.isActive != true) {
           "A native deposit is running. Check its progress or stop its remaining approval first."
         }
         val result = session.run { block(activity, walletStore(activity.applicationContext)) }
@@ -462,6 +469,8 @@ class GizuStoredSignerModule : Module() {
           "earnSponsoredExecution" to eligible(appContext.currentActivity),
           "earnPrivatePayoutExecution" to eligible(appContext.currentActivity),
           "earnPrivateFundingVersion" to 2,
+          "earnVaultContractVersion" to 3,
+          "earnVaultPolicies" to emptyList<Map<String, Any>>(),
           "fundingContractVersion" to NATIVE_FUNDING_CONTRACT_VERSION,
           "fundingChainIds" to NATIVE_FUNDING_CHAIN_IDS,
           "fundingTransports" to NATIVE_FUNDING_TRANSPORTS,
@@ -573,6 +582,253 @@ class GizuStoredSignerModule : Module() {
         }
       }
     }
+    AsyncFunction("readVaultWithdrawalBalances") {
+      walletId: String,
+      vault: Map<String, Any?>,
+      promise: Promise ->
+      runCeremony(promise, readOnly = true) { activity, store ->
+        store.load().use { record ->
+          check(record.verified && record.id == walletId && !record.earnRecoveryRequired)
+          val ref = JSONObject(vault)
+          val positions =
+            EarnVaultWithdrawalV3()
+              .positions(
+                record,
+                earnDepositJournal(activity, record).all(),
+                ref,
+                readEarnInvestmentPositions(activity, record, walletId),
+              )
+          mapOf(
+            "earnContractVersion" to 3,
+            "vault" to vault,
+            "positions" to
+              positions.map { position ->
+                depositJsonMap(
+                  JSONObject().also { out ->
+                    for (key in
+                      listOf(
+                        "intentId",
+                        "cycleIndex",
+                        "investmentSlot",
+                        "walletGeneration",
+                        "assetsAtoms",
+                        "capacitySharesAtoms",
+                        "vault",
+                      )) {
+                      if (position.has(key)) out.put(key, position.get(key))
+                    }
+                  }
+                )
+              },
+          )
+        }
+      }
+    }
+    AsyncFunction("prepareVaultWithdrawalV3") {
+      walletId: String,
+      request: Map<String, Any?>,
+      promise: Promise ->
+      runCeremony(promise) { activity, store ->
+        store.load().use { record ->
+          check(
+            record.id == walletId &&
+              record.verified &&
+              !record.earnRecoveryRequired &&
+              !record.discoveryRecoveryRequired
+          )
+          assertCashoutInactive(activity, record, deposit = true)
+          depositJsonMap(
+            EarnVaultWithdrawalV3()
+              .prepare(
+                record,
+                earnDepositJournal(activity, record).all(),
+                JSONObject(request),
+                vaultSelectionJournal(activity, record),
+                readEarnInvestmentPositions(activity, record, walletId),
+              )
+          )
+        }
+      }
+    }
+    AsyncFunction("findVaultWithdrawalV3") { walletId: String, vaultId: String, promise: Promise ->
+      runCeremony(promise, readOnly = true) { activity, store ->
+        store.load().use { record ->
+          check(record.id == walletId)
+          vaultSelectionJournal(activity, record).findVaultSelection(vaultId)?.let(::depositJsonMap)
+        }
+      }
+    }
+    AsyncFunction("statusVaultWithdrawalV3") { walletId: String, id: String, promise: Promise ->
+      runCeremony(promise, readOnly = true) { activity, store ->
+        store.load().use { record ->
+          check(record.id == walletId)
+          depositJsonMap(
+            EarnVaultWithdrawalV3().observe(
+              activity,
+              store,
+              vaultSelectionJournal(activity, record),
+              id,
+            ) { r ->
+              requirePrivateReadPermission(activity, r)
+            }
+          )
+        }
+      }
+    }
+    AsyncFunction("cancelVaultWithdrawalV3") {
+      walletId: String,
+      id: String,
+      revision: Int,
+      promise: Promise ->
+      scope.launch {
+        try {
+          val context = checkNotNull(appContext.reactContext)
+          val saved =
+            walletStore(context).load().use { record ->
+              check(record.id == walletId)
+              vaultSelectionJournal(context, record).vaultSelection(id, revision)
+            }
+          vaultWithdrawalApprovalDigest = null
+          activeVaultWithdrawal?.takeIf { it.first == id }?.second?.cancel()
+          promise.resolve(depositJsonMap(saved))
+        } catch (_: Exception) {
+          promise.reject(
+            "WITHDRAWAL_CANCEL_UNAVAILABLE",
+            "Check saved withdrawal progress before retrying.",
+            null,
+          )
+        }
+      }
+    }
+    for (method in listOf("confirmVaultWithdrawalV3", "resumeVaultWithdrawalV3")) {
+      AsyncFunction(method) { walletId: String, id: String, revision: Int, promise: Promise ->
+        runCeremony(promise) { activity, store ->
+          val journal =
+            store.load().use { record ->
+              check(record.id == walletId && !record.discoveryRecoveryRequired)
+              assertCashoutInactive(activity, record, deposit = true)
+              vaultSelectionJournal(activity, record)
+            }
+          ensurePrivateReadPermission(activity, store, walletId)
+          activeVaultWithdrawal = id to checkNotNull(currentCoroutineContext()[Job])
+          try {
+            val result =
+              EarnVaultWithdrawalV3().advance(
+                activity,
+                store,
+                journal,
+                id,
+                revision,
+                method == "resumeVaultWithdrawalV3",
+                readAuthority = { r -> requirePrivateReadPermission(activity, r) },
+              ) { row ->
+                requireForeground(activity)
+                val digest = guardedWithdrawalApprovalDigest(row)
+                val credential =
+                  store.load().use { record ->
+                    check(
+                      record.verified &&
+                        record.id == walletId &&
+                        record.journalId == journal.generation &&
+                        !record.earnRecoveryRequired &&
+                        !record.discoveryRecoveryRequired
+                    )
+                    record.credential
+                  }
+                if (vaultWithdrawalApprovalDigest != digest) {
+                  confirm(
+                    activity,
+                    "Review vault withdrawal and private return",
+                    guardedWithdrawalReview(row),
+                    fullReview = true,
+                  )
+                  withProviderUi(activity) {
+                    PasskeyGate(activity)
+                      .authorize(credential, walletId, "earn-vault-withdraw:v3:$id:$digest")
+                  }
+                  currentCoroutineContext().ensureActive()
+                  requireForeground(activity)
+                  check(System.currentTimeMillis() < withdrawalReviewDeadline(row))
+                  vaultWithdrawalApprovalDigest = digest
+                }
+              }
+            if (result.getString("phase") in setOf("completed", "paused"))
+              vaultWithdrawalApprovalDigest = null
+            depositJsonMap(result)
+          } finally {
+            activeVaultWithdrawal = null
+          }
+        }
+      }
+    }
+    AsyncFunction("prepareEarnDepositV3") {
+      walletId: String,
+      vault: Map<String, Any?>,
+      budgetAtoms: String,
+      draftId: String?,
+      promise: Promise ->
+      runCeremony(promise, timeoutMs = 180000L) { activity, store ->
+        depositAtoms(budgetAtoms, true)
+        val ref = JSONObject(vault)
+        val (generation, pending) =
+          store.load().use { record ->
+            check(
+              record.verified &&
+                record.id == walletId &&
+                !record.earnRecoveryRequired &&
+                !record.discoveryRecoveryRequired
+            )
+            assertCashoutInactive(activity, record, deposit = true)
+            record.journalId to
+              earnDepositJournal(activity, record)
+                .pendingVaultSnapshot(record, ref.getString("vaultId"))
+          }
+        if (pending != null) {
+          check(
+            pending["budgetAtoms"] == budgetAtoms &&
+              nativeJsonEqual(JSONObject(pending).get("vault"), ref)
+          )
+          check(draftId == null || draftId == pending["journeyId"])
+          if (pending["phase"] != "draft") return@runCeremony pending
+        }
+        val admitted = EarnDepositPreparer.admitVault(ref)
+        ensurePrivateReadPermission(activity, store, walletId)
+        withContext(Dispatchers.IO) { WalletRecoveryRuntime.beforeFreshFunding(activity, walletId) }
+        val id =
+          draftId
+            ?: pending?.get("journeyId") as? String
+            ?: "deposit_" + java.util.UUID.randomUUID().toString().replace("-", "")
+        store.load().use { record ->
+          check(record.id == walletId && record.journalId == generation)
+          store.reserveEarnVaultCycle(record, admitted.registry, ref.toString(), id, budgetAtoms)
+        }
+        store.load().use { record ->
+          check(record.id == walletId && record.journalId == generation)
+          val journal = earnDepositJournal(activity, record)
+          val row = journal.loadVaultDraft(record, admitted.registry)
+          check(row.getString("journeyId") == id)
+          if (row.getString("phase") == "draft") {
+            val policy = admitted.policy
+            policy.prepareReview(
+              activity,
+              { requirePrivateReadPermission(activity, record) },
+              record,
+              journal,
+              id,
+            )
+          }
+          journal.publicSnapshot(id)
+        }
+      }
+    }
+    AsyncFunction("findEarnDepositV3") { walletId: String, vaultId: String, promise: Promise ->
+      runCeremony(promise, readOnly = true) { activity, store ->
+        store.load().use { record ->
+          check(record.id == walletId)
+          earnDepositJournal(activity, record).pendingVaultSnapshot(record, vaultId)
+        }
+      }
+    }
     AsyncFunction("prepareEarnDeposit") {
       walletId: String,
       profile: String,
@@ -632,6 +888,7 @@ class GizuStoredSignerModule : Module() {
           val context = activity.applicationContext
           val journal = earnDepositJournal(context, record)
           val row = journal.get(draftId)
+          requireLegacyDeposit(row)
           check(
             row.getJSONObject("children").length() == 0 && row.getString("phase") != "invested"
           ) {
@@ -664,6 +921,12 @@ class GizuStoredSignerModule : Module() {
       // Wait for a read-only status reconciliation instead of rejecting the user's action.
       runCeremony(promise, wait = true) { activity, store ->
         store.load().use { assertCashoutInactive(activity, it, deposit = true) }
+        if (
+          store.load().use {
+            earnDepositJournal(activity, it).get(id).optInt("earnContractVersion") == 3
+          }
+        )
+          return@runCeremony confirmGuardedDeposit(activity, store, walletId, id, revision)
         val host = makeDepositHost(activity, store, walletId, id)
         depositHost = host
         host.confirm(id, revision, false)
@@ -677,11 +940,19 @@ class GizuStoredSignerModule : Module() {
       // Wait for a read-only status reconciliation instead of rejecting the user's action.
       runCeremony(promise, wait = true) { activity, store ->
         store.load().use { assertCashoutInactive(activity, it, deposit = true) }
+        if (
+          store.load().use { record ->
+            check(record.id == walletId && record.verified)
+            earnDepositJournal(activity, record).get(id).optInt("earnContractVersion") == 3
+          }
+        )
+          return@runCeremony confirmGuardedDeposit(activity, store, walletId, id, revision)
         ensurePrivateReadPermission(activity, store, walletId)
         val row =
           store.load().use { record ->
             check(record.id == walletId && record.verified && !record.earnRecoveryRequired)
             earnDepositJournal(activity, record).recoverMissingReview(id).also {
+              requireLegacyDeposit(it)
               check(it.has("review")) { "Prepare a fresh deposit review before continuing." }
             }
           }
@@ -748,7 +1019,11 @@ class GizuStoredSignerModule : Module() {
             if (id == "current-deposit")
               store
                 .load()
-                .use { activeDepositDrafts(it, journal.all()) }
+                .use {
+                  activeDepositDrafts(it, journal.all()).filter { row ->
+                    row.optInt("earnContractVersion") != 3
+                  }
+                }
                 .maxByOrNull { it.getInt("cycleIndex") }
                 ?.getString("journeyId") ?: error("No saved deposit draft")
             else if (id.startsWith("intent:"))
@@ -757,7 +1032,9 @@ class GizuStoredSignerModule : Module() {
                 .single { it.getString("intentId") == id.removePrefix("intent:") }
                 .getString("journeyId")
             else id
-          if (depositHost?.busy == true) promise.resolve(depositHost!!.status(lookupId))
+          if (guardedDepositTask?.isActive == true)
+            promise.resolve(journal.publicSnapshot(lookupId))
+          else if (depositHost?.busy == true) promise.resolve(depositHost!!.status(lookupId))
           else {
             val row = journal.recoverMissingReview(lookupId)
             if (
@@ -768,11 +1045,34 @@ class GizuStoredSignerModule : Module() {
               try {
                 val matching =
                   store.load().use {
-                    it.earnCycleIndex == row.getInt("cycleIndex") && it.earnChain == 4663
+                    it.earnCycleIndex == row.getInt("cycleIndex") &&
+                      it.earnChain ==
+                        if (row.optInt("earnContractVersion") == 3) row.getInt("chainId") else 4663
                   }
-                if (matching)
-                  depositCoordinator(activity, store, journal, row.getInt("cycleIndex"))
-                    .reconcile(lookupId)
+                if (matching) {
+                  val coordinator =
+                    depositCoordinator(activity, store, journal, row.getInt("cycleIndex"))
+                  if (row.optInt("earnContractVersion") == 3) {
+                    val policy =
+                      EarnDepositPreparer.savedVaultPolicy(row) as? GuardedDepositNativePolicy
+                    if (policy != null && row.optString("pauseReason") != "recoveryRequired") {
+                      val observer =
+                        policy.driver(
+                          activity,
+                          store,
+                          EarnVaultDepositBinding.fromRow(row),
+                          { requirePrivateReadPermission(activity, it) },
+                          { error("Financial approval required") },
+                        )
+                      if (
+                        coordinator.advanceVaultJourney(lookupId, null, observer) ==
+                          EarnVaultProgress.WAITING_APPROVAL &&
+                          row.optString("pauseReason") != "approvalRequired"
+                      )
+                        journal.pause(lookupId, "approvalRequired")
+                    }
+                  } else coordinator.reconcile(lookupId)
+                }
               } finally {
                 ceremony.unlock()
               }
@@ -801,7 +1101,18 @@ class GizuStoredSignerModule : Module() {
               check(record.id == walletId && record.verified)
               earnDepositJournal(context, record)
             }
-          check(revision in 1..journal.get(id).getInt("revision"))
+          val saved = journal.get(id)
+          check(revision in 1..saved.getInt("revision"))
+          if (saved.optInt("earnContractVersion") == 3) {
+            check(revision == saved.getInt("revision"))
+            if (guardedDepositApproval?.journeyId == id) {
+              guardedDepositApproval = null
+              guardedDepositTask?.cancel()
+            }
+            journal.pause(id, "cancelled")
+            promise.resolve(journal.publicSnapshot(id))
+            return@launch
+          }
           if (depositPreparingId == id) task?.cancel()
           if (depositHost?.busy == true) depositHost!!.cancel(id, revision)
           else journal.pause(id, "cancelled")
@@ -2783,6 +3094,9 @@ class GizuStoredSignerModule : Module() {
       depositHost?.onBackground(awaitingProvider)
       if (!awaitingProvider) {
         openWithdrawal = null
+        vaultWithdrawalApprovalDigest = null
+        guardedDepositApproval = null
+        guardedDepositTask?.cancel()
         task?.cancel()
       }
     }
@@ -2795,6 +3109,7 @@ class GizuStoredSignerModule : Module() {
       departureContext = null
       depositHost?.close()
       openWithdrawal = null
+      vaultWithdrawalApprovalDigest = null
       task?.cancel()
       dialog?.dismiss()
       scope.cancel()
@@ -2828,6 +3143,159 @@ class GizuStoredSignerModule : Module() {
     )
   }
 
+  private suspend fun confirmGuardedDeposit(
+    activity: Activity,
+    store: WalletStore,
+    walletId: String,
+    id: String,
+    revision: Int,
+  ): Map<String, Any> {
+    observeDepositDepartures(activity)
+    check(guardedDepositTask?.isActive != true)
+    val journal =
+      store.load().use { r ->
+        check(
+          r.id == walletId && r.verified && !r.earnRecoveryRequired && !r.discoveryRecoveryRequired
+        )
+        earnDepositJournal(activity, r)
+      }
+    val row = journal.get(id)
+    check(row.getInt("revision") == revision)
+    val policy =
+      EarnDepositPreparer.savedVaultPolicy(row) as? GuardedDepositNativePolicy
+        ?: throw EarnGatewayFailure(
+          "EARN_VAULT_EXECUTOR_UNAVAILABLE",
+          "This vault has no qualified deposit executor.",
+        )
+    val binding = EarnVaultDepositBinding.fromRow(row)
+    val review = row.getJSONObject("review")
+    check(
+      row.optString("pauseReason") != "recoveryRequired" && row.getString("phase") != "invested"
+    )
+    val originalExpiry = review.getLong("expiresAtMs")
+    val renewal = System.currentTimeMillis() >= originalExpiry
+    val expiry = if (renewal) Math.addExact(System.currentTimeMillis(), 60000L) else originalExpiry
+    requireVaultReviewBounds(row, review)
+    store.selectEarnCycle(binding.cycle)
+    ensurePrivateReadPermission(activity, store, walletId)
+    val controller = depositCoordinator(activity, store, journal, binding.cycle)
+    fun read(r: WalletRecord) {
+      requirePrivateReadPermission(activity, r)
+    }
+    fun approved(current: EarnVaultDepositBinding) {
+      requireForeground(activity)
+      check(
+        guardedDepositApproval == current &&
+          System.currentTimeMillis() < expiry &&
+          guardedDepositTask?.isActive == true
+      )
+      val p = journal.get(id)
+      check(
+        p.optString("pauseReason") != "cancelled" && EarnVaultDepositBinding.fromRow(p) == binding
+      )
+    }
+    val driver = policy.driver(activity, store, binding, ::read, ::approved)
+    val description = buildString {
+      if (renewal)
+        appendLine(
+          "Approve the remaining unsigned steps. Previously signed transactions and the original distribution are preserved."
+        )
+      appendLine(
+        "Vault " +
+          row.getJSONObject("descriptor").getString("address") +
+          " on chain " +
+          binding.chainId
+      )
+      appendLine(
+        "Source budget " +
+          review.getString("sourceBudgetAtoms") +
+          " USDC atoms. Valid until " +
+          java.util.Date(expiry)
+      )
+      for (source in review.getJSONArray("sources").objects()) appendLine(
+        "Source " +
+          source.optString("address") +
+          " · budget " +
+          source.getString("budgetAtoms") +
+          " USDC atoms. Transfer " +
+          source.getString("amountAtoms") +
+          ", maximum source fee " +
+          source.getString("maximumFeeAtoms") +
+          ", retained " +
+          source.getString("retainedAtoms") +
+          ", minimum private credit " +
+          source.getString("minimumCreditAtoms") +
+          " USDC atoms."
+      )
+      val asset = row.getJSONObject("descriptor").getJSONObject("asset")
+      val gas = row.getJSONObject("gasAsset").getString("symbol")
+      for (p in review.getJSONArray("deposits").objects()) appendLine(
+        "Investment " +
+          p.getString("recipient") +
+          " · minimum " +
+          p.getString("minimumAssetsAtoms") +
+          " " +
+          asset.getString("symbol") +
+          " atoms and " +
+          p.getString("minimumSharesAtoms") +
+          " share atoms. Maximum gas " +
+          p.getString("maximumFeeAtoms") +
+          " " +
+          gas +
+          " atoms, reserve " +
+          p.getString("withdrawalReserveAtoms") +
+          " " +
+          gas +
+          " atoms."
+      )
+    }
+    confirm(activity, "Review vault deposit", description, fullReview = true)
+    val credential =
+      store.load().use { r ->
+        check(r.id == walletId && r.journalId == binding.generation)
+        r.credential
+      }
+    withProviderUi(activity) {
+      PasskeyGate(activity)
+        .authorize(credential, walletId, "earn-deposit:v3:$id:${binding.termsHash}:$expiry")
+    }
+    currentCoroutineContext().ensureActive()
+    requireForeground(activity)
+    check(journal.get(id).getInt("revision") == revision)
+    journal.update(id, revision) {
+      it.put("guardedApprovalExpiry", expiry)
+      if (it.getString("phase") == "paused") {
+        it.remove("pauseReason")
+        it.put("phase", "review")
+      }
+    }
+    guardedDepositApproval = binding
+    guardedDepositTask =
+      scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+        try {
+          while (System.currentTimeMillis() < expiry) {
+            when (controller.advanceVaultJourney(id, driver, driver)) {
+              EarnVaultProgress.ADVANCED -> kotlinx.coroutines.delay(1250)
+              else -> break
+            }
+          }
+          if (
+            System.currentTimeMillis() >= expiry && journal.get(id).getString("phase") != "invested"
+          )
+            journal.pause(id, "approvalRequired")
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          if (journal.get(id).getString("phase") != "invested")
+            journal.pause(id, "approvalRequired")
+        } finally {
+          if (guardedDepositApproval == binding) guardedDepositApproval = null
+        }
+      }
+    guardedDepositTask?.start()
+    return journal.publicSnapshot(id)
+  }
+
   private fun makeDepositHost(
     activity: Activity,
     store: WalletStore,
@@ -2837,8 +3305,14 @@ class GizuStoredSignerModule : Module() {
     observeDepositDepartures(activity)
     val journal =
       store.load().use { record ->
-        requireSponsoredWallet(record, walletId)
+        check(record.id == walletId && record.verified && !record.earnRecoveryRequired)
         val saved = earnDepositJournal(activity, record)
+        if (saved.get(id).optInt("earnContractVersion") == 3)
+          throw EarnGatewayFailure(
+            "EARN_VAULT_EXECUTOR_UNAVAILABLE",
+            "This Android build has no qualified vault approval adapter.",
+          )
+        requireSponsoredWallet(record, walletId)
         check(saved.get(id).getInt("cycleIndex") == record.earnCycleIndex)
         saved
       }
@@ -3478,6 +3952,9 @@ class GizuStoredSignerModule : Module() {
   }
 
   private fun cancelWalletWork() {
+    guardedDepositApproval = null
+    guardedDepositTask?.cancel()
+    vaultWithdrawalApprovalDigest = null
     openWithdrawal = null
     depositHost?.revoke("approvalExpired")
     scope.launch { task?.cancel() }

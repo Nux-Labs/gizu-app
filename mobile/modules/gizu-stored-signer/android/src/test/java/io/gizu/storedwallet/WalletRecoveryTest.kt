@@ -393,7 +393,7 @@ class WalletRecoveryTest {
       )
     val id = wallet().use { it.id }
     val partial = owner.discover(id, 0)
-    assertEquals(listOf(1, 4663), visited)
+    assertEquals(listOf(1, 4663, 143, 8453, 42161, 43114), visited)
     assertEquals(-1, partial["scannedThroughCycle"])
     assertEquals("paused", partial["phase"])
     failPrivate = false
@@ -401,7 +401,7 @@ class WalletRecoveryTest {
     val complete = owner.discover(id, 0)
     assertEquals(listOf(1), visited)
     assertEquals(0, complete["scannedThroughCycle"])
-    assertEquals(2, complete["discoveredWallets"])
+    assertEquals(6, complete["discoveredWallets"])
   }
 
   @Test
@@ -543,7 +543,7 @@ class WalletRecoveryTest {
     var result = owner.discover(id, 2)
     assertEquals("paused", result["phase"])
     assertEquals(0, result["scannedThroughCycle"])
-    assertEquals(2, result["discoveredWallets"])
+    assertEquals(6, result["discoveredWallets"])
     owner =
       engine(
         store,
@@ -557,8 +557,8 @@ class WalletRecoveryTest {
     owner.discover(id, 2)
     result = owner.discover(id, 2)
     assertEquals(2, result["scannedThroughCycle"])
-    assertEquals(6, result["discoveredWallets"])
-    assertEquals(6, visited.distinct().size)
+    assertEquals(18, result["discoveredWallets"])
+    assertEquals(18, visited.distinct().size)
     val entered = CompletableDeferred<Unit>()
     owner =
       engine(

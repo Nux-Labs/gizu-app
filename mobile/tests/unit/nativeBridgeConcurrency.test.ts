@@ -1,5 +1,7 @@
 import { Platform } from "react-native";
 import { requireOptionalNativeModule } from "expo";
+import { createEarnDepositService } from "@/services/earn/depositJourney";
+import { vaultDepositSnapshot } from "../support/vaultDeposit";
 import {
   getStoredSigner,
   getStoredSwapSigner,
@@ -17,6 +19,48 @@ afterEach(() => {
 const tick = async () => {
   for (let i = 0; i < 15; i++) await Promise.resolve();
 };
+test("iOS v3 admission is independent of the Android legacy prepare method", async () => {
+  Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
+  Object.defineProperty(Platform, "Version", { configurable: true, value: "18.0" });
+  const raw = vaultDepositSnapshot(1);
+  const native = {
+    getCapabilities: jest.fn().mockResolvedValue({
+      contractVersion: 1,
+      available: true,
+      earnVaultContractVersion: 3,
+      earnVaultPolicies: [
+        {
+          executionPolicyId: raw.descriptor.executionPolicyId,
+          chainId: 1,
+          family: "erc4626",
+          actions: ["deposit", "withdraw", "private-payout", "private-return", "gas-bootstrap"],
+        },
+      ],
+    }),
+    prepareEarnDepositV3: jest.fn(),
+    findEarnDepositV3: jest.fn(),
+    confirmEarnDeposit: jest.fn(),
+    getEarnDepositStatus: jest.fn().mockResolvedValue(raw),
+    resumeEarnDeposit: jest.fn().mockResolvedValue(raw),
+    cancelEarnDeposit: jest.fn(),
+  };
+  jest.mocked(requireOptionalNativeModule).mockReturnValue(native);
+  const bridge = getStoredEarnDepositSigner();
+  expect(bridge).not.toBeNull();
+  expect(await bridge!.supportsEarnVault!(raw.descriptor)).toBe(true);
+  expect(await bridge!.supportsEarnVault!({ ...raw.descriptor, chainId: 8453 })).toBe(false);
+  const service = createEarnDepositService(() => bridge);
+  expect(await service.available("ethereum-usdc")).toBe(false);
+  expect(
+    await service.readable!({ vault: raw.vault, descriptor: raw.descriptor, name: "Saved vault" }),
+  ).toBe(true);
+  await expect(bridge!.getEarnDepositStatus("wallet", raw.journeyId)).resolves.toMatchObject({
+    version: 3,
+  });
+  await expect(
+    bridge!.resumeEarnDeposit("wallet", raw.journeyId, raw.revision),
+  ).resolves.toMatchObject({ version: 3 });
+});
 test("cancelling a balance operation preserves reads while explicit wallet lock revokes them", () => {
   Object.defineProperty(Platform, "OS", { configurable: true, value: "android" });
   Object.defineProperty(Platform, "Version", { configurable: true, value: 35 });

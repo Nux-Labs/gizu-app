@@ -1,6 +1,18 @@
-import { fundingChain, type FundingChainId } from "../pimlico/funding-chains.ts";
+import type { ConfiguredAsset } from "./vault-provider-assets.ts";
+import { descriptorProviderAsset } from "./vault-provider-assets.ts";
+import {
+  earnChainSchema,
+  type VaultDescriptorV1,
+} from "../../domain/earn-vaults.ts";
+import {
+  fundingChain,
+  type FundingChainId,
+} from "../pimlico/funding-chains.ts";
 import { z } from "zod";
-import { OperationCoordinator, CoordinationError } from "./operation-coordinator.ts";
+import {
+  OperationCoordinator,
+  CoordinationError,
+} from "./operation-coordinator.ts";
 import { EarnRecoveryEnvelope } from "./recovery-envelope.ts";
 import { getAddress, keccak256, toHex, recoverTypedDataAddress } from "viem";
 import type { Address, Hex } from "viem";
@@ -56,7 +68,15 @@ const impl = "0xe6Cae83BdE06E4c305530e199D7217f42808555B";
 const native = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const ethAsset = "nep141:eth.omft.near";
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-import { parseAuroraFeeQualification, qualifyAuroraFees, hasAuroraProfileQualification, auroraFeeProofSchema, type AuroraFeeQualification, type AuroraFeeProof } from "./fee-policy.ts";
+import {
+  requireVaultFeeRoute,
+  parseAuroraFeeQualification,
+  qualifyAuroraFees,
+  hasAuroraProfileQualification,
+  auroraFeeProofSchema,
+  type AuroraFeeQualification,
+  type AuroraFeeProof,
+} from "./fee-policy.ts";
 export { parseAuroraFeeQualification } from "./fee-policy.ts";
 export type { AuroraFeeQualification } from "./fee-policy.ts";
 export const nativeQuoteInput = z
@@ -64,7 +84,14 @@ export const nativeQuoteInput = z
     operationId,
     revision,
     profileChainId: z.union([z.literal(1), z.literal(4663)]),
-    sourceChainId: z.union([z.literal(143), z.literal(8453), z.literal(42161), z.literal(43114)]).optional(),
+    sourceChainId: z
+      .union([
+        z.literal(143),
+        z.literal(8453),
+        z.literal(42161),
+        z.literal(43114),
+      ])
+      .optional(),
     sourceOwner: address,
     confidentialAccount: address,
     amountAtoms: decimal,
@@ -79,7 +106,14 @@ export const nativeQuoteBindingInput = z
     operationId,
     revision,
     quoteId: hash,
-    chainId: z.union([z.literal(1), z.literal(143), z.literal(4663), z.literal(8453), z.literal(42161), z.literal(43114)]),
+    chainId: z.union([
+      z.literal(1),
+      z.literal(143),
+      z.literal(4663),
+      z.literal(8453),
+      z.literal(42161),
+      z.literal(43114),
+    ]),
     token: address,
     amountAtoms: decimal,
     confidentialAccount: address,
@@ -116,6 +150,7 @@ export interface NativeSettlementQuote extends NativeVerifiedQuote {
 /** Fee admission binds observed route-specific service charges and the configured
  * zero Gizu/integrator fee. It does not infer collector ownership from a quote. */
 export interface NativeGatewayConfiguration {
+  providerAssets?: readonly ConfiguredAsset[];
   coordination?: OperationCoordinator;
   recoveryKey?: string;
   pimlicoApiKey?: string;
@@ -269,19 +304,44 @@ export class NativeGatewayError extends Error {
     super(code);
   }
 }
-const recoveredQuote = z.object({
-  operationId, revision, quoteId: hash.transform(v => v as Hex), recipient: address, amountAtoms: decimal,
-  chainId: z.union([z.literal(1),z.literal(143),z.literal(4663),z.literal(8453),z.literal(42161), z.literal(43114)]), token: address,
-  confidentialAccount: address, refundOwner: address, expiresAt: z.number().int().positive(),
-  authenticatedBodyHash: hash.transform(v => v as Hex), minimumCreditAtoms: decimal, maximumCreditAtoms: decimal.optional(), providerFeeBps: z.number().int().min(0).max(100),
-  feePolicy: auroraFeeProofSchema.optional(),
-  originAsset: z.string().min(1).max(200),
-}).strict();
-const recoveredCached = z.object({
-  quote: recoveredQuote,
-  settlement: recoveredQuote.extend({destinationAsset:z.literal(privateUsdcAssetId),quoteCreatedAt:z.number().int().positive()}),
-  fingerprint:z.string().min(1).max(4096),retireAt:z.number().int().positive(),
-}).strict();
+const recoveredQuote = z
+  .object({
+    operationId,
+    revision,
+    quoteId: hash.transform((v) => v as Hex),
+    recipient: address,
+    amountAtoms: decimal,
+    chainId: z.union([
+      z.literal(1),
+      z.literal(143),
+      z.literal(4663),
+      z.literal(8453),
+      z.literal(42161),
+      z.literal(43114),
+    ]),
+    token: address,
+    confidentialAccount: address,
+    refundOwner: address,
+    expiresAt: z.number().int().positive(),
+    authenticatedBodyHash: hash.transform((v) => v as Hex),
+    minimumCreditAtoms: decimal,
+    maximumCreditAtoms: decimal.optional(),
+    providerFeeBps: z.number().int().min(0).max(100),
+    feePolicy: auroraFeeProofSchema.optional(),
+    originAsset: z.string().min(1).max(200),
+  })
+  .strict();
+const recoveredCached = z
+  .object({
+    quote: recoveredQuote,
+    settlement: recoveredQuote.extend({
+      destinationAsset: z.literal(privateUsdcAssetId),
+      quoteCreatedAt: z.number().int().positive(),
+    }),
+    fingerprint: z.string().min(1).max(4096),
+    retireAt: z.number().int().positive(),
+  })
+  .strict();
 interface Cached {
   quote: NativeVerifiedQuote;
   settlement: NativeSettlementQuote;
@@ -309,7 +369,9 @@ export class NativeEarnGateway {
     this.fetcher = dependencies.fetcher ?? fetch;
     this.now = dependencies.now ?? Date.now;
     this.qualification = config.auroraFeeQualification
-      ? parseAuroraFeeQualification(JSON.stringify(config.auroraFeeQualification))
+      ? parseAuroraFeeQualification(
+          JSON.stringify(config.auroraFeeQualification),
+        )
       : undefined;
   }
   private key(operation: string, revision: number) {
@@ -346,39 +408,155 @@ export class NativeEarnGateway {
   }
   /** Informational only: never cached, never assigned a deposit address or signing binding. */
   async sourcePreview(value: NativeQuoteInput, client = "internal") {
-    const input = nativeQuoteInput.parse(value);
-    if (input.returnAsset || input.recoveryEnvelope) throw new NativeGatewayError(400,"INVALID_NATIVE_QUOTE");
-    if (!this.config.auroraApiKey) throw new NativeGatewayError(503,"EARN_NATIVE_UNAVAILABLE");
+    return this.sourcePreviewChecked(
+      nativeQuoteInput.parse(value),
+      client,
+      () =>
+        hasAuroraProfileQualification(this.qualification, value.profileChainId),
+    );
+  }
+  private async sourcePreviewChecked(
+    input: Omit<NativeQuoteInput, "profileChainId"> & {
+      profileChainId: number;
+    },
+    client: string,
+    qualified: () => boolean,
+  ) {
+    if (input.returnAsset || input.recoveryEnvelope)
+      throw new NativeGatewayError(400, "INVALID_NATIVE_QUOTE");
+    if (!this.config.auroraApiKey)
+      throw new NativeGatewayError(503, "EARN_NATIVE_UNAVAILABLE");
     return this.limited(client, async () => {
-      const quotedAtMs=this.now();
-      const request = {dry:true,swapType:"EXACT_INPUT",depositType:"ORIGIN_CHAIN",depositMode:"SIMPLE",confidentiality:"advanced",amount:input.amountAtoms,originAsset:fundingChain(input.sourceChainId??143).originAsset,destinationAsset:privateUsdcAssetId,slippageTolerance:0,refundTo:input.sourceOwner.toLowerCase(),refundType:"ORIGIN_CHAIN",recipient:input.confidentialAccount.toLowerCase(),recipientType:"CONFIDENTIAL_INTENTS",deadline:new Date(quotedAtMs+600000).toISOString()};
+      const quotedAtMs = this.now();
+      const request = {
+        dry: true,
+        swapType: "EXACT_INPUT",
+        depositType: "ORIGIN_CHAIN",
+        depositMode: "SIMPLE",
+        confidentiality: "advanced",
+        amount: input.amountAtoms,
+        originAsset: fundingChain(input.sourceChainId ?? 143).originAsset,
+        destinationAsset: privateUsdcAssetId,
+        slippageTolerance: 0,
+        refundTo: input.sourceOwner.toLowerCase(),
+        refundType: "ORIGIN_CHAIN",
+        recipient: input.confidentialAccount.toLowerCase(),
+        recipientType: "CONFIDENTIAL_INTENTS",
+        deadline: new Date(quotedAtMs + 600000).toISOString(),
+      };
       try {
-        const body=await auroraApi(this.config.auroraApiKey!,this.fetcher,"quote/{key}",request), qr=object(body.quoteRequest), q=object(body.quote);
-        for (const [k,v] of Object.entries(request)) if (typeof v === "string" && /^0x[0-9a-f]{40}$/i.test(v) ? typeof qr[k] !== "string" || !same(qr[k] as string,v) : qr[k] !== v) throw new Error("Changed preview");
-        const appFees=z.array(z.object({recipient:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/),fee:z.number().int().min(0).max(100)}).strict()).max(8).parse(qr.appFees??[]);
-        const providerFeeBps=appFees.reduce((sum,f)=>sum+f.fee,0);
-        if(providerFeeBps>100 || new Set(appFees.map(f=>f.recipient)).size!==appFees.length) throw new Error("Invalid fees");
-        const referral=z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/).nullable().parse(qr.referral??null);
-        const minimum=decimal.parse(q.minAmountOut),out=decimal.parse(q.amountOut);
-        if(q.amountIn!==input.amountAtoms || q.minAmountIn!==input.amountAtoms || BigInt(minimum)>BigInt(out)||BigInt(out)>BigInt(input.amountAtoms)) throw new Error("Invalid preview amount");
-        const blockers:string[]=[];
-        try {qualifyAuroraFees(this.qualification,"source",qr);if(!hasAuroraProfileQualification(this.qualification,input.profileChainId)) throw new Error("Incomplete profile fees");}catch {blockers.push("EARN_AURORA_FEE_UNQUALIFIED");}
-        if(!this.recovery.configured) blockers.push("EARN_RECOVERY_UNAVAILABLE");
-        // Dry responses omit executable expiry fields; never turn this local preview TTL into signing authority.
-        const expiresAtMs=Math.min(q.deadline==null?Infinity:time(q.deadline)*1000,q.timeWhenInactive==null?Infinity:time(q.timeWhenInactive)*1000,quotedAtMs+60000);
-        if(expiresAtMs<=this.now()+15000) throw new Error("Expired preview");
-        return {quoteAvailable:true,version:"gizu-source-preview-v1",sourceOwner:input.sourceOwner,confidentialAccount:input.confidentialAccount,amountAtoms:input.amountAtoms,minimumCreditAtoms:minimum,providerFeeBps,appFees,referral,blockers,executionAvailable:false as const,quotedAtMs,expiresAtMs};
-      }catch(error) {
-        if(error instanceof AuroraRouteUnavailable) {
-          const blockers:string[]=[];
-          if(!hasAuroraProfileQualification(this.qualification,input.profileChainId))blockers.push("EARN_AURORA_FEE_UNQUALIFIED");
-          if(!this.recovery.configured)blockers.push("EARN_RECOVERY_UNAVAILABLE");
-          blockers.push("EARN_AURORA_ROUTE_UNAVAILABLE");
-          const quotedAtMs=this.now();
-          return {quoteAvailable:false,version:"gizu-source-preview-v1",sourceOwner:input.sourceOwner,confidentialAccount:input.confidentialAccount,amountAtoms:input.amountAtoms,minimumCreditAtoms:null,providerFeeBps:null,appFees:[],referral:null,blockers,executionAvailable:false as const,quotedAtMs,expiresAtMs:quotedAtMs+60000};
+        const body = await auroraApi(
+            this.config.auroraApiKey!,
+            this.fetcher,
+            "quote/{key}",
+            request,
+          ),
+          qr = object(body.quoteRequest),
+          q = object(body.quote);
+        for (const [k, v] of Object.entries(request))
+          if (
+            typeof v === "string" && /^0x[0-9a-f]{40}$/i.test(v)
+              ? typeof qr[k] !== "string" || !same(qr[k] as string, v)
+              : qr[k] !== v
+          )
+            throw new Error("Changed preview");
+        const appFees = z
+          .array(
+            z
+              .object({
+                recipient: z
+                  .string()
+                  .min(1)
+                  .max(128)
+                  .regex(/^[a-zA-Z0-9_.:-]+$/),
+                fee: z.number().int().min(0).max(100),
+              })
+              .strict(),
+          )
+          .max(8)
+          .parse(qr.appFees ?? []);
+        const providerFeeBps = appFees.reduce((sum, f) => sum + f.fee, 0);
+        if (
+          providerFeeBps > 100 ||
+          new Set(appFees.map((f) => f.recipient)).size !== appFees.length
+        )
+          throw new Error("Invalid fees");
+        const referral = z
+          .string()
+          .min(1)
+          .max(128)
+          .regex(/^[a-zA-Z0-9_.:-]+$/)
+          .nullable()
+          .parse(qr.referral ?? null);
+        const minimum = decimal.parse(q.minAmountOut),
+          out = decimal.parse(q.amountOut);
+        if (
+          q.amountIn !== input.amountAtoms ||
+          q.minAmountIn !== input.amountAtoms ||
+          BigInt(minimum) > BigInt(out) ||
+          BigInt(out) > BigInt(input.amountAtoms)
+        )
+          throw new Error("Invalid preview amount");
+        const blockers: string[] = [];
+        try {
+          qualifyAuroraFees(this.qualification, "source", qr);
+          if (!qualified()) throw new Error("Incomplete profile fees");
+        } catch {
+          blockers.push("EARN_AURORA_FEE_UNQUALIFIED");
         }
-        if(error instanceof NativeGatewayError) throw error;
-        throw new NativeGatewayError(502,"EARN_NATIVE_QUOTE_UNAVAILABLE");
+        if (!this.recovery.configured)
+          blockers.push("EARN_RECOVERY_UNAVAILABLE");
+        // Dry responses omit executable expiry fields; never turn this local preview TTL into signing authority.
+        const expiresAtMs = Math.min(
+          q.deadline == null ? Infinity : time(q.deadline) * 1000,
+          q.timeWhenInactive == null
+            ? Infinity
+            : time(q.timeWhenInactive) * 1000,
+          quotedAtMs + 60000,
+        );
+        if (expiresAtMs <= this.now() + 15000)
+          throw new Error("Expired preview");
+        return {
+          quoteAvailable: true,
+          version: "gizu-source-preview-v1",
+          sourceOwner: input.sourceOwner,
+          confidentialAccount: input.confidentialAccount,
+          amountAtoms: input.amountAtoms,
+          minimumCreditAtoms: minimum,
+          providerFeeBps,
+          appFees,
+          referral,
+          blockers,
+          executionAvailable: false as const,
+          quotedAtMs,
+          expiresAtMs,
+        };
+      } catch (error) {
+        if (error instanceof AuroraRouteUnavailable) {
+          const blockers: string[] = [];
+          if (!qualified()) blockers.push("EARN_AURORA_FEE_UNQUALIFIED");
+          if (!this.recovery.configured)
+            blockers.push("EARN_RECOVERY_UNAVAILABLE");
+          blockers.push("EARN_AURORA_ROUTE_UNAVAILABLE");
+          const quotedAtMs = this.now();
+          return {
+            quoteAvailable: false,
+            version: "gizu-source-preview-v1",
+            sourceOwner: input.sourceOwner,
+            confidentialAccount: input.confidentialAccount,
+            amountAtoms: input.amountAtoms,
+            minimumCreditAtoms: null,
+            providerFeeBps: null,
+            appFees: [],
+            referral: null,
+            blockers,
+            executionAvailable: false as const,
+            quotedAtMs,
+            expiresAtMs: quotedAtMs + 60000,
+          };
+        }
+        if (error instanceof NativeGatewayError) throw error;
+        throw new NativeGatewayError(502, "EARN_NATIVE_QUOTE_UNAVAILABLE");
       }
     });
   }
@@ -386,17 +564,111 @@ export class NativeEarnGateway {
     return this.createQuote("source", input, client);
   }
   returnQuote(input: NativeQuoteInput, client = "internal") {
-    if (input.sourceChainId !== undefined) throw new NativeGatewayError(400, "INVALID_NATIVE_QUOTE");
+    if (input.sourceChainId !== undefined)
+      throw new NativeGatewayError(400, "INVALID_NATIVE_QUOTE");
     return this.createQuote("return", input, client);
+  }
+  async vaultSourceQuote(
+    descriptor: VaultDescriptorV1,
+    scope: string,
+    value: Omit<NativeQuoteInput, "profileChainId" | "returnAsset">,
+    preview: boolean,
+    client: string,
+  ) {
+    const route = descriptorProviderAsset(
+      descriptor,
+      this.config.providerAssets,
+    );
+    const qualified = () => {
+      try {
+        requireVaultFeeRoute(this.qualification, route.payoutFeeRoute);
+        requireVaultFeeRoute(this.qualification, route.returnFeeRoute);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!qualified())
+      throw new NativeGatewayError(503, "EARN_AURORA_FEE_UNQUALIFIED");
+    const input = { ...value, profileChainId: descriptor.chainId };
+    if (preview) return this.sourcePreviewChecked(input, client, qualified);
+    const quote = await this.createQuote(
+      "source",
+      input,
+      client,
+      undefined,
+      scope,
+    );
+    const cached = this.quotes.get(
+      "vault-source-v3:" + this.key(input.operationId, input.revision),
+    );
+    if (!cached) throw new NativeGatewayError(409, "EARN_QUOTE_UNKNOWN");
+    // The ordinary credit verifier opens only the settlement facts; this is not a v1 recoverable quote.
+    return {
+      ...quote,
+      settlementQuoteEnvelope: this.recovery.seal("native-quote", {
+        settlement: cached.settlement,
+      }),
+    };
+  }
+  vaultReturnQuote(
+    descriptor: VaultDescriptorV1,
+    input: Omit<
+      NativeQuoteInput,
+      "profileChainId" | "sourceChainId" | "returnAsset"
+    >,
+    exitTransactionHash: string,
+    exitUserOperationHash?: string,
+  ) {
+    const route = {
+      ...descriptorProviderAsset(descriptor, this.config.providerAssets),
+      descriptorHash: descriptor.descriptorHash,
+      exitTransactionHash: hash.parse(exitTransactionHash),
+      ...(exitUserOperationHash
+        ? { exitUserOperationHash: hash.parse(exitUserOperationHash) }
+        : {}),
+    };
+    requireVaultFeeRoute(this.qualification, route.returnFeeRoute);
+    return this.createQuote(
+      "return",
+      { ...input, profileChainId: route.chainId },
+      "vault-return",
+      route,
+    );
   }
   private async createQuote(
     kind: "source" | "return",
-    value: NativeQuoteInput,
+    value: Omit<NativeQuoteInput, "profileChainId"> & {
+      profileChainId: z.infer<typeof earnChainSchema>;
+    },
     client: string,
+    vaultRoute?: ReturnType<typeof descriptorProviderAsset> & {
+      descriptorHash: string;
+      exitTransactionHash: string;
+      exitUserOperationHash?: string;
+    },
+    sourceScope?: string,
   ): Promise<NativeVerifiedQuote> {
-    let input: z.output<typeof nativeQuoteInput>;
+    let input: Omit<z.output<typeof nativeQuoteInput>, "profileChainId"> & {
+      profileChainId: z.infer<typeof earnChainSchema>;
+    };
     try {
-      input = nativeQuoteInput.parse(value);
+      input = sourceScope
+        ? nativeQuoteInput
+            .extend({
+              profileChainId: earnChainSchema,
+              returnAsset: z.undefined().optional(),
+            })
+            .parse(value)
+        : vaultRoute
+          ? nativeQuoteInput
+              .extend({
+                profileChainId: earnChainSchema,
+                sourceChainId: z.undefined().optional(),
+                returnAsset: z.undefined().optional(),
+              })
+              .parse(value)
+          : nativeQuoteInput.parse(value);
     } catch {
       throw new NativeGatewayError(400, "INVALID_NATIVE_QUOTE");
     }
@@ -405,13 +677,56 @@ export class NativeEarnGateway {
       (input.profileChainId === 4663 && input.returnAsset !== undefined)
     )
       throw new NativeGatewayError(400, "INVALID_NATIVE_QUOTE");
-    if (!this.config.auroraApiKey || !this.qualification || (kind === "source" && !hasAuroraProfileQualification(this.qualification,input.profileChainId))) throw new NativeGatewayError(503,"EARN_AURORA_FEE_UNQUALIFIED");
-    if(input.settlementMode !== "balance-delta-v1" && !this.config.auroraHistoryQualified) throw new NativeGatewayError(503,"EARN_NATIVE_UPGRADE_REQUIRED");
+    if (
+      !this.config.auroraApiKey ||
+      !this.qualification ||
+      (kind === "source" &&
+        !sourceScope &&
+        ((input.profileChainId !== 1 && input.profileChainId !== 4663) ||
+          !hasAuroraProfileQualification(
+            this.qualification,
+            input.profileChainId,
+          )))
+    )
+      throw new NativeGatewayError(503, "EARN_AURORA_FEE_UNQUALIFIED");
+    if (
+      input.settlementMode !== "balance-delta-v1" &&
+      !this.config.auroraHistoryQualified
+    )
+      throw new NativeGatewayError(503, "EARN_NATIVE_UPGRADE_REQUIRED");
     const { recoveryEnvelope: envelope, ...originalInput } = input;
-    const fingerprint = JSON.stringify({ kind, ...originalInput }),
-      key = this.key(input.operationId, input.revision);
+    const fingerprint = JSON.stringify({
+        kind,
+        ...originalInput,
+        ...(sourceScope ? { sourceScope } : {}),
+        ...(vaultRoute
+          ? {
+              vaultRoute: vaultRoute.assetId,
+              descriptorHash: vaultRoute.descriptorHash,
+              exitTransactionHash: vaultRoute.exitTransactionHash,
+              ...(vaultRoute.exitUserOperationHash
+                ? { exitUserOperationHash: vaultRoute.exitUserOperationHash }
+                : {}),
+            }
+          : {}),
+      }),
+      key =
+        (sourceScope
+          ? "vault-source-v3:"
+          : vaultRoute
+            ? "vault-return-v3:"
+            : "") + this.key(input.operationId, input.revision);
     this.prune();
-    if (envelope) this.restoreQuote(envelope, key);
+    if (envelope)
+      this.restoreQuote(
+        envelope,
+        key,
+        sourceScope
+          ? "vault-source-quote-v3"
+          : vaultRoute
+            ? "vault-native-quote-v3"
+            : "native-quote",
+      );
     const cached = this.quotes.get(key);
     if (cached) {
       if (
@@ -419,7 +734,12 @@ export class NativeEarnGateway {
         cached.quote.expiresAt <= this.now() / 1000
       )
         throw new NativeGatewayError(409, "EARN_QUOTE_BINDING_CHANGED");
-      await this.config.coordination?.bind("native-quote", key, fingerprint, cached.retireAt);
+      await this.config.coordination?.bind(
+        "native-quote",
+        key,
+        fingerprint,
+        cached.retireAt,
+      );
       return cached.quote;
     }
     const pending = this.inflight.get(key);
@@ -437,26 +757,43 @@ export class NativeEarnGateway {
     const promise = this.limited(client, async () => {
       try {
         if (this.config.coordination) {
-          await this.config.coordination.bind("native-quote", key, fingerprint, this.now()+86400000);
-          if (!await this.config.coordination.claim("native-quote-issue", key, fingerprint, this.now()+86400000)) throw new CoordinationError();
+          await this.config.coordination.bind(
+            "native-quote",
+            key,
+            fingerprint,
+            this.now() + 86400000,
+          );
+          if (
+            !(await this.config.coordination.claim(
+              "native-quote-issue",
+              key,
+              fingerprint,
+              this.now() + 86400000,
+            ))
+          )
+            throw new CoordinationError();
         }
-        const source = fundingChain(input.sourceChainId??143);
+        const source = fundingChain(input.sourceChainId ?? 143);
         const isSource = kind === "source",
           isEth = input.profileChainId === 1;
-        const originAsset = isSource
-          ? source.originAsset
-          : isEth
-            ? input.returnAsset === "native"
-              ? ethAsset
-              : ethereumUsdcAssetId
-            : robinhoodUsdgAssetId;
-        const token = isSource
-          ? source.token
-          : isEth
-            ? input.returnAsset === "native"
-              ? native
-              : "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
-            : ROBINHOOD_PROFILE.token;
+        const originAsset = vaultRoute
+          ? vaultRoute.assetId
+          : isSource
+            ? source.originAsset
+            : isEth
+              ? input.returnAsset === "native"
+                ? ethAsset
+                : ethereumUsdcAssetId
+              : robinhoodUsdgAssetId;
+        const token = vaultRoute
+          ? vaultRoute.token
+          : isSource
+            ? source.token
+            : isEth
+              ? input.returnAsset === "native"
+                ? native
+                : "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+              : ROBINHOOD_PROFILE.token;
         const chainId = isSource ? source.id : input.profileChainId;
         const seconds = Math.floor(this.now() / 1000);
         const request = {
@@ -474,7 +811,9 @@ export class NativeEarnGateway {
           recipient: input.confidentialAccount.toLowerCase(),
           recipientType: "CONFIDENTIAL_INTENTS",
           // Provider settlement/refund time is separate from local signing authority.
-          deadline: new Date((seconds + (!isSource && !isEth ? 1800 : 600)) * 1000).toISOString(),
+          deadline: new Date(
+            (seconds + (!isSource && !isEth ? 1800 : 600)) * 1000,
+          ).toISOString(),
         };
         const body = await auroraApi(
           this.config.auroraApiKey!,
@@ -492,8 +831,23 @@ export class NativeEarnGateway {
           )
             throw new Error("Changed quote binding");
         let feePolicy: AuroraFeeProof;
-        try { feePolicy = qualifyAuroraFees(this.qualification, isSource ? "source" : isEth ? input.returnAsset === "native" ? "returnEth" : "returnUsdc" : "returnRobinhood", qr); }
-        catch { throw new NativeGatewayError(503, "EARN_AURORA_FEE_UNQUALIFIED"); }
+        try {
+          feePolicy = qualifyAuroraFees(
+            this.qualification,
+            vaultRoute
+              ? vaultRoute.returnFeeRoute
+              : isSource
+                ? "source"
+                : isEth
+                  ? input.returnAsset === "native"
+                    ? "returnEth"
+                    : "returnUsdc"
+                  : "returnRobinhood",
+            qr,
+          );
+        } catch {
+          throw new NativeGatewayError(503, "EARN_AURORA_FEE_UNQUALIFIED");
+        }
         if (
           !nullField(qr.virtualChainRecipient) ||
           !nullField(qr.virtualChainRefundRecipient) ||
@@ -554,6 +908,7 @@ export class NativeEarnGateway {
               operationId: input.operationId,
               revision: input.revision,
               authenticatedBodyHash,
+              ...(sourceScope ? { sourceScope } : {}),
               feePolicy,
             }),
           ),
@@ -585,14 +940,38 @@ export class NativeEarnGateway {
           destinationAsset: privateUsdcAssetId,
           quoteCreatedAt: time(body.timestamp),
         });
-        await this.config.coordination?.bind("native-recipient", quote.recipient.toLowerCase(), key, this.now()+86400000);
-        const saved = { quote, settlement, fingerprint, retireAt: this.now() + 86400000 };
-        const envelope = this.recovery.seal("native-quote", saved);
-        const portable = Object.freeze({ ...quote, recoveryEnvelope: envelope });
+        await this.config.coordination?.bind(
+          "native-recipient",
+          quote.recipient.toLowerCase(),
+          key,
+          this.now() + 86400000,
+        );
+        const saved = {
+          quote,
+          settlement,
+          fingerprint,
+          retireAt: this.now() + 86400000,
+        };
+        const envelope = this.recovery.seal(
+          sourceScope
+            ? "vault-source-quote-v3"
+            : vaultRoute
+              ? "vault-native-quote-v3"
+              : "native-quote",
+          saved,
+        );
+        const portable = Object.freeze({
+          ...quote,
+          recoveryEnvelope: envelope,
+        });
         this.quotes.set(key, { ...saved, quote: portable });
         return portable;
       } catch (error) {
-        if (error instanceof NativeGatewayError || error instanceof CoordinationError) throw error;
+        if (
+          error instanceof NativeGatewayError ||
+          error instanceof CoordinationError
+        )
+          throw error;
         throw new NativeGatewayError(502, "EARN_NATIVE_QUOTE_UNAVAILABLE");
       }
     });
@@ -603,27 +982,65 @@ export class NativeEarnGateway {
       this.inflight.delete(key);
     }
   }
-  private restoreQuote(envelope: string, expectedKey: string): void {
+  private restoreQuote(
+    envelope: string,
+    expectedKey: string,
+    purpose:
+      | "native-quote"
+      | "vault-source-quote-v3"
+      | "vault-native-quote-v3" = "native-quote",
+  ): void {
     try {
-      const restored = recoveredCached.parse(this.recovery.open("native-quote", envelope));
-      const key = this.key(restored.quote.operationId, restored.quote.revision);
-      if (key !== expectedKey || restored.retireAt <= this.now() ||
-          Math.abs(restored.retireAt - 86400000 - (restored.settlement.quoteCreatedAt * 1000)) > 60000 ||
-          restored.quote.expiresAt > Math.floor((restored.retireAt - 86400000) / 1000) + 600 ||
-          restored.quote.expiresAt <= Math.floor((restored.retireAt - 86400000) / 1000))
+      const restored = recoveredCached.parse(
+        this.recovery.open(purpose, envelope),
+      );
+      const key =
+        (purpose === "vault-source-quote-v3"
+          ? "vault-source-v3:"
+          : purpose === "vault-native-quote-v3"
+            ? "vault-return-v3:"
+            : "") +
+        this.key(restored.quote.operationId, restored.quote.revision);
+      if (
+        key !== expectedKey ||
+        restored.retireAt <= this.now() ||
+        Math.abs(
+          restored.retireAt -
+            86400000 -
+            restored.settlement.quoteCreatedAt * 1000,
+        ) > 60000 ||
+        restored.quote.expiresAt >
+          Math.floor((restored.retireAt - 86400000) / 1000) + 600 ||
+        restored.quote.expiresAt <=
+          Math.floor((restored.retireAt - 86400000) / 1000)
+      )
         throw new Error("Invalid recovered lifetime");
-      for (const [k,v] of Object.entries(restored.quote))
-        if (JSON.stringify(restored.settlement[k as keyof typeof restored.settlement]) !== JSON.stringify(v))
+      for (const [k, v] of Object.entries(restored.quote))
+        if (
+          JSON.stringify(
+            restored.settlement[k as keyof typeof restored.settlement],
+          ) !== JSON.stringify(v)
+        )
           throw new Error("Changed recovered settlement");
       const existing = this.quotes.get(key);
-      if (existing && (existing.fingerprint !== restored.fingerprint || existing.quote.quoteId !== restored.quote.quoteId))
+      if (
+        existing &&
+        (existing.fingerprint !== restored.fingerprint ||
+          existing.quote.quoteId !== restored.quote.quoteId)
+      )
         throw new Error("Conflicting recovered operation");
       if (!existing && this.quotes.size + this.inflight.size >= 1024)
         throw new Error("Recovery capacity");
       for (const [otherKey, other] of this.quotes)
-        if (otherKey !== key && same(other.quote.recipient, restored.quote.recipient))
+        if (
+          otherKey !== key &&
+          same(other.quote.recipient, restored.quote.recipient)
+        )
           throw new Error("Reused recovered deposit");
-      this.quotes.set(key, { ...restored, quote: Object.freeze({...restored.quote, recoveryEnvelope:envelope}) });
+      this.quotes.set(key, {
+        ...restored,
+        quote: Object.freeze({ ...restored.quote, recoveryEnvelope: envelope }),
+      });
     } catch {
       throw new NativeGatewayError(409, "EARN_QUOTE_RECOVERY_REJECTED");
     }
@@ -635,7 +1052,11 @@ export class NativeEarnGateway {
     } catch {
       throw new NativeGatewayError(400, "INVALID_QUOTE_BINDING");
     }
-    if (input.recoveryEnvelope) this.restoreQuote(input.recoveryEnvelope, this.key(input.operationId, input.revision));
+    if (input.recoveryEnvelope)
+      this.restoreQuote(
+        input.recoveryEnvelope,
+        this.key(input.operationId, input.revision),
+      );
     const cached = this.quotes.get(this.key(input.operationId, input.revision));
     if (
       !cached ||
@@ -643,7 +1064,8 @@ export class NativeEarnGateway {
       cached.quote.expiresAt <= this.now() / 1000
     )
       throw new NativeGatewayError(409, "EARN_QUOTE_UNKNOWN_OR_EXPIRED");
-    if (!cached.quote.maximumCreditAtoms && !this.config.auroraHistoryQualified) throw new NativeGatewayError(503,"EARN_NATIVE_UPGRADE_REQUIRED");
+    if (!cached.quote.maximumCreditAtoms && !this.config.auroraHistoryQualified)
+      throw new NativeGatewayError(503, "EARN_NATIVE_UPGRADE_REQUIRED");
     for (const [k, v] of Object.entries(input)) {
       if (k === "recoveryEnvelope") continue;
       const expected = cached.quote[k as keyof NativeVerifiedQuote];
@@ -673,7 +1095,8 @@ export class NativeEarnGateway {
     historical = false,
   ): Promise<UserOperation<"0.8">> {
     const op = opSchema.parse(value);
-    const token = chainId === 4663 ? ROBINHOOD_PROFILE.token : fundingChain(chainId).token;
+    const token =
+      chainId === 4663 ? ROBINHOOD_PROFILE.token : fundingChain(chainId).token;
     if (!same(op.paymaster, tokenPaymaster))
       throw new Error("Unsupported paymaster");
     for (const field of gasFields)
@@ -777,7 +1200,8 @@ export class NativeEarnGateway {
   ): Promise<Record<string, unknown>> {
     let req: z.infer<typeof rpcRequest>;
     try {
-      if (chain !== 143 && chain !== 8453 && chain !== 42161 && chain !== 4663) throw new Error("Unsupported chain");
+      if (chain !== 143 && chain !== 8453 && chain !== 42161 && chain !== 4663)
+        throw new Error("Unsupported chain");
       req = rpcRequest.parse(value);
       if (JSON.stringify(req).length > 65536)
         throw new Error("Payload too large");
@@ -803,7 +1227,9 @@ export class NativeEarnGateway {
           (p[2] !== toHex(chain) ||
             !same(
               z.object({ token: address }).strict().parse(p[3]).token,
-              chain === 4663 ? ROBINHOOD_PROFILE.token : fundingChain(chain).token,
+              chain === 4663
+                ? ROBINHOOD_PROFILE.token
+                : fundingChain(chain).token,
             ))
         )
           throw new Error("Unsupported sponsor");
@@ -815,12 +1241,27 @@ export class NativeEarnGateway {
     if (!this.config.pimlicoApiKey)
       throw new NativeGatewayError(503, "EARN_BUNDLER_UNCONFIGURED");
     if (req.method === "eth_sendUserOperation" && this.config.coordination) {
-      const op=opSchema.parse(req.params[0]);
-      const identity=[chain,op.sender.toLowerCase(),op.nonce];
-      const signed={...op,signature:op.signature.toLowerCase()};
+      const op = opSchema.parse(req.params[0]);
+      const identity = [chain, op.sender.toLowerCase(), op.nonce];
+      const signed = { ...op, signature: op.signature.toLowerCase() };
       // An uncertain first send is reconciled by userOp hash; never broadcast twice.
-      if (!await this.config.coordination.claim("bundler-send",identity,signed,this.now()+7*86400000))
-        return {jsonrpc:"2.0",id:req.id,error:{code:-32001,message:"Submission already attempted; reconcile by operation hash."}};
+      if (
+        !(await this.config.coordination.claim(
+          "bundler-send",
+          identity,
+          signed,
+          this.now() + 7 * 86400000,
+        ))
+      )
+        return {
+          jsonrpc: "2.0",
+          id: req.id,
+          error: {
+            code: -32001,
+            message:
+              "Submission already attempted; reconcile by operation hash.",
+          },
+        };
     }
     return (async () => {
       try {

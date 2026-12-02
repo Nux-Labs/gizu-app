@@ -17,7 +17,7 @@ Fastify/viem, Morpho SDK `6.0.0`, current funding/gas/route providers and Anvil.
 
 **Spec:** [Unified Earn vaults design](UNIFIED_EARN_VAULTS_DESIGN.md).
 
-Status: **draft implementation plan; no product implementation or deployment**.
+Status: **implementation in progress; new v3 admission remains disabled**.
 Owner: Gizu maintainers. Reviewed **2026-12-02** against `origin/main` at
 `a4c01ebb208ce852b74e808fce0d8739518a198e`.
 The repository's feature-plan directory is used instead of creating a second
@@ -26,7 +26,21 @@ planning-document tree.
 At execution, start from a clean isolated checkout of current `main` and review
 changes since this baseline. Do not implement from the older
 `feat/private-funding-base` checkout or move its unrelated certificate edits into
-this project. The current planning commit contains documentation only.
+this project. The initial planning commit contained documentation only.
+
+The shared registry, adapters, native cycle/readers, coordinators, amount/Max
+controllers and catalog are implemented behind independent executor admission.
+Concrete native guarded signing, source funding, private payout, capped Base sponsorship
+and scoped return bindings now exist. Automatic gas suballocation and the shared release
+configuration passed the recorded automated integration checks. This is not yet a qualified
+six-chain release: deployed guarded-router provenance, provider delivery evidence,
+funded acceptance and device/restore qualification remain incomplete. Existing vault entry and saved
+operation handlers remain active. The exact provider limits and release procedure
+are recorded in [backend admission](../../backend/docs/earn-v3-admission.md) and
+the [qualification matrix](../internal/earn-execution-qualification.json).
+
+See the [integration verification record](../internal/UNIFIED_EARN_VAULTS_VERIFICATION.md)
+for fresh review-fix evidence and remaining release checks.
 
 ## Global constraints
 
@@ -489,5 +503,5 @@ handlers remain deployed. This differs from rolling back to an old binary.
 
 The design received a fresh read-only builder check; no important unanswered
 design question was reported. This plan still requires normal implementation
-review, route/provider qualification and release acceptance. No product code,
-new dependency, contract, deployment or financial operation was created for it.
+review, route/provider qualification and release acceptance. No new dependency,
+contract deployment or financial operation has been introduced during implementation.

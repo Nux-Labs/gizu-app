@@ -133,6 +133,7 @@ export const defaultCatalogVaults: CatalogVault[] = [
 export function resolveCatalogVaults(
   config: { CATALOG_VAULTS_JSON?: CatalogVault[] },
   chains: CatalogChain[],
+  registeredChains: readonly number[] = [],
 ): CatalogEntry[] {
   const key = (vault: CatalogVault) =>
     `${vault.chainId}:${vault.address.toLowerCase()}`;
@@ -146,7 +147,10 @@ export function resolveCatalogVaults(
       featured: true,
     });
   }
-  const enabled = new Set(chains.map((chain) => chain.id));
+  const enabled = new Set([
+    ...chains.map((chain) => chain.id),
+    ...registeredChains,
+  ]);
   return [...entries.values()].filter((vault) => enabled.has(vault.chainId));
 }
 

@@ -619,16 +619,49 @@ test("disabled admission blocks prepare but preserves saved sealed reconciliatio
   );
 });
 
-test("saved group anchor qualifies an untouched receiving slot after disable without borrowing its baseline",async()=>{
-  const f=fixture(8453),R2="0x"+"4".repeat(40);
-  f.group.plan.proposal.recipientIndices=[3,4];f.group.plan.proposal.weightsBps=[5000,5000];f.group.recipients=[R,R2];
-  f.group.plan.children=[{source:0,slot:0,amountAtoms:"1000000"},{source:1,slot:0,amountAtoms:"500000"},{source:1,slot:1,amountAtoms:"1500000"}];
-  let occupied=false;
-  f.providers.reference=async(recipient?: string)=>({referenceBlock:recipient===R2?"200":"100",referenceHash:"0x"+(recipient===R2?"d":"a").repeat(64),initialDestinationAtoms:occupied&&recipient===R2?"1":"0"});
-  const anchor=await f.prepare(0);
-  const disabled=new ConfidentialCashoutGateway({recoveryKey:"ab".repeat(32),coordination:f.coordination,fundingChainIds:[143]},f.providers,()=>at);
-  const newSlot=await disabled.prepareGroup({group:f.group,childIndex:2,signedData:{owner:D},anchor:anchor.recoveryEnvelope});
-  assert.equal(newSlot.destinationRecipient.toLowerCase(),R2);assert.equal(newSlot.referenceBlock,"200");
-  occupied=true;
-  await assert.rejects(disabled.prepareGroup({group:f.group,childIndex:2,signedData:{owner:D},anchor:anchor.recoveryEnvelope}),/Fresh|anchor/);
+test("saved group anchor qualifies an untouched receiving slot after disable without borrowing its baseline", async () => {
+  const f = fixture(8453),
+    R2 = "0x" + "4".repeat(40);
+  f.group.plan.proposal.recipientIndices = [3, 4];
+  f.group.plan.proposal.weightsBps = [5000, 5000];
+  f.group.recipients = [R, R2];
+  f.group.plan.children = [
+    { source: 0, slot: 0, amountAtoms: "1000000" },
+    { source: 1, slot: 0, amountAtoms: "500000" },
+    { source: 1, slot: 1, amountAtoms: "1500000" },
+  ];
+  let occupied = false;
+  f.providers.reference = async (recipient?: string) => ({
+    referenceBlock: recipient === R2 ? "200" : "100",
+    referenceHash: "0x" + (recipient === R2 ? "d" : "a").repeat(64),
+    initialDestinationAtoms: occupied && recipient === R2 ? "1" : "0",
+  });
+  const anchor = await f.prepare(0);
+  const disabled = new ConfidentialCashoutGateway(
+    {
+      recoveryKey: "ab".repeat(32),
+      coordination: f.coordination,
+      fundingChainIds: [143],
+    },
+    f.providers,
+    () => at,
+  );
+  const newSlot = await disabled.prepareGroup({
+    group: f.group,
+    childIndex: 2,
+    signedData: { owner: D },
+    anchor: anchor.recoveryEnvelope,
+  });
+  assert.equal(newSlot.destinationRecipient.toLowerCase(), R2);
+  assert.equal(newSlot.referenceBlock, "200");
+  occupied = true;
+  await assert.rejects(
+    disabled.prepareGroup({
+      group: f.group,
+      childIndex: 2,
+      signedData: { owner: D },
+      anchor: anchor.recoveryEnvelope,
+    }),
+    /Fresh|anchor/,
+  );
 });

@@ -18,11 +18,13 @@ internal struct CashoutReceipt: Codable, Equatable {
 /// Public delivery is verified on the pinned funding network independently of route status.
 internal final class CashoutReceipts {
   private let injectedRPC: MainnetPortfolioRPC?
+  private let earnAsset: (chain: Int, token: String)?
   private let now: () -> UInt64
   init(
-    rpc: MainnetPortfolioRPC? = nil,
+    rpc: MainnetPortfolioRPC? = nil, earnAsset: (chain: Int, token: String)? = nil,
     now: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }
   ) {
+    self.earnAsset = earnAsset
     self.injectedRPC = rpc
     self.now = now
   }
@@ -43,9 +45,16 @@ internal final class CashoutReceipts {
     guard let chain = Int(exactly: try CashoutJSON.uint(quote, "destinationChainId")) else {
       throw WalletFailure.invalid
     }
-    try require(
-      try CashoutJSON.string(quote, "destinationToken").lowercased() == fundingUsdc(chain))
-    let rpc = try injectedRPC ?? NativeMainnetPortfolioRPC(network: .funding(chain))
+    let rpc: MainnetPortfolioRPC
+    let token = try CashoutJSON.string(quote, "destinationToken").lowercased()
+    if let earnAsset {
+      try require(earnAsset.chain == chain && earnAsset.token == token)
+      guard let injectedRPC else { throw WalletFailure.invalid }
+      rpc = injectedRPC
+    } else {
+      try require(try token == fundingUsdc(chain))
+      rpc = try injectedRPC ?? NativeMainnetPortfolioRPC(network: .funding(chain))
+    }
     guard let actualChain = try await call(rpc, "eth_chainId", []) as? String else {
       throw WalletFailure.invalid
     }

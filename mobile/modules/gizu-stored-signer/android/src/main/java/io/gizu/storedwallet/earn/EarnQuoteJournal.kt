@@ -22,6 +22,16 @@ internal class EarnQuoteJournal(
 ) {
   private val aad = "gizu-earn-quotes:v1:$walletId:$generation".toByteArray()
 
+  companion object {
+    private val writeLock = Any()
+  }
+
+  fun latestGuarded(id: String, kind: String): JSONObject? =
+    read()
+      .objects()
+      .filter { it.optString("operationId") == id && it.optString("kind") == kind }
+      .maxByOrNull { it.getInt("revision") }
+
   private fun read(): JSONArray {
     if (!file.exists()) return JSONArray()
     val clear = CryptoEnvelope.decrypt(key(), file.read(), aad)
@@ -39,32 +49,44 @@ internal class EarnQuoteJournal(
       }
     }
 
-  fun save(quote: JSONObject) {
-    val envelope = quote.getString("recoveryEnvelope")
-    check(envelope.length in 1..180000)
-    val rows = read()
-    val old =
-      (0 until rows.length()).map(rows::getJSONObject).singleOrNull {
-        it.getString("operationId") == quote.getString("operationId") &&
-          it.getInt("revision") == quote.getInt("revision")
-      }
-    if (old != null) {
-      check(
-        old.keys().asSequence().toSet() == quote.keys().asSequence().toSet() &&
-          old.keys().asSequence().all { old.get(it).toString() == quote.get(it).toString() }
-      ) {
-        "Protected quote changed"
-      }
-      return
-    }
-    check(rows.length() < 100_000)
-    rows.put(JSONObject(quote.toString()))
-    val clear = rows.toString().toByteArray()
-    try {
-      check(clear.size <= 15 * 1024 * 1024)
-      file.write(CryptoEnvelope.encrypt(key(), clear, aad))
-    } finally {
-      clear.fill(0)
-    }
+  fun saveGuardedLocal(quote: JSONObject) {
+    check(
+      quote.getString("kind") in setOf("guarded-redeem-gas", "guarded-return-request") &&
+        !quote.has("recoveryEnvelope")
+    )
+    saveEntry(quote)
   }
+
+  fun save(quote: JSONObject) {
+    check(quote.getString("recoveryEnvelope").length in 1..180000)
+    saveEntry(quote)
+  }
+
+  private fun saveEntry(quote: JSONObject): Unit =
+    synchronized(writeLock) {
+      val rows = read()
+      val old =
+        (0 until rows.length()).map(rows::getJSONObject).singleOrNull {
+          it.getString("operationId") == quote.getString("operationId") &&
+            it.getInt("revision") == quote.getInt("revision")
+        }
+      if (old != null) {
+        check(
+          old.keys().asSequence().toSet() == quote.keys().asSequence().toSet() &&
+            old.keys().asSequence().all { old.get(it).toString() == quote.get(it).toString() }
+        ) {
+          "Protected quote changed"
+        }
+        return
+      }
+      check(rows.length() < 100_000)
+      rows.put(JSONObject(quote.toString()))
+      val clear = rows.toString().toByteArray()
+      try {
+        check(clear.size <= 15 * 1024 * 1024)
+        file.write(CryptoEnvelope.encrypt(key(), clear, aad))
+      } finally {
+        clear.fill(0)
+      }
+    }
 }

@@ -1,3 +1,4 @@
+import { vaultDepositSnapshot } from "../support/vaultDeposit";
 import { createOpportunityService } from "@/services/opportunities";
 const row = {
   id: "1",
@@ -368,4 +369,118 @@ test("rejects unsupported direct vault links and changed deposit assets", async 
       "Deposits to this vault are not available",
     );
   }
+});
+
+test("lists a registry-only vault for a complete native tuple and omits it when Max support is missing", async () => {
+  const { descriptor, vault } = vaultDepositSnapshot();
+  const registered = {
+    ...row,
+    chainId: descriptor.chainId,
+    vaultAddress: descriptor.address,
+    asset: { ...descriptor.asset, name: "Tether" },
+    earnVault: { descriptor, vault, name: row.name },
+    earnVaultAdmittedUntilMs: Date.now() + 60_000,
+  };
+  fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ...body, list: [registered] }) });
+  const policy = {
+    ...descriptor,
+    actions: ["deposit", "withdraw", "redeem", "private-payout", "private-return", "gas-bootstrap"],
+  };
+  const caps = jest.fn().mockResolvedValue({
+    contractVersion: 1,
+    available: true,
+    earnVaultContractVersion: 3,
+    earnVaultPolicies: [policy],
+  });
+  const svc = createOpportunityService("https://backend.example", caps);
+  expect(
+    (await svc.list({ ...query, chainId: 8453 }, new AbortController().signal)).list,
+  ).toHaveLength(1);
+  caps.mockResolvedValue({
+    contractVersion: 1,
+    available: true,
+    earnVaultContractVersion: 3,
+    earnVaultPolicies: [{ ...policy, actions: policy.actions.filter((v) => v !== "redeem") }],
+  });
+  expect((await svc.list({ ...query, chainId: 8453 }, new AbortController().signal)).list).toEqual(
+    [],
+  );
+});
+
+test("expired admission and mismatched registry references do not expose a nonfeatured vault", async () => {
+  const { descriptor, vault } = vaultDepositSnapshot();
+  const target = { descriptor, vault, name: row.name };
+  const entry = {
+    ...row,
+    chainId: 8453,
+    vaultAddress: descriptor.address,
+    asset: { ...descriptor.asset, name: "USDT" },
+    earnVault: target,
+    earnVaultAdmittedUntilMs: Date.now() + 60000,
+  };
+  const policy = {
+    ...descriptor,
+    actions: ["deposit", "withdraw", "redeem", "private-payout", "private-return", "gas-bootstrap"],
+  };
+  const svc = createOpportunityService(
+    "https://backend.example",
+    jest.fn().mockResolvedValue({
+      contractVersion: 1,
+      available: true,
+      earnVaultContractVersion: 3,
+      earnVaultPolicies: [policy],
+    }),
+  );
+  for (const invalid of [
+    { ...entry, earnVaultAdmittedUntilMs: Date.now() - 1 },
+    {
+      ...entry,
+      earnVault: { ...target, vault: { ...vault, descriptorHash: "0x" + "44".repeat(32) } },
+    },
+  ]) {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ...body, list: [invalid] }) });
+    expect(
+      (await svc.list({ ...query, chainId: 8453 }, new AbortController().signal)).list,
+    ).toEqual([]);
+  }
+});
+
+test("an entire page filtered by native policies does not hide a later compatible registration", async () => {
+  const { descriptor, vault } = vaultDepositSnapshot();
+  const valid = {
+    ...row,
+    chainId: 8453,
+    vaultAddress: descriptor.address,
+    asset: { ...descriptor.asset, name: "USDT" },
+    earnVault: { descriptor, vault, name: row.name },
+    earnVaultAdmittedUntilMs: Date.now() + 60000,
+  };
+  const inaccessible = Array.from({ length: 8 }, (_, i) => ({
+    ...valid,
+    id: "row-" + i,
+    earnVault: { ...valid.earnVault, descriptor: { ...descriptor, executionPolicyId: "other" } },
+  }));
+  fetchMock
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ...body, list: inaccessible, total: 9 }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ...body, list: [valid], page: 1, total: 9 }),
+    });
+  const policy = {
+    ...descriptor,
+    actions: ["deposit", "withdraw", "redeem", "private-payout", "private-return", "gas-bootstrap"],
+  };
+  const caps = jest.fn().mockResolvedValue({
+    contractVersion: 1,
+    available: true,
+    earnVaultContractVersion: 3,
+    earnVaultPolicies: [policy],
+  });
+  const svc = createOpportunityService("https://backend.example", caps);
+  const page = await svc.list({ ...query, chainId: 8453 }, new AbortController().signal);
+  expect(page.list).toEqual([valid]);
+  expect(page.page).toBe(1);
 });

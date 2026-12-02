@@ -53,6 +53,107 @@ class EarnVaultJournalTest {
   }
 
   @Test
+  fun transportPersistsBeforeUnknownSendAndReadOnlyRestartNeverSubmitsAgain() =
+    kotlinx.coroutines.runBlocking {
+      val file = File()
+      val parent = "withdraw1"
+      val id = "$parent:0:private-return"
+      val plan =
+        JSONObject()
+          .put("operationId", id)
+          .put("parentId", parent)
+          .put("kind", "private-return")
+          .put("expectedFrom", owner)
+          .put("chainId", 1)
+          .put("walletGeneration", wallet)
+      val reviewed = journal(file).prepareGuarded(plan, listOf(call()), hash)
+      val raw = "0x02abcdef"
+      val txHash = uniffi.gizu_stored_signer_core.earnContractCodeHash(raw)
+      val signed =
+        uniffi.gizu_stored_signer_core.NativeSignedEarnTransaction(
+          raw,
+          txHash,
+          owner,
+          0uL,
+          id,
+          1uL,
+          0u,
+          hash,
+        )
+      var sends = 0
+      var pendingNonce = "0x0"
+      val rpc =
+        object : TransferRpc {
+          override suspend fun call(method: String, params: JSONArray): Any =
+            when (method) {
+              "eth_chainId" -> "0x1"
+              "eth_sendRawTransaction" -> {
+                assertEquals(raw, journal(file).guarded(id)!!.steps().single().getString("raw"))
+                sends++
+                if (sends == 1) error("lost RPC response") else txHash
+              }
+              "eth_getTransactionCount" -> pendingNonce
+              "eth_getTransactionByHash",
+              "eth_getTransactionReceipt" -> JSONObject.NULL
+              else -> error(method)
+            }
+        }
+      val transport = GuardedEoaTransport(journal(file), rpc)
+      assertTrue(
+        runCatching {
+            transport.submit(reviewed, signed, 1uL, System.currentTimeMillis() + 45000) {}
+          }
+          .isFailure
+      )
+      assertEquals("uncertain", transport.status(id))
+      val restarted = GuardedEoaTransport(journal(file), rpc) {}
+      restarted.reconcile(id)
+      assertEquals("uncertain", restarted.status(id))
+      assertEquals(1, sends)
+      assertTrue(restarted.retryable(id))
+      assertTrue(
+        runCatching { restarted.retrySigned(id) { error("No current financial authority") } }
+          .isFailure
+      )
+      assertEquals(1, sends)
+      restarted.retrySigned(id) {}
+      assertEquals(2, sends)
+      pendingNonce = "0x1"
+      assertFalse(restarted.retryable(id))
+    }
+
+  @Test
+  fun descriptorChildSharesNonceFenceAndHidesRawTransactionFromLegacyRoutes() {
+    val file = File()
+    val j = journal(file)
+    val v3 =
+      JSONObject()
+        .put("operationId", "w:0:private-return")
+        .put("expectedFrom", owner)
+        .put("chainId", 1)
+        .put("kind", "private-return")
+        .put("walletGeneration", wallet)
+        .put("vault", JSONObject().put("vaultId", "v"))
+        .put("parentId", "w")
+    val step = call()
+    val row = j.prepareGuarded(v3, listOf(step), hash)
+    assertEquals(0, j.all().size)
+    assertThrows(Exception::class.java) { j.create(proposal()) }
+    assertThrows(Exception::class.java) {
+      j.update(v3.getString("operationId"), row.getInt("revision")) {}
+    }
+    val raw = "0x02abcdef"
+    val tx = uniffi.gizu_stored_signer_core.earnContractCodeHash(raw)
+    j.persistGuardedSignature(v3.getString("operationId"), row.getInt("revision"), hash, 0, raw, tx)
+    val recovered = journal(file).guarded(v3.getString("operationId"))!!
+    assertEquals(raw, recovered.steps().single().getString("raw"))
+    assertThrows(Exception::class.java) {
+      j.prepareGuarded(v3, listOf(step.put("nonce", "1")), hash)
+    }
+    assertFalse(String(file.bytes!!).contains(raw))
+  }
+
+  @Test
   fun encryptedRestartPublicAllowlistAndSharedDepositWithdrawalLock() {
     val file = File()
     val j = journal(file)

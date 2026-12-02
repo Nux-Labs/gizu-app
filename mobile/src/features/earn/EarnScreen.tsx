@@ -23,6 +23,7 @@ import { RobinhoodExecutionPanel } from "./RobinhoodExecutionPanel";
 import { SourceFundingPanel } from "./SourceFundingPanel";
 import type { RootStackParamList } from "@/navigation/types";
 import { useOpportunityDetail } from "@/features/opportunities/useOpportunityDetail";
+import { useCatalogEarnVault } from "@/features/opportunities/useCatalogEarnVault";
 import { catalogEarnProfile } from "@/domain/earn/catalog";
 import { depositBudgetAtoms } from "./useDepositJourney";
 
@@ -36,12 +37,16 @@ export function EarnScreen({ route }: NativeStackScreenProps<RootStackParamList,
 
 function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
   const { load, retry } = useOpportunityDetail(opportunityId);
-  if (load.kind !== "ready")
+  const { vault: target, checking } = useCatalogEarnVault(
+    load.kind === "ready" ? load.opportunity : undefined,
+    true,
+  );
+  if (load.kind !== "ready" || checking)
     return (
       <Screen>
         <BackAction fallback="Vaults" />
         <Typography variant="title">Deposit</Typography>
-        {load.kind === "loading" ? (
+        {load.kind === "loading" || checking ? (
           <Typography>Checking vault…</Typography>
         ) : (
           <>
@@ -52,6 +57,7 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
       </Screen>
     );
   const vault = load.opportunity;
+  if (target) return <DepositJourneyScreen vault={target} />;
   const profile = catalogEarnProfile(vault);
   if (profile === "robinhood-usdg") return <DepositJourneyScreen profileId={profile} />;
   if (profile) return <CatalogEarnStart profile={profile} />;

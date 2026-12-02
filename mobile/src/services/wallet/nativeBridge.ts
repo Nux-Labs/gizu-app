@@ -10,6 +10,11 @@ import {
 import { fundingCapabilityChains } from "@/domain/wallet/fundingNetworks";
 import { AppState, Platform } from "react-native";
 import { NativeCallQueue } from "./nativeCallQueue";
+import {
+  earnVaultPolicySupports,
+  type VaultDescriptorV1,
+  type VaultRefV1,
+} from "@/domain/earn/vaults";
 
 let authorizationGeneration = 0;
 
@@ -31,6 +36,10 @@ const coalescedReads = new Set([
   "getSwapStatus",
   "getEarnDepositStatus",
   "findEarnDeposit",
+  "findEarnDepositV3",
+  "findVaultWithdrawalV3",
+  "statusVaultWithdrawalV3",
+  "readVaultWithdrawalBalances",
   "listEarnInvestmentPositions",
   "getWalletRecoveryStatus",
   "getConfidentialWithdrawal",
@@ -62,6 +71,7 @@ function nativeModule(): StoredSignerContract | null {
           property === "cancelSwap" ||
           property === "cancelOperation" ||
           property === "cancelEarnDeposit" ||
+          property === "cancelVaultWithdrawalV3" ||
           property === "cancelWalletDiscovery"
         )
           return calls.interrupt(work);
@@ -71,6 +81,9 @@ function nativeModule(): StoredSignerContract | null {
         if (
           (property === "getEarnDepositStatus" ||
             property === "findEarnDeposit" ||
+            property === "findEarnDepositV3" ||
+            property === "findVaultWithdrawalV3" ||
+            property === "statusVaultWithdrawalV3" ||
             property === "getWalletRecoveryStatus") &&
           readKey
         )
@@ -111,6 +124,20 @@ export async function getSignerCapabilities(): Promise<StoredSignerCapabilities>
         typeof native.discoverWallets === "function" &&
         typeof native.cancelWalletDiscovery === "function",
       earnWallets: result.earnWallets === true,
+      ...(result.earnVaultContractVersion === 3
+        ? {
+            earnVaultContractVersion: 3 as const,
+            earnVaultPolicies:
+              Array.isArray(result.earnVaultPolicies) && result.earnVaultPolicies.length <= 128
+                ? result.earnVaultPolicies.map((p) => ({
+                    executionPolicyId: p.executionPolicyId,
+                    chainId: p.chainId,
+                    family: p.family,
+                    actions: [...p.actions],
+                  }))
+                : [],
+          }
+        : {}),
       earnVaultExecution: result.earnVaultExecution === true,
       earnSponsoredExecution: result.earnSponsoredExecution === true,
       earnEthereumLiquidityExecution: result.earnEthereumLiquidityExecution === true,
@@ -175,13 +202,18 @@ async function checked(
     | "earnEthereumLiquidityExecution"
     | "earnPrivatePayoutExecution"
     | "earnDepositJourney"
+    | "earnDepositLifecycle"
     | "confidentialWithdrawals"
     | "confidentialSaleProceeds",
 ) {
   const generation = authorizationGeneration;
   const value = await native.getCapabilities();
   if (generation !== authorizationGeneration) throw new Error("Wallet operation cancelled.");
-  if (value.contractVersion !== 1 || value.available !== true || value[capability] !== true)
+  const supported =
+    capability === "earnDepositLifecycle"
+      ? value.earnDepositJourney === true || value.earnVaultContractVersion === 3
+      : value[capability] === true;
+  if (value.contractVersion !== 1 || value.available !== true || !supported)
     throw new WalletUnavailableError();
 }
 // Scheduling occurs at the native boundary so reads also coordinate with user actions.
@@ -710,20 +742,86 @@ export function getStoredEarnBalanceSigner() {
 export function getStoredEarnDepositSigner() {
   const native = nativeModule();
   if (
-    Platform.OS !== "android" ||
-    !native?.prepareEarnDeposit ||
+    (Platform.OS !== "android" && !native?.prepareEarnDepositV3) ||
+    (!native?.prepareEarnDeposit && !native?.prepareEarnDepositV3) ||
     !native.confirmEarnDeposit ||
     !native.getEarnDepositStatus ||
     !native.resumeEarnDeposit ||
     !native.cancelEarnDeposit
   )
     return null;
-  const prepare = native.prepareEarnDeposit.bind(native),
+  const prepare = native.prepareEarnDeposit?.bind(native),
     confirm = native.confirmEarnDeposit.bind(native),
     status = native.getEarnDepositStatus.bind(native),
     resume = native.resumeEarnDeposit.bind(native),
     cancel = native.cancelEarnDeposit.bind(native);
   return {
+    ...(typeof native.getCapabilities === "function"
+      ? {
+          async supportsLegacyDeposits() {
+            const caps = await native.getCapabilities();
+            return (
+              !!prepare &&
+              caps.contractVersion === 1 &&
+              caps.available === true &&
+              caps.earnDepositJourney === true
+            );
+          },
+          async canReadEarnDeposits(version: 1 | 3) {
+            const caps = await native.getCapabilities();
+            return (
+              caps.contractVersion === 1 &&
+              caps.available === true &&
+              (version === 3
+                ? caps.earnVaultContractVersion === 3 && !!native.findEarnDepositV3
+                : caps.earnDepositJourney === true && !!native.findEarnDeposit)
+            );
+          },
+        }
+      : {}),
+    ...(native.prepareEarnDepositV3 && native.findEarnDepositV3
+      ? {
+          async supportsEarnVault(descriptor: VaultDescriptorV1) {
+            const caps = await native.getCapabilities();
+            return (
+              caps.contractVersion === 1 &&
+              typeof native.prepareEarnDepositV3 === "function" &&
+              typeof native.findEarnDepositV3 === "function" &&
+              (earnVaultPolicySupports(caps, descriptor, [
+                "deposit",
+                "private-payout",
+                "private-return",
+                "gas-bootstrap",
+                "withdraw",
+              ]) ||
+                earnVaultPolicySupports(caps, descriptor, [
+                  "deposit",
+                  "private-payout",
+                  "private-return",
+                  "gas-bootstrap",
+                  "redeem",
+                ]))
+            );
+          },
+          async prepareEarnDepositV3(
+            walletId: string,
+            vault: VaultRefV1,
+            budgetAtoms: string,
+            draftId: string | null,
+          ) {
+            const caps = await native.getCapabilities();
+            if (caps.earnVaultContractVersion !== 3 || !native.prepareEarnDepositV3)
+              throw new Error("Registered vault execution is unavailable.");
+            return native.prepareEarnDepositV3(walletId, vault, budgetAtoms, draftId);
+          },
+          async findEarnDepositV3(walletId: string, vaultId: string) {
+            if (!native.findEarnDepositV3)
+              throw new Error("Registered vault recovery requires an updated native app.");
+            await checked(native, "earnDepositLifecycle");
+            return native.findEarnDepositV3(walletId, vaultId);
+          },
+        }
+      : {}),
     async findEarnDeposit(walletId: string, profileId: string) {
       await checked(native, "earnDepositJourney");
       if (!native.findEarnDeposit)
@@ -731,7 +829,7 @@ export function getStoredEarnDepositSigner() {
       return native.findEarnDeposit(walletId, profileId);
     },
     async readEarnDepositFundingBalance(request: { walletId: string }) {
-      await checked(native, "earnDepositJourney");
+      await checked(native, "earnDepositLifecycle");
       if (!(await getSignerCapabilities()).earnDepositPrivateFunding) return null;
       if (!native.readEarnDepositFundingBalance)
         throw new Error("Private deposit funding requires the updated native app.");
@@ -740,7 +838,7 @@ export function getStoredEarnDepositSigner() {
     ...(native.discardEarnDepositDraft
       ? {
           async discardEarnDepositDraft(walletId: string, journeyId: string) {
-            await checked(native, "earnDepositJourney");
+            await checked(native, "earnDepositLifecycle");
             return native.discardEarnDepositDraft!(walletId, journeyId);
           },
         }
@@ -752,6 +850,7 @@ export function getStoredEarnDepositSigner() {
       draftId: string | null,
     ) {
       await checked(native, "earnDepositJourney");
+      if (!prepare) throw new Error("Legacy guided deposits are unavailable in this native build.");
       if (!(await getSignerCapabilities()).earnDepositDistribution)
         throw new Error(
           "New distributed deposits require the updated native app. Saved deposits remain available.",
@@ -759,15 +858,15 @@ export function getStoredEarnDepositSigner() {
       return prepare(walletId, profileId, budgetAtoms, draftId);
     },
     async confirmEarnDeposit(walletId: string, journeyId: string, revision: number) {
-      await checked(native, "earnDepositJourney");
+      await checked(native, "earnDepositLifecycle");
       return confirm(walletId, journeyId, revision);
     },
     async getEarnDepositStatus(walletId: string, journeyId: string) {
-      await checked(native, "earnDepositJourney");
+      await checked(native, "earnDepositLifecycle");
       return status(walletId, journeyId);
     },
     async resumeEarnDeposit(walletId: string, journeyId: string, revision: number) {
-      await checked(native, "earnDepositJourney");
+      await checked(native, "earnDepositLifecycle");
       return resume(walletId, journeyId, revision);
     },
     // Revocation remains available when foreground/capability reads are interrupted.
@@ -993,5 +1092,33 @@ export function getStoredConfidentialWithdrawalSigner():
       await checked(native, "confidentialWithdrawals");
       return native.cancelConfidentialWithdrawal!(request);
     },
+  };
+}
+
+export function getStoredEarnVaultWithdrawalSigner() {
+  const native = nativeModule();
+  if (
+    !native?.readVaultWithdrawalBalances ||
+    !native.prepareVaultWithdrawalV3 ||
+    !native.findVaultWithdrawalV3 ||
+    !native.statusVaultWithdrawalV3 ||
+    !native.confirmVaultWithdrawalV3 ||
+    !native.resumeVaultWithdrawalV3 ||
+    !native.cancelVaultWithdrawalV3
+  )
+    return null;
+  return {
+    revoke() {
+      authorizationGeneration++;
+      cancelNativeOperation(native);
+    },
+    capabilities: native.getCapabilities.bind(native),
+    balances: native.readVaultWithdrawalBalances.bind(native),
+    find: native.findVaultWithdrawalV3.bind(native),
+    prepare: native.prepareVaultWithdrawalV3.bind(native),
+    status: native.statusVaultWithdrawalV3.bind(native),
+    confirm: native.confirmVaultWithdrawalV3.bind(native),
+    resume: native.resumeVaultWithdrawalV3.bind(native),
+    cancel: native.cancelVaultWithdrawalV3.bind(native),
   };
 }

@@ -1,6 +1,6 @@
 # Unified Earn vaults design
 
-Status: **draft for review; implementation is not authorized by this document**.
+Status: **approved for implementation; release qualification remains incomplete**.
 Owner: Gizu maintainers. Reviewed: **2026-12-02**.
 Source baseline: `origin/main` at `a4c01ebb208ce852b74e808fce0d8739518a198e`.
 Implementation tasks: [implementation plan](UNIFIED_EARN_VAULTS.md).

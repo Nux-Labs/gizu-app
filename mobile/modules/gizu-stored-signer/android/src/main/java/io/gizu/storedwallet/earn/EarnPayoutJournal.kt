@@ -74,6 +74,11 @@ internal fun requireDistributionPayoutSigningStorage(
 
 internal fun earnPayoutJournal(context: Context, record: WalletRecord): EarnPayoutJournal {
   requireSponsoredWallet(record, record.id)
+  return guardedPayoutJournal(context, record)
+}
+
+internal fun guardedPayoutJournal(context: Context, record: WalletRecord): EarnPayoutJournal {
+  check(record.verified && !record.earnRecoveryRequired)
   return EarnPayoutJournal(
     AndroidWalletFile(context, "gizu-earn-payout-${record.journalId}.enc", 4 * 1024 * 1024),
     { checkNotNull(AndroidWalletKeys().existing()) },
@@ -151,11 +156,39 @@ internal class EarnPayoutJournal(
   fun storageBytes(): Long =
     synchronized(lock) { readRoot().toString().toByteArray().size.toLong() }
 
+  fun legacyPayout(id: String): JSONObject = get(id).also { check(!it.has("vaultScope")) }
+
   fun get(id: String): JSONObject =
     synchronized(lock) { entries(read()).single { it.getString("operationId") == id } }
 
   fun get(id: String, leg: String): JSONObject =
     synchronized(lock) { entries(read()).single { matches(it, id, leg) } }
+
+  private fun complementaryGuardedPayout(
+    old: JSONObject,
+    proposal: JSONObject,
+    scope: JSONObject?,
+  ): Boolean {
+    if (scope == null) return false
+    val oldScope = old.optJSONObject("vaultScope") ?: return false
+    val a = old.getJSONObject("proposal").optJSONObject("suballocation") ?: return false
+    val b = proposal.optJSONObject("suballocation") ?: return false
+    for (k in
+      listOf(
+        "walletGeneration",
+        "intentId",
+        "vaultRef",
+        "journeyId",
+        "cycleIndex",
+        "investmentSlot",
+        "operationId",
+        "revision",
+      )) if (!nativeJsonEqual(oldScope.opt(k), scope.opt(k))) return false
+    return setOf(a.getString("purpose"), b.getString("purpose")) ==
+      setOf("gas-reserve", "vault-underlying") &&
+      a.getString("distributionBudgetAtoms") == b.getString("distributionBudgetAtoms") &&
+      a.getString("slotGasInputUsdcAtoms") == b.getString("slotGasInputUsdcAtoms")
+  }
 
   fun create(
     proposal: JSONObject,
@@ -164,6 +197,8 @@ internal class EarnPayoutJournal(
     payloadHash: String,
     reservationId: String,
     sourceRequest: String? = null,
+    vaultScope: JSONObject? = null,
+    manifestChildId: String? = null,
   ): JSONObject =
     synchronized(lock) {
       val rows = read()
@@ -180,6 +215,7 @@ internal class EarnPayoutJournal(
           old.none { op ->
             val p = op.getJSONObject("proposal")
             (op.getString("leg") == leg &&
+              !complementaryGuardedPayout(op, proposal, vaultScope) &&
               (p.getString("operationId") == funding ||
                 tx.isNotBlank() &&
                   p.optString("sourceTransactionHash").equals(tx, true) &&
@@ -190,9 +226,26 @@ internal class EarnPayoutJournal(
       ) {
         "Payout role or nonce is already reserved; reconcile the original child"
       }
+      if (vaultScope != null) {
+        check(
+          manifestChildId != null &&
+            manifestChildId.matches(Regex("[-a-zA-Z0-9_:]{1,128}")) &&
+            old.none { it.getString("operationId") == manifestChildId }
+        )
+        check(
+          vaultScope.getString("operationId") == funding &&
+            vaultScope.getInt("revision") == proposal.getInt("revision") &&
+            vaultScope.getInt("investmentSlot") ==
+              distributionSlot(leg, proposal.getJSONObject("distribution"))
+        )
+      } else check(manifestChildId == null)
       val op =
         JSONObject()
-          .put("operationId", "payout_" + UUID.randomUUID().toString().replace("-", ""))
+          .put("vaultScope", vaultScope)
+          .put(
+            "operationId",
+            manifestChildId ?: ("payout_" + UUID.randomUUID().toString().replace("-", "")),
+          )
           .put("walletId", walletId)
           .put("revision", 1)
           .put("leg", leg)
@@ -349,8 +402,60 @@ internal class EarnPayoutJournal(
       op
     }
 
+  fun saveSplitGroup(journey: String, vault: JSONObject, proofs: Map<String, JSONObject>) =
+    synchronized(lock) {
+      val rows = read()
+      val operations = entries(rows)
+      check(proofs.isNotEmpty())
+      fun identity(p: JSONObject) =
+        p.getString("transactionHash").lowercase() + ":" + p.optInt("logIndex", -1)
+      val keys = proofs.values.map(::identity)
+      check(keys.distinct().size == keys.size)
+      val chain =
+        operations
+          .single { it.getString("operationId") == proofs.keys.first() }
+          .getJSONObject("proposal")
+          .getInt("profileChainId")
+      for (op in operations) {
+        val id = op.getString("operationId")
+        val proof = proofs[id]
+        if (proof == null) {
+          if (op.getJSONObject("proposal").getInt("profileChainId") == chain)
+            op.optJSONObject("splitReceipt")?.let { check(identity(it) !in keys) }
+          continue
+        }
+        val scope = op.getJSONObject("vaultScope")
+        check(
+          op.has("signedData") &&
+            scope.getString("journeyId") == journey &&
+            nativeJsonEqual(vault, scope.get("vaultRef")) &&
+            op.getJSONObject("proposal").getInt("profileChainId") == chain
+        )
+        if (op.has("groupId")) {
+          check(
+            op.getString("groupId") == journey && nativeJsonEqual(op.get("splitReceipt"), proof)
+          )
+          continue
+        }
+        op
+          .put("status", "paid")
+          .put("groupId", journey)
+          .put("splitReceipt", proof)
+          .put("receivedAtoms", proof.getString("receivedAtoms"))
+          .put("revision", Math.addExact(op.getInt("revision"), 1))
+      }
+      check(operations.count { it.getString("operationId") in proofs } == proofs.size)
+      write(rows)
+    }
+
   /** One encrypted file commit installs shared evidence, cursors and every child allocation. */
-  fun saveGroup(group: JSONObject, expected: List<JSONObject?>, proof: JSONObject) =
+  fun saveGroup(
+    group: JSONObject,
+    expected: List<JSONObject?>,
+    proof: JSONObject,
+    chainId: Int = 4663,
+    vault: JSONObject? = null,
+  ) =
     synchronized(lock) {
       val root = readRoot()
       val rows = root.getJSONArray("operations")
@@ -358,7 +463,7 @@ internal class EarnPayoutJournal(
       val id = depositDigest(depositCanonical(group))
       check(proof.getString("groupId") == id)
       val members = group.getJSONArray("members").objects()
-      val actual = earnPayoutGroupChildren(group, entries(rows))
+      val actual = earnPayoutGroupChildren(group, entries(rows), chainId, vault)
       check(actual.size == expected.size && actual.size == members.size)
       for ((i, row) in actual.withIndex()) {
         val before = expected[i]
@@ -452,7 +557,7 @@ internal class EarnPayoutJournal(
           )
             continue
           val p = legacy.getJSONObject("proposal")
-          if (p.optInt("profileChainId") != 4663) continue
+          if (p.optInt("profileChainId") != chainId) continue
           val receipt = legacy.optJSONObject("receipt") ?: continue
           val hash =
             receipt.optString("transactionHash", legacy.optString("destinationTransactionHash"))

@@ -105,6 +105,7 @@ import Foundation
     let record = try store.load()
     defer { record.close() }
     try assertCashoutInactive(store: store, record: record)
+    try assertNoReservedEarnPayout(store: store, record: record)
     let credential = record.credential
     let walletId = record.id
     let engine = StoredSwapEngine(

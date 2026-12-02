@@ -14,13 +14,16 @@ internal fun readEarnInvestmentPositions(
   fun file(name: String) =
     AndroidWalletFile(context, "gizu-earn-$name-${record.journalId}.enc", 4 * 1024 * 1024)
   val key = { checkNotNull(AndroidWalletKeys().existing()) }
+  val withdrawalJournal =
+    EarnWithdrawalJournal(file("withdrawal"), key, record.id, record.journalId)
   return earnInvestmentPositions(
     record,
     walletId,
     EarnVaultJournal(file("vault"), key, record.id, record.journalId).all(),
     EarnSponsoredJournal(file("sponsored"), key, record.id, record.journalId).all(),
     EarnLiquidityJournal(file("liquidity"), key, record.id, record.journalId).all(),
-    EarnWithdrawalJournal(file("withdrawal"), key, record.id, record.journalId).all(),
+    withdrawalJournal.all(),
+    if (record.hasVaultCycles) withdrawalJournal.allVaultSelections() else emptyList(),
   )
 }
 
@@ -31,6 +34,7 @@ internal fun earnInvestmentPositions(
   sponsored: List<JSONObject>,
   liquidity: List<JSONObject>,
   withdrawals: List<JSONObject>,
+  vaultSelections: List<JSONObject> = emptyList(),
 ): List<Map<String, Any>> {
   check(record.id == walletId && record.verified)
   val cycles =
@@ -282,5 +286,55 @@ internal fun earnInvestmentPositions(
         )
     }
   }
+  for (cycle in cycles.filter { it.has("vaultRef") && !it.optBoolean("depositAbandoned") }) {
+    for (slot in distributionWeights(cycle.getJSONObject("distribution")).indices) {
+      val position = registeredEarnIdentity(cycle, slot).toMutableMap()
+      position["activity"] = if (cycle.optBoolean("depositFinished")) "invested" else "pending"
+      position["recoveryRequired"] = record.earnRecoveryRequired || record.discoveryRecoveryRequired
+      val completed = mutableListOf<String>()
+      for (selection in vaultSelections) {
+        val snapshot = selection.getJSONObject("snapshot")
+        if (!nativeJsonEqual(snapshot.get("vault"), cycle.get("vaultRef"))) continue
+        val matches =
+          snapshot.getJSONArray("portions").objects().any {
+            it.optInt("investmentSlot", -1) == slot &&
+              it.getInt("cycleIndex") == cycle.getInt("cycleIndex") &&
+              it.getString("walletGeneration") == cycle.getString("walletGeneration") &&
+              it.getString("intentId") == cycle.getString("intentId")
+          }
+        if (!matches) continue
+        val request = selection.getJSONObject("request").getString("requestId")
+        when (snapshot.getString("phase")) {
+          "completed" -> completed += request
+          "returning" -> position["withdrawalAttention"] = "returning"
+          "withdrawing" -> position["withdrawalAttention"] = "confirming"
+          "review",
+          "paused" -> position["withdrawalAttention"] = "unfinished"
+        }
+      }
+      if (completed.isNotEmpty()) {
+        position["completedWithdrawalRequestIds"] = completed.sorted()
+        position["withdrawalComplete"] = !position.containsKey("withdrawalAttention")
+      }
+      result += position
+    }
+  }
   return result
+}
+
+internal fun registeredEarnIdentity(cycle: JSONObject, slot: Int): Map<String, Any> {
+  fun fields(objectValue: JSONObject): Map<String, Any> =
+    objectValue.keys().asSequence().associateWith {
+      val value = objectValue.get(it)
+      if (value is JSONObject) fields(value) else value
+    }
+  return mapOf(
+    "earnContractVersion" to 3,
+    "intentId" to cycle.getString("intentId"),
+    "cycleIndex" to cycle.getInt("cycleIndex"),
+    "investmentSlot" to slot,
+    "walletGeneration" to cycle.getString("walletGeneration"),
+    "vault" to fields(cycle.getJSONObject("vaultRef")),
+    "descriptor" to fields(cycle.getJSONObject("descriptor")),
+  )
 }

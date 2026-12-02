@@ -232,53 +232,52 @@ class TokenBalanceSyncBoundedTest {
   }
 
   @Test
-  fun baseBatchesStayWithinItsPerSecondCallLimitWhileOtherChainsKeepFortyPerBatch() =
-    runBlocking {
-      fun echo(sizes: MutableList<Int>): suspend (String) -> String = { body ->
-        val batch = JSONArray(body)
-        sizes.add(batch.length())
-        JSONArray(
-            (0 until batch.length()).map { index ->
-              JSONObject()
-                .put("jsonrpc", "2.0")
-                .put("id", batch.getJSONObject(index).getInt("id"))
-                .put("result", "0x0")
-            }
-          )
-          .toString()
-      }
-      val requests = List(80) { "eth_call" to JSONArray() }
-      var now = 5_000L
-      val pauses = mutableListOf<Long>()
-      val baseSizes = mutableListOf<Int>()
-      val base =
-        NativePortfolioRpc(
-          "https://mainnet.base.org",
-          post = echo(baseSizes),
-          clockMs = { now },
-          pause = {
-            pauses.add(it)
-            now += it
-          },
+  fun baseBatchesStayWithinItsPerSecondCallLimitWhileOtherChainsKeepFortyPerBatch() = runBlocking {
+    fun echo(sizes: MutableList<Int>): suspend (String) -> String = { body ->
+      val batch = JSONArray(body)
+      sizes.add(batch.length())
+      JSONArray(
+          (0 until batch.length()).map { index ->
+            JSONObject()
+              .put("jsonrpc", "2.0")
+              .put("id", batch.getJSONObject(index).getInt("id"))
+              .put("result", "0x0")
+          }
         )
-      assertEquals(80, base.calls(requests).size)
-      assertEquals(listOf(25, 25, 25, 5), baseSizes)
-      assertEquals(listOf(1_000L, 1_000L, 1_000L), pauses)
-      // A later read on the same client still waits out the previous batch's second.
-      base.calls(requests.take(1))
-      assertEquals(1_000L, pauses.last())
-
-      val otherSizes = mutableListOf<Int>()
-      val arbitrum =
-        NativePortfolioRpc(
-          "https://arb1.arbitrum.io/rpc",
-          post = echo(otherSizes),
-          clockMs = { error("only Base paces its batches") },
-          pause = { error("only Base paces its batches") },
-        )
-      assertEquals(80, arbitrum.calls(requests).size)
-      assertEquals(listOf(40, 40), otherSizes)
+        .toString()
     }
+    val requests = List(80) { "eth_call" to JSONArray() }
+    var now = 5_000L
+    val pauses = mutableListOf<Long>()
+    val baseSizes = mutableListOf<Int>()
+    val base =
+      NativePortfolioRpc(
+        "https://mainnet.base.org",
+        post = echo(baseSizes),
+        clockMs = { now },
+        pause = {
+          pauses.add(it)
+          now += it
+        },
+      )
+    assertEquals(80, base.calls(requests).size)
+    assertEquals(listOf(25, 25, 25, 5), baseSizes)
+    assertEquals(listOf(1_000L, 1_000L, 1_000L), pauses)
+    // A later read on the same client still waits out the previous batch's second.
+    base.calls(requests.take(1))
+    assertEquals(1_000L, pauses.last())
+
+    val otherSizes = mutableListOf<Int>()
+    val arbitrum =
+      NativePortfolioRpc(
+        "https://arb1.arbitrum.io/rpc",
+        post = echo(otherSizes),
+        clockMs = { error("only Base paces its batches") },
+        pause = { error("only Base paces its batches") },
+      )
+    assertEquals(80, arbitrum.calls(requests).size)
+    assertEquals(listOf(40, 40), otherSizes)
+  }
 
   companion object {
     const val TOKEN = "0x754704bc059f8c67012fed69bc8a327a5aafb603"

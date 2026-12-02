@@ -22,18 +22,27 @@ export function VaultPositionScreen({
   route,
   navigation,
 }: NativeStackScreenProps<RootStackParamList, "VaultPosition">) {
-  const { profileId } = route.params;
-  const profile = earnProfiles[profileId];
+  const { profileId, vault } = route.params;
+  const profile = profileId ? earnProfiles[profileId] : vault?.descriptor;
   const portfolio = useMainnetWallet();
   const coverage = useSharedWithdrawalState();
-  const position = profile ? portfolioVaultPosition(portfolio.snapshot, profileId) : null;
+  const position = profile
+    ? portfolioVaultPosition(portfolio.snapshot, vault?.vault ?? profileId!)
+    : null;
   const amount = position ? portfolioAssetAmount(position, true) : null;
-  const idle = amount !== null && BigInt(amount) === 0n && !coverage.canWithdraw(profileId);
+  const canWithdraw = profileId
+    ? coverage.canWithdraw(profileId)
+    : vault
+      ? coverage.registeredCanWithdraw(vault.vault, amount)
+      : false;
+  const pendingDeposit = vault ? coverage.registeredPendingDeposit(vault.vault) : undefined;
+  const idle = amount !== null && BigInt(amount) === 0n && !canWithdraw;
+  const withdrawal = vault ? { vault } : { profileId: profileId! };
   return (
     <Screen>
       <BackAction fallback="Vaults" />
       <Typography variant="title">
-        {profile ? vaultNames[profileId] : "Vault unavailable"}
+        {profile ? (vault?.name ?? vaultNames[profileId!]) : "Vault unavailable"}
       </Typography>
       <Surface>
         <View className="gap-3 p-5">
@@ -49,19 +58,37 @@ export function VaultPositionScreen({
           )}
         </View>
       </Surface>
+      {vault && pendingDeposit && (
+        <Button
+          label="Continue saved deposit"
+          variant="secondary"
+          onPress={() =>
+            navigation.navigate("EarnInvestment", { intentId: pendingDeposit.intentId, vault })
+          }
+        />
+      )}
       <WithdrawalStatusNotice
-        attention={coverage.attentionFor(profileId)}
-        onOpenWithdrawal={() => navigation.navigate("VaultWithdrawal", { profileId })}
-        canCheckPastReturn={coverage.hasPastReturn(profileId)}
+        attention={
+          profileId
+            ? coverage.attentionFor(profileId)
+            : vault
+              ? coverage.registeredAttention(vault.vault)
+              : null
+        }
+        onOpenWithdrawal={() => navigation.navigate("VaultWithdrawal", withdrawal)}
+        canCheckPastReturn={profileId ? coverage.hasPastReturn(profileId) : false}
         onCheckPastReturn={() =>
-          navigation.navigate("VaultWithdrawal", { profileId, historyOnly: true })
+          navigation.navigate(
+            "VaultWithdrawal",
+            profileId ? { profileId, historyOnly: true } : { ...withdrawal, historyOnly: true },
+          )
         }
       />
       {!idle && <Typography>Your funds remain invested until you choose to withdraw.</Typography>}
       <Button
         label="Withdraw"
-        disabled={!profile || !coverage.canWithdraw(profileId)}
-        onPress={() => navigation.navigate("VaultWithdrawal", { profileId })}
+        disabled={!profile || !canWithdraw}
+        onPress={() => navigation.navigate("VaultWithdrawal", withdrawal)}
       />
       <Button
         label="Refresh position"

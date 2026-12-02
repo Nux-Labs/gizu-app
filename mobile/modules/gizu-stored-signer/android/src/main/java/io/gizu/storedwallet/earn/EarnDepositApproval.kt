@@ -730,3 +730,114 @@ internal fun depositReviewDeposits(review: JSONObject): List<JSONObject> =
 
 internal fun depositChildId(journeyId: String, slot: Int? = null): String =
   if (slot == null) "vault_$journeyId" else "vault_${journeyId}_$slot"
+
+/**
+ * USDC inputs, underlying payout/assets, gas-token units and shares are separate integer domains.
+ */
+internal fun requireVaultReviewBounds(row: JSONObject, review: JSONObject) {
+  val distribution = row.getJSONObject("distribution")
+  check(nativeJsonEqual(review.get("distribution"), distribution))
+  check(review.getString("journeyId") == row.getString("journeyId"))
+  check(review.getString("sourceBudgetAtoms") == row.getString("budgetAtoms"))
+  val quoted = review.getLong("quotedAtMs")
+  check(quoted > 0 && review.getLong("expiresAtMs") - quoted in 1..60000)
+  val destinations = row.getJSONArray("destinations").objects().map { it.getString("address") }
+  val minimum = MutableList(destinations.size) { BigInteger.ZERO }
+  val estimated = MutableList(destinations.size) { BigInteger.ZERO }
+  var offset = BigInteger.ZERO
+  val sources = review.getJSONArray("sources").objects()
+  check(
+    sources.isNotEmpty() &&
+      sources.map { it.getString("operationId") }.distinct().size == sources.size
+  )
+  for (source in sources) {
+    val credit = depositAtoms(source.getString("minimumCreditAtoms"), true)
+    val expected = distributionAmounts(distribution, credit, offset)
+    val allocations = source.getJSONArray("allocations").objects()
+    check(allocations.size == destinations.size)
+    for ((slot, leg) in allocations.withIndex()) {
+      check(leg.getString("recipient").equals(destinations[slot], true))
+      val reserve = review.optJSONObject("gasReserve")
+      check(depositAtoms(leg.getString("inputAtoms"), reserve == null) == expected[slot])
+      val low = depositAtoms(leg.getString("minimumOutputAtoms"), reserve == null)
+      val high = depositAtoms(leg.getString("estimatedOutputAtoms"), reserve == null)
+      if (reserve != null) {
+        val wanted = mutableListOf<String>()
+        val slice =
+          guardedGasSlice(
+            distribution,
+            slot,
+            row.getString("distributionBudgetAtoms"),
+            reserve.getString("slotGasInputUsdcAtoms"),
+            offset.toString(),
+            credit.toString(),
+          )
+        if (slice.getString("gasAtoms") != "0") wanted += "gas-reserve"
+        if (slice.getString("underlyingAtoms") != "0") wanted += "vault-underlying"
+        val sublegs = leg.getJSONArray("sublegs").objects()
+        check(sublegs.map { it.getJSONObject("suballocation").getString("purpose") } == wanted)
+        for (sub in sublegs) {
+          val spec = sub.getJSONObject("suballocation")
+          check(
+            spec.getString("distributionBudgetAtoms") == row.getString("distributionBudgetAtoms") &&
+              spec.getString("slotGasInputUsdcAtoms") == reserve.getString("slotGasInputUsdcAtoms")
+          )
+          check(
+            sub.getString("recipient").equals(destinations[slot], true) &&
+              sub.getString("inputAtoms") ==
+                guardedGasInput(distribution, slot, spec, offset.toString(), credit.toString())
+          )
+          check(
+            depositAtoms(sub.getString("minimumOutputAtoms"), true) <=
+              depositAtoms(sub.getString("estimatedOutputAtoms"), true)
+          )
+        }
+        val underlying =
+          sublegs.singleOrNull {
+            it.getJSONObject("suballocation").getString("purpose") == "vault-underlying"
+          }
+        check(
+          low ==
+            (underlying?.let { depositAtoms(it.getString("minimumOutputAtoms")) }
+              ?: BigInteger.ZERO) &&
+            high ==
+              (underlying?.let { depositAtoms(it.getString("estimatedOutputAtoms")) }
+                ?: BigInteger.ZERO)
+        )
+      }
+      check(low <= high)
+      minimum[slot] += low
+      estimated[slot] += high
+    }
+    offset += credit
+  }
+  val shares = row.getJSONObject("descriptor").getInt("shareDecimals")
+  val deposits = review.getJSONArray("deposits").objects()
+  check(deposits.size == destinations.size)
+  for ((slot, deposit) in deposits.withIndex()) {
+    check(
+      deposit.getInt("slot") == slot &&
+        deposit.getString("recipient").equals(destinations[slot], true)
+    )
+    check(deposit.getInt("shareDecimals") == shares)
+    val low = depositAtoms(deposit.getString("minimumAssetsAtoms"), true)
+    val high = depositAtoms(deposit.getString("estimatedAssetsAtoms"), true)
+    val assetCost = depositAtoms(deposit.getString("assetCostAtoms"))
+    check(low <= high && low + assetCost <= minimum[slot] && high <= estimated[slot])
+    depositAtoms(deposit.getString("minimumSharesAtoms"), true)
+  }
+  val total = review.getJSONObject("deposit")
+  check(total.getInt("shareDecimals") == shares)
+  for (field in
+    listOf(
+      "estimatedAssetsAtoms",
+      "minimumAssetsAtoms",
+      "minimumSharesAtoms",
+      "assetCostAtoms",
+      "maximumFeeAtoms",
+      "withdrawalReserveAtoms",
+    )) {
+    val sum = deposits.fold(BigInteger.ZERO) { acc, d -> acc + depositAtoms(d.getString(field)) }
+    check(sum == depositAtoms(total.getString(field)))
+  }
+}

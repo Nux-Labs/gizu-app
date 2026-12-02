@@ -44,26 +44,26 @@ internal class EarnWithdrawalJournal(
   private val lock = locks.computeIfAbsent("$walletId:$generation") { Any() }
   private val aad = "gizu-earn-withdrawal:v1:$walletId:$generation".toByteArray()
 
-  private fun read(): JSONArray {
-    if (!file.exists()) return JSONArray()
+  private fun readRoot(): JSONObject {
+    if (!file.exists())
+      return JSONObject().put("version", 1).put("walletId", walletId).put("operations", JSONArray())
     val clear = CryptoEnvelope.decrypt(key(), file.read(), aad)
     try {
       val root = JSONObject(String(clear, Charsets.UTF_8))
       check(root.getInt("version") == 1 && root.getString("walletId") == walletId)
-      return root.getJSONArray("operations").also { check(it.length() <= 100_000) }
+      check(root.getJSONArray("operations").length() <= 100_000)
+      return root
     } finally {
       clear.fill(0)
     }
   }
 
-  private fun write(rows: JSONArray) {
-    val clear =
-      JSONObject()
-        .put("version", 1)
-        .put("walletId", walletId)
-        .put("operations", rows)
-        .toString()
-        .toByteArray()
+  private fun read() = readRoot().getJSONArray("operations")
+
+  private fun write(rows: JSONArray) = writeRoot(readRoot().put("operations", rows))
+
+  private fun writeRoot(root: JSONObject) {
+    val clear = root.toString().toByteArray()
     try {
       check(clear.size <= 15 * 1024 * 1024)
       file.write(CryptoEnvelope.encrypt(key(), clear, aad))
@@ -71,6 +71,150 @@ internal class EarnWithdrawalJournal(
       clear.fill(0)
     }
   }
+
+  private fun byRequest(root: JSONObject, request: JSONObject): JSONObject? {
+    val entry =
+      root.optJSONObject("vaultSelections")?.optJSONObject(request.getString("requestId"))
+        ?: return null
+    check(nativeJsonEqual(entry.get("request"), request)) { "Withdrawal request changed" }
+    return entry.getJSONObject("snapshot")
+  }
+
+  fun allVaultSelections(): List<JSONObject> =
+    synchronized(lock) {
+      val saved = readRoot().optJSONObject("vaultSelections") ?: return@synchronized emptyList()
+      saved.keys().asSequence().map(saved::getJSONObject).toList()
+    }
+
+  fun existingVaultSelection(request: JSONObject): JSONObject? =
+    synchronized(lock) { byRequest(readRoot(), request) }
+
+  fun reserveVaultSelection(request: JSONObject, prepare: () -> JSONObject): JSONObject =
+    synchronized(lock) {
+      val root = readRoot()
+      byRequest(root, request)?.let {
+        return@synchronized it
+      }
+      val rows = root.optJSONObject("vaultSelections") ?: JSONObject()
+      check(rows.length() < 100_000)
+      val ref = request.optJSONObject("vault")
+      for (id in rows.keys()) {
+        val saved = rows.getJSONObject(id).getJSONObject("snapshot")
+        check(
+          ref == null ||
+            ref.getString("vaultId") != saved.getJSONObject("vault").getString("vaultId") ||
+            saved.optString("phase") in setOf("cancelled", "completed")
+        ) {
+          "Finish the existing vault withdrawal"
+        }
+      }
+      val snapshot = prepare()
+      rows.put(
+        request.getString("requestId"),
+        JSONObject().put("request", request).put("snapshot", snapshot),
+      )
+      writeRoot(root.put("vaultSelections", rows))
+      snapshot
+    }
+
+  fun findVaultSelection(vaultId: String): JSONObject? =
+    synchronized(lock) {
+      val rows = readRoot().optJSONObject("vaultSelections") ?: return@synchronized null
+      val matches =
+        rows
+          .keys()
+          .asSequence()
+          .map { rows.getJSONObject(it).getJSONObject("snapshot") }
+          .filter {
+            it.getJSONObject("vault").getString("vaultId") == vaultId &&
+              it.getString("phase") !in setOf("completed", "cancelled")
+          }
+          .toList()
+      check(matches.size <= 1) { "Conflicting saved withdrawals" }
+      matches.singleOrNull()
+    }
+
+  fun saveVaultRenewal(id: String, revision: Int, terms: JSONObject): JSONObject =
+    synchronized(lock) {
+      val root = readRoot()
+      val rows = root.getJSONObject("vaultSelections")
+      val snapshot =
+        rows
+          .keys()
+          .asSequence()
+          .map { rows.getJSONObject(it).getJSONObject("snapshot") }
+          .single { it.getString("withdrawalId") == id }
+      check(
+        snapshot.getInt("revision") == revision &&
+          snapshot.getString("phase") !in setOf("completed", "cancelled")
+      )
+      val child = terms.getString("childId")
+      val renewals = snapshot.optJSONObject("renewals") ?: JSONObject()
+      val history = renewals.optJSONArray(child) ?: JSONArray()
+      history.put(JSONObject(terms.toString()))
+      snapshot.put("renewals", renewals.put(child, history)).put("revision", revision + 1)
+      writeRoot(root)
+      snapshot
+    }
+
+  fun markVaultProgress(
+    id: String,
+    revision: Int,
+    phase: String,
+    observed: JSONObject? = null,
+    pauseReason: String = "recoveryRequired",
+  ): JSONObject =
+    synchronized(lock) {
+      check(phase in setOf("withdrawing", "returning", "paused", "completed"))
+      val root = readRoot()
+      val rows = root.getJSONObject("vaultSelections")
+      val snapshot =
+        rows
+          .keys()
+          .asSequence()
+          .map { rows.getJSONObject(it).getJSONObject("snapshot") }
+          .single { it.getString("withdrawalId") == id }
+      check(
+        snapshot.getInt("revision") == revision &&
+          snapshot.getString("phase") !in setOf("cancelled", "completed")
+      )
+      snapshot.put("phase", phase).put("revision", revision + 1)
+      if (phase == "paused") {
+        check(pauseReason in setOf("recoveryRequired", "approvalRequired"))
+        snapshot.put("pauseReason", pauseReason)
+      } else snapshot.remove("pauseReason")
+      if (observed != null) snapshot.put("observed", observed)
+      writeRoot(root)
+      snapshot
+    }
+
+  fun vaultSelection(id: String, cancelRevision: Int? = null): JSONObject =
+    synchronized(lock) {
+      val root = readRoot()
+      val rows = root.getJSONObject("vaultSelections")
+      val snapshot =
+        rows
+          .keys()
+          .asSequence()
+          .map { rows.getJSONObject(it).getJSONObject("snapshot") }
+          .single { it.getString("withdrawalId") == id }
+      if (cancelRevision != null) {
+        val currentRevision = snapshot.getInt("revision")
+        check(cancelRevision in 1..currentRevision)
+        val phase = snapshot.getString("phase")
+        if (
+          phase in setOf("cancelled", "completed") ||
+            phase == "paused" && snapshot.optString("pauseReason") == "cancelled"
+        )
+          return@synchronized snapshot
+        snapshot
+          .put("phase", if (phase == "review") "cancelled" else "paused")
+          .put("pauseReason", "cancelled")
+          .put("revision", currentRevision + 1)
+        writeRoot(root)
+      }
+      snapshot
+    }
 
   private fun entries(rows: JSONArray) = (0 until rows.length()).map(rows::getJSONObject)
 

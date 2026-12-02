@@ -39,6 +39,31 @@ class EarnSponsoredJournalTest {
     EarnSponsoredJournal(file, { key }, wallet, generation)
 
   @Test
+  fun legacyAndDescriptorScopedSourceRowsShareANonceFenceAndCannotMutateEachOther() {
+    val file = File()
+    val scope = JSONObject().put("vaultRef", "one").put("walletGeneration", wallet)
+    val view = EarnSponsoredJournal(file, { key }, wallet, wallet, vaultScope = scope)
+    val old = journal(file)
+    view.create(proposal(), JSONObject())
+    assertTrue(old.all().isEmpty())
+    assertEquals(1, old.allSourceRows().size)
+    assertThrows(Exception::class.java) {
+      old.update("source-1", 1) { it.put("status", "escaped") }
+    }
+    assertThrows(Exception::class.java) { old.create(proposal("other"), JSONObject()) }
+    val another =
+      EarnSponsoredJournal(
+        file,
+        { key },
+        wallet,
+        wallet,
+        vaultScope = JSONObject(scope.toString()).put("vaultRef", "two"),
+      )
+    assertThrows(Exception::class.java) { another.get("source-1") }
+    assertEquals("planned", view.get("source-1").getString("status"))
+  }
+
+  @Test
   fun requestedRefundIsNativeBoundAndNeverCountsAsPrivateCredit() = runBlocking {
     val j = journal(File())
     val p =

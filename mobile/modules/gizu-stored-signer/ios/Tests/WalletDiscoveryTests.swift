@@ -23,15 +23,22 @@ final class WalletDiscoveryTests: WalletTestCase {
     try journal.save(state)
 
     var resumed = try WalletDiscoveryStore(storage: storage, record: restored).load()
-    XCTAssertEqual(resumed.offsets, [8, 1])
+    XCTAssertEqual(resumed.offsets, [8, 1, 0, 0, 0, 0])
     XCTAssertEqual(resumed.scanned, -1)
     XCTAssertEqual(resumed.checkedCount, 9)
     XCTAssertEqual(resumed.findings.first?.assets, ["Private USDC"])
     for _ in 1..<8 { resumed.observe(chainOffset: 1, finding: nil) }
+    for chain in 2..<6 {
+      for _ in 0..<8 { resumed.observe(chainOffset: chain, finding: nil) }
+    }
     try journal.save(resumed)
     XCTAssertEqual(try journal.load().scanned, 0)
-    XCTAssertEqual(try journal.load().checkedCount, 16)
+    XCTAssertEqual(try journal.load().checkedCount, 48)
+    try journal.recordFinding(.init(chainId: 8453, cycle: 9, role: "invest", slot: 0, assets: ["Vault shares"]))
+    try journal.recordFinding(.init(chainId: 143, cycle: 1, role: "invest", slot: 0, assets: ["USDC"]))
     let current = try storage.load()
+    XCTAssertEqual(current.discoveryHighWater, 9)
+    XCTAssertTrue(current.discoveryRecoveryRequired)
     defer { current.close() }
     XCTAssertTrue(current.earnRecoveryRequired)
 

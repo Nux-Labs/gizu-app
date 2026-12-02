@@ -79,6 +79,10 @@ internal class WalletRecord(
           row.getInt("withdrawalIndex") in 3 until JSONObject(roleRegistry).getInt("nextRecipient")
         )
     }
+    rows
+      .objects()
+      .firstOrNull { it.optInt("cycleIndex") == earnCycleIndex && it.has("vaultRef") }
+      ?.let { require(it.getInt("chainId") == earnChain) }
     require(
       earnChain in setOf(0, 1, 4663) ||
         rows.objects().any {
@@ -313,6 +317,45 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
             cycles = history.toString(),
           )
           .use { save(it) }
+        row.toString()
+      }
+    }
+
+  /** Freeze gas suballocation before payout; retries cannot change the saved value. */
+  fun freezeEarnGasReserve(
+    expected: WalletRecord,
+    intentId: String,
+    gasReserveJson: String,
+  ): String =
+    synchronized(lock) {
+      load().use { current ->
+        checkIdentity(current, expected)
+        check(
+          current.verified &&
+            expected.verified &&
+            !current.earnRecoveryRequired &&
+            !current.discoveryRecoveryRequired
+        )
+        require(gasReserveJson.toByteArray().size <= 2048)
+        val reserve = JSONObject(gasReserveJson)
+        val rows = JSONArray(current.earnCycles)
+        val index =
+          (0 until rows.length()).singleOrNull {
+            rows.getJSONObject(it).optString("intentId") == intentId
+          }
+        check(index != null)
+        val row = rows.getJSONObject(index)
+        check(
+          row.getInt("earnContractVersion") == 3 &&
+            row.getString("walletGeneration") == current.journalId
+        )
+        if (row.has("gasReserve")) check(nativeJsonEqual(row.getJSONObject("gasReserve"), reserve))
+        else {
+          check(!row.getBoolean("depositFinished") && !row.optBoolean("depositAbandoned"))
+          row.put("gasReserve", reserve)
+        }
+        uniffi.gizu_stored_signer_core.validateSavedEarnVault(row.toString())
+        replacement(current, cycles = rows.toString()).use { save(it) }
         row.toString()
       }
     }

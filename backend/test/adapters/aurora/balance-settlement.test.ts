@@ -704,15 +704,52 @@ test("Avalanche receipt gate leaves pending source uncredited then seals only bo
 });
 
 test("retired private collateral in an authentic saved source credit cannot become Base credit", async () => {
-  const f=setup(), envelopes=new EarnRecoveryEnvelope(key);
-  const oldBalance={confidentialAddress:C,assetId:monadUsdcAssetId,available:"100",timestampMs:now,authenticated:true,operationScoped:false};
-  const oldQuote=envelopes.open("native-quote",f.expected.quoteEnvelope) as any;
-  oldQuote.quote.destinationAsset=monadUsdcAssetId;
-  oldQuote.settlement.destinationAsset=monadUsdcAssetId;
-  const expected={...f.expected,baselineEnvelope:envelopes.seal("private-balance",oldBalance),quoteEnvelope:envelopes.seal("native-quote",oldQuote)};
-  const binding=Object.fromEntries(Object.entries(expected).filter(([k])=>k!=="revision").sort(([a],[b])=>a.localeCompare(b)));
-  const proof={operationId:expected.operationId,revision:expected.revision,confidentialAddress:C,assetId:monadUsdcAssetId,depositAddress:deposit,transactionHash:tx,timestampMs:now,authenticated:true,operationScoped:true,creditedAtoms:"995000",status:"credited",verification:"balance-delta-v1"};
-  const settlementEnvelope=envelopes.seal("source-credit",{binding,proof});
-  await assert.rejects(f.service().read(await auth(),{...expected,settlementEnvelope}));
-  assert.equal(f.calls.length,0);
+  const f = setup(),
+    envelopes = new EarnRecoveryEnvelope(key);
+  const oldBalance = {
+    confidentialAddress: C,
+    assetId: monadUsdcAssetId,
+    available: "100",
+    timestampMs: now,
+    authenticated: true,
+    operationScoped: false,
+  };
+  const oldQuote = envelopes.open(
+    "native-quote",
+    f.expected.quoteEnvelope,
+  ) as any;
+  oldQuote.quote.destinationAsset = monadUsdcAssetId;
+  oldQuote.settlement.destinationAsset = monadUsdcAssetId;
+  const expected = {
+    ...f.expected,
+    baselineEnvelope: envelopes.seal("private-balance", oldBalance),
+    quoteEnvelope: envelopes.seal("native-quote", oldQuote),
+  };
+  const binding = Object.fromEntries(
+    Object.entries(expected)
+      .filter(([k]) => k !== "revision")
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  const proof = {
+    operationId: expected.operationId,
+    revision: expected.revision,
+    confidentialAddress: C,
+    assetId: monadUsdcAssetId,
+    depositAddress: deposit,
+    transactionHash: tx,
+    timestampMs: now,
+    authenticated: true,
+    operationScoped: true,
+    creditedAtoms: "995000",
+    status: "credited",
+    verification: "balance-delta-v1",
+  };
+  const settlementEnvelope = envelopes.seal("source-credit", {
+    binding,
+    proof,
+  });
+  await assert.rejects(
+    f.service().read(await auth(), { ...expected, settlementEnvelope }),
+  );
+  assert.equal(f.calls.length, 0);
 });

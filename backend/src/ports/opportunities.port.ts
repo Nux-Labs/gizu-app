@@ -1,3 +1,4 @@
+import type { VaultDescriptorV1, VaultRefV1 } from "../domain/earn-vaults.ts";
 import type { CatalogAsset } from "../domain/catalog.ts";
 
 export type Opportunity = {
@@ -9,6 +10,12 @@ export type Opportunity = {
   totalApr: number | null;
   tvl: number | null;
   vaultAddress?: string;
+  earnVault?: {
+    name: string;
+    vault: VaultRefV1;
+    descriptor: VaultDescriptorV1;
+  };
+  earnVaultAdmittedUntilMs?: number;
   rateType?: "apr" | "apy";
   /** Explicit server-configured promotion; does not qualify native deposit support. */
   featured?: boolean;

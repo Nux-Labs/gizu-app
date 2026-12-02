@@ -2,8 +2,19 @@ import CryptoKit
 import Foundation
 
 internal enum StoredBackupCodec {
+  /** Reopening an older file must not verify newer allocation/recovery coverage. */
+  static func covers(_ restored: WalletRecord, wallet original: WalletRecord) -> Bool {
+    restored.id == original.id && restored.credential == original.credential
+      && restored.entropy == original.entropy && restored.roleRegistry == original.roleRegistry
+      && restored.earnChain == original.earnChain
+      && restored.earnRecoveryRequired == original.earnRecoveryRequired
+      && restored.earnCycleIndex == original.earnCycleIndex
+      && restored.earnCycles == original.earnCycles
+      && restored.discoveryHighWater == original.discoveryHighWater
+      && restored.discoveryRecoveryRequired == original.discoveryRecoveryRequired
+  }
   private static func header(_ bytes: Data) throws -> [String: Any] {
-    try require(!bytes.isEmpty && bytes.count <= WalletLimits.backupBytes)
+    try require(!bytes.isEmpty && bytes.count <= WalletLimits.vaultBackupBytes)
     guard let h = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
       throw WalletFailure.invalid
     }
@@ -16,6 +27,7 @@ internal enum StoredBackupCodec {
         && [1, 2, 3, 4].contains(h["version"] as? Int ?? 0)
         && h["rpId"] as? String == "gizu.io"
         && h["derivationVersion"] as? String == "gizu-stored-evm-v1")
+    try require(version.intValue == 4 || bytes.count <= WalletLimits.backupBytes)
     if version.intValue == 2 { try requireRoleRegistry(try text(h, "roleRegistry")) }
     else { try require(h["roleRegistry"] == nil) }
     guard let id = h["walletId"] as? String, UUID(uuidString: id) != nil else {
@@ -71,7 +83,7 @@ internal enum StoredBackupCodec {
       clear, key: SymmetricKey(data: prf), aad: aad(h)
     ).base64URL
     let bytes = try JSONSerialization.data(withJSONObject: h, options: [.sortedKeys])
-    try require(bytes.count <= WalletLimits.backupBytes)
+    try require(bytes.count <= (version == 4 ? WalletLimits.vaultBackupBytes : WalletLimits.backupBytes))
     return bytes
   }
 
@@ -87,7 +99,7 @@ internal enum StoredBackupCodec {
     try require(prf.count == 32)
     let h = try header(bytes)
     var clear = try WalletEnvelope.decrypt(
-      Data(urlEncoded: text(h, "envelope")), key: SymmetricKey(data: prf), aad: aad(h))
+      Data(urlEncoded: text(h, "envelope"), limit: h["version"] as? Int == 4 ? WalletLimits.vaultBackupBytes : 90_000), key: SymmetricKey(data: prf), aad: aad(h))
     defer { clear.wipe() }
     let version = try integer(h, "version")
     if version >= 3 {

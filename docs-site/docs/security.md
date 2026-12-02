@@ -10,12 +10,12 @@ Gizu is self-custody. The design goal is simple: **only the user's device, with 
 
 ## Trust boundaries
 
-| Component | Can see | Can't do |
-|---|---|---|
-| Native wallet + Rust core | Key material, signed bytes, full plans | Sign without a passkey approval on device |
-| React Native UI | Public addresses, balances, proposals, status | Read secrets or signed payloads |
-| Gizu backend | Public requests, unsigned plans, signed payloads to relay | Hold user keys, sign for users, or change an approved plan |
-| Providers (Aurora, 1inch, Pimlico, Biconomy) | Parts of each operation they serve | Spend outside the signed, user-approved limits |
+| Component                                    | Can see                                                   | Can't do                                                   |
+| -------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------- |
+| Native wallet + Rust core                    | Key material, signed bytes, full plans                    | Sign without a passkey approval on device                  |
+| React Native UI                              | Public addresses, balances, proposals, status             | Read secrets or signed payloads                            |
+| Gizu backend                                 | Public requests, unsigned plans, signed payloads to relay | Hold user keys, sign for users, or change an approved plan |
+| Providers (Aurora, 1inch, Pimlico, Biconomy) | Parts of each operation they serve                        | Spend outside the signed, user-approved limits             |
 
 A backend quote or estimate never authorizes a signature. Native code checks every plan against the limits the user reviewed, and verifies settlement independently against chain data.
 
@@ -31,13 +31,13 @@ The passkey authorizes use of the local entropy. It doesn't determine your addre
 
 Keys follow BIP-39 (English, empty passphrase) and BIP-44 Ethereum paths:
 
-| Path | Role |
-|---|---|
-| `m/44'/60'/0'/0/0` | App account |
-| `m/44'/60'/0'/0/1` | Funding account: public USDC on every funding network |
-| `m/44'/60'/0'/0/2` | Private account: owner of the private USDC balance |
-| `m/44'/60'/0'/0/3` and up | Fresh recipients, allocated in order and recorded before use |
-| `m/44'/60'/145'/{chainId}'/…` | Vault investment slots, per chain |
+| Path                          | Role                                                         |
+| ----------------------------- | ------------------------------------------------------------ |
+| `m/44'/60'/0'/0/0`            | App account                                                  |
+| `m/44'/60'/0'/0/1`            | Funding account: public USDC on every funding network        |
+| `m/44'/60'/0'/0/2`            | Private account: owner of the private USDC balance           |
+| `m/44'/60'/0'/0/3` and up     | Fresh recipients, allocated in order and recorded before use |
+| `m/44'/60'/145'/{chainId}'/…` | Vault investment slots, per chain                            |
 
 Because every address comes from the same entropy, one backup restores them all. After a restore, Gizu rediscovers balances by scanning recipient indexes within a bounded gap.
 

@@ -1,5 +1,6 @@
 import { ActivityHistory } from "./ActivityHistory";
 import type { OwnedPortfolioAsset } from "@/domain/wallet/storedSigner";
+import type { EarnDepositTarget } from "@/domain/earn/vaults";
 import { monadUsdc } from "@/domain/wallet/assets";
 import { useCallback, type ReactNode } from "react";
 import { View } from "react-native";
@@ -44,6 +45,8 @@ import {
   portfolioAssetValue,
   portfolioUsdcBalance,
   vaultPositionProfile,
+  registeredVaultFromPosition,
+  portfolioVaultPosition,
 } from "@/domain/wallet/portfolioValue";
 import type { EarnProfileId } from "@/domain/earn/types";
 
@@ -145,14 +148,22 @@ function OwnedBalances({
   navigation,
 }: {
   assets: NamedPortfolioAsset[];
-  onOpenVault: (profile: EarnProfileId) => void;
+  onOpenVault: (profile: EarnDepositTarget) => void;
   onCheckPastReturn: (profile: EarnProfileId) => void;
   onOpenWithdrawal: (profile: EarnProfileId) => void;
   navigation: AssetNavigation;
 }) {
   const { snapshot, loading, refresh } = useMainnetWallet();
   const withdrawal = useSharedWithdrawalState();
-  const positions = snapshot?.positions?.filter(visible) ?? [];
+  const positions =
+    snapshot?.positions?.filter(
+      (row) =>
+        visible(row) ||
+        (!!row.vault &&
+          (withdrawal.registeredCanWithdraw(row.vault, "0") ||
+            !!withdrawal.registeredPendingDeposit(row.vault))),
+    ) ?? [];
+  const drawnVaults = new Set<string>();
   // Assets always has a section. "Nothing held" needs a complete token read; until then it loads.
   const settled = !!snapshot?.ownedAssets && !loading && snapshot.ownedBalanceComplete !== false;
   // Legacy snapshots observe public USDC only; this display row does not add token coverage.
@@ -191,6 +202,21 @@ function OwnedBalances({
         <View className="gap-3">
           <Typography variant="section">Your vaults</Typography>
           {positions.map((position) => {
+            const vault = registeredVaultFromPosition(position);
+            if (vault) {
+              const identity = JSON.stringify([vault.vault.vaultId, vault.vault.descriptorHash]);
+              if (drawnVaults.has(identity)) return null;
+              drawnVaults.add(identity);
+              return (
+                <VaultPositionCard
+                  key={identity}
+                  position={portfolioVaultPosition(snapshot, vault.vault) ?? position}
+                  vault={vault}
+                  loading={loading}
+                  onPress={() => onOpenVault(vault)}
+                />
+              );
+            }
             const profileId = vaultPositionProfile(position);
             return profileId ? (
               <VaultPositionCard
@@ -384,7 +410,12 @@ export function MainnetPortfolioScreen({
       {/* Home Earn shortcut is temporarily hidden; the Earn flow remains available. */}
       <OwnedBalances
         assets={assets}
-        onOpenVault={(profileId) => root.navigate("VaultPosition", { profileId })}
+        onOpenVault={(target) =>
+          root.navigate(
+            "VaultPosition",
+            typeof target === "string" ? { profileId: target } : { vault: target },
+          )
+        }
         onOpenWithdrawal={(profileId) => root.navigate("VaultWithdrawal", { profileId })}
         onCheckPastReturn={(profileId) =>
           root.navigate("VaultWithdrawal", { profileId, historyOnly: true })

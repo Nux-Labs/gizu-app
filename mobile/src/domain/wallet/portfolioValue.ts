@@ -1,5 +1,11 @@
 import { earnProfiles, type EarnProfileId } from "@/domain/earn/types";
 import { fundingTokens, isFundingChain } from "./fundingNetworks";
+import {
+  parseVaultRef,
+  parseVaultDescriptor,
+  type VaultRefV1,
+  type RegisteredEarnVault,
+} from "../earn/vaults";
 import type {
   MainnetPortfolioSnapshot,
   OwnedPortfolioAsset,
@@ -17,6 +23,7 @@ export const vaultNetworks: Record<EarnProfileId, string> = {
 };
 
 export function vaultPositionProfile(position: OwnedPortfolioPosition): EarnProfileId | null {
+  if (position.vault) return null;
   for (const profileId of Object.keys(earnProfiles) as EarnProfileId[]) {
     const profile = earnProfiles[profileId];
     if (
@@ -27,10 +34,81 @@ export function vaultPositionProfile(position: OwnedPortfolioPosition): EarnProf
   }
   return null;
 }
+
+/** Saved native metadata keeps exits discoverable even after catalog removal. */
+export function registeredVaultFromPosition(
+  position: OwnedPortfolioPosition,
+): RegisteredEarnVault | null {
+  if (!position.vault || !position.descriptor) return null;
+  try {
+    const vault = parseVaultRef(position.vault),
+      descriptor = parseVaultDescriptor(position.descriptor);
+    if (
+      vault.vaultId !== descriptor.vaultId ||
+      vault.descriptorHash !== descriptor.descriptorHash ||
+      position.chainId !== descriptor.chainId ||
+      position.token.toLowerCase() !== descriptor.address ||
+      position.decimals !== descriptor.asset.decimals
+    )
+      return null;
+    return {
+      vault,
+      descriptor,
+      name: `${descriptor.asset.symbol} vault ${descriptor.address.slice(0, 6)}…${descriptor.address.slice(-4)}`,
+    };
+  } catch {
+    return null;
+  }
+}
 export function portfolioVaultPosition(
   snapshot: MainnetPortfolioSnapshot | null | undefined,
-  profileId: EarnProfileId,
+  profileId: EarnProfileId | VaultRefV1,
 ): OwnedPortfolioPosition | null {
+  if (typeof profileId !== "string") {
+    let ref: VaultRefV1;
+    try {
+      ref = parseVaultRef(profileId);
+    } catch {
+      return null;
+    }
+    const [, chain, address] = ref.vaultId.split(":");
+    const rows = canonicalRows(snapshot?.positions ?? []).filter(
+      (row) =>
+        row.chainId === Number(chain) &&
+        row.token.toLowerCase() === address &&
+        row.vault?.vaultId === ref.vaultId &&
+        row.vault.descriptorHash === ref.descriptorHash,
+    );
+    if (!rows.length) return null;
+    const sum = (
+      key:
+        | "balanceAtoms"
+        | "shareAtoms"
+        | "underlyingAtoms"
+        | "observedUnderlyingAtoms"
+        | "valueUsdcAtoms"
+        | "valueUsdAtoms",
+    ) =>
+      rows.some((row) => row[key] == null)
+        ? null
+        : rows.reduce((n, row) => n + BigInt(row[key]!), 0n).toString();
+    return {
+      ...rows[0]!,
+      owner: undefined,
+      vault: ref,
+      balanceAtoms: sum("balanceAtoms"),
+      shareAtoms: sum("shareAtoms"),
+      underlyingAtoms: sum("underlyingAtoms"),
+      observedUnderlyingAtoms: sum("observedUnderlyingAtoms"),
+      valueUsdcAtoms: sum("valueUsdcAtoms"),
+      valueUsdAtoms: sum("valueUsdAtoms"),
+      observedAtoms: rows.reduce((n, row) => n + BigInt(row.observedAtoms), 0n).toString(),
+      complete: rows.every((row) => row.complete),
+      stale: rows.some((row) => row.stale),
+      checkedAt: Math.min(...rows.map((row) => row.checkedAt)),
+      valuationUnavailable: rows.some((row) => row.valuationUnavailable),
+    };
+  }
   return (
     canonicalRows(snapshot?.positions ?? []).find(
       (position) => vaultPositionProfile(position) === profileId,

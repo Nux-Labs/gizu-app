@@ -57,9 +57,10 @@ internal class EarnSourceReplanner(
   private val sourceIdentity: (WalletRecord, Int) -> String = ::publicAccountAddress,
   private val confidentialIdentity: (WalletRecord) -> String = ::cycleConfidential,
   private val now: () -> Long = System::currentTimeMillis,
+  private val walletCheck: (WalletRecord, String) -> Unit = ::requireSponsoredWallet,
 ) {
   suspend fun replan(record: WalletRecord, op: JSONObject): Pair<JSONObject, JSONObject> {
-    requireSponsoredWallet(record, op.getString("walletId"))
+    walletCheck(record, op.getString("walletId"))
     check(
       !op.sponsoredSpendSaved() &&
         !op.optBoolean("signingPending") &&

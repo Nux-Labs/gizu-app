@@ -22,13 +22,14 @@ internal final class WalletStorage {
 
   func load() throws -> WalletRecord {
     guard let key = try keys.existing() else { throw WalletFailure.unavailable }
-    var clear = try WalletEnvelope.decrypt(
-      files.read("wallet.enc", limit: WalletLimits.walletRecordBytes), key: key, aad: aad)
+    let encrypted = try files.read("wallet.enc", limit: WalletLimits.vaultWalletRecordBytes)
+    var clear = try WalletEnvelope.decrypt(encrypted, key: key, aad: aad)
     defer { clear.wipe() }
     // Public metadata is JSON; entropy is a fixed binary suffix, never a JSON string.
     try require(clear.count > 32)
     let metadata = try JSONDecoder().decode(Metadata.self, from: clear.dropLast(32))
     try require([1, 2, 3, 4].contains(metadata.version))
+    try require(metadata.version == 4 || encrypted.count <= WalletLimits.walletRecordBytes)
     let wallet = try WalletRecord(
       id: metadata.id, credential: metadata.credential, entropy: Data(clear.suffix(32)),
       verified: metadata.verified, journalId: metadata.journalId, roleRegistry: metadata.roleRegistry,
@@ -47,7 +48,8 @@ internal final class WalletStorage {
         earnCycles: record.earnCycles, discoveryHighWater: record.discoveryHighWater, discoveryRecoveryRequired: record.discoveryRecoveryRequired))
     clear.append(record.entropy)
     defer { clear.wipe() }
-    try require(clear.count + 32 <= WalletLimits.walletRecordBytes)
+    let limit = record.hasVaultCycles ? WalletLimits.vaultWalletRecordBytes : WalletLimits.walletRecordBytes
+    try require(clear.count + 32 <= limit)
     let key: SymmetricKey
     if let existing = try keys.existing() {
       key = existing
@@ -65,7 +67,9 @@ internal final class WalletStorage {
         && committed.verified == record.verified && committed.roleRegistry == record.roleRegistry
         && committed.earnChain == record.earnChain
         && committed.earnRecoveryRequired == record.earnRecoveryRequired
-        && committed.earnCycleIndex == record.earnCycleIndex && committed.earnCycles == record.earnCycles)
+        && committed.earnCycleIndex == record.earnCycleIndex && committed.earnCycles == record.earnCycles
+        && committed.discoveryHighWater == record.discoveryHighWater
+        && committed.discoveryRecoveryRequired == record.discoveryRecoveryRequired)
   }
 
   func create(_ record: WalletRecord) throws {
@@ -129,6 +133,42 @@ internal final class WalletStorage {
     let updated = try WalletRecord(id: current.id, credential: current.credential, entropy: Data(current.entropy),
       verified: true, journalId: current.journalId, roleRegistry: current.roleRegistry, earnChain: chain,
       earnCycleIndex: cycle, earnCycles: String(decoding: JSONSerialization.data(withJSONObject: history), as: UTF8.self),
+      discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired)
+    defer { updated.close() }
+    try save(updated)
+    return encoded
+  }
+
+  /// Freeze the per-wallet gas suballocation before preparing any payout. A retry
+  /// may read the same value; it cannot change the original distribution or reserve.
+  func freezeEarnGasReserve(_ expected: WalletRecord, intentId: String, gasReserveJson: String) throws -> String {
+    Self.vaultAllocationLock.lock()
+    defer { Self.vaultAllocationLock.unlock() }
+    let current = try load()
+    defer { current.close() }
+    try require(current.verified && expected.verified && current.id == expected.id &&
+      current.journalId == expected.journalId && current.entropy == expected.entropy &&
+      !current.earnRecoveryRequired && !current.discoveryRecoveryRequired)
+    try require(gasReserveJson.utf8.count <= 2048)
+    guard let reserve = try JSONSerialization.jsonObject(with: Data(gasReserveJson.utf8)) as? [String:Any],
+      var history = try JSONSerialization.jsonObject(with: Data(current.earnCycles.utf8)) as? [[String:Any]],
+      let index = history.firstIndex(where: { $0["intentId"] as? String == intentId })
+    else { throw WalletFailure.invalid }
+    var row = history[index]
+    try require(row["earnContractVersion"] as? Int == 3 && row["walletGeneration"] as? String == current.journalId)
+    if let frozen = row["gasReserve"] as? [String:Any] {
+      try require(NSDictionary(dictionary: frozen).isEqual(to: reserve))
+    } else {
+      try require(row["depositFinished"] as? Bool == false && row["depositAbandoned"] as? Bool != true)
+      row["gasReserve"] = reserve
+    }
+    let encoded = String(decoding: try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self)
+    try validateSavedEarnVault(rowJson: encoded)
+    history[index] = row
+    let updated = try WalletRecord(id: current.id, credential: current.credential, entropy: Data(current.entropy),
+      verified: current.verified, journalId: current.journalId, roleRegistry: current.roleRegistry, earnChain: current.earnChain,
+      earnRecoveryRequired: current.earnRecoveryRequired, earnCycleIndex: current.earnCycleIndex,
+      earnCycles: String(decoding: try JSONSerialization.data(withJSONObject: history, options: [.sortedKeys]), as: UTF8.self),
       discoveryHighWater: current.discoveryHighWater, discoveryRecoveryRequired: current.discoveryRecoveryRequired)
     defer { updated.close() }
     try save(updated)

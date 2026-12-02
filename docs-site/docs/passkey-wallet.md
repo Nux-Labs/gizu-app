@@ -38,10 +38,10 @@ Checking your private balance uses a separate, read-only approval. Reading a bal
 
 One wallet holds several accounts. You don't manage them yourself, but it helps to know what they are:
 
-| Account | What it's for |
-|---|---|
-| Funding | Your public receiving address. USDC you add arrives here. |
-| Private | Your private USDC balance, held in the confidential layer. |
+| Account       | What it's for                                                          |
+| ------------- | ---------------------------------------------------------------------- |
+| Funding       | Your public receiving address. USDC you add arrives here.              |
+| Private       | Your private USDC balance, held in the confidential layer.             |
 | Fresh wallets | New addresses created for each investment or withdrawal. Never reused. |
 
 All of them come from the same key material, so one backup covers them all. Technical details are in the [Security model](./security.md#key-derivation).

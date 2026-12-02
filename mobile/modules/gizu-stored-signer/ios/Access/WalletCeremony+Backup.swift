@@ -6,9 +6,9 @@ import UIKit
     let access = url.startAccessingSecurityScopedResource()
     defer { if access { url.stopAccessingSecurityScopedResource() } }
     let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-    try require(size > 0 && size <= WalletLimits.backupBytes)
+    try require(size > 0 && size <= WalletLimits.vaultBackupBytes)
     let data = try Data(contentsOf: url)
-    try require(data.count <= WalletLimits.backupBytes)
+    try require(data.count <= WalletLimits.vaultBackupBytes)
     return data
   }
 
@@ -62,13 +62,7 @@ import UIKit
     defer { restored.close() }
     let original = try store.load()
     defer { original.close() }
-    try require(
-      restored.id == original.id && restored.credential == original.credential
-        && restored.entropy == original.entropy && restored.roleRegistry == original.roleRegistry
-        && restored.earnChain == original.earnChain
-        && restored.earnRecoveryRequired == original.earnRecoveryRequired
-        && restored.earnCycleIndex == original.earnCycleIndex
-        && restored.earnCycles == original.earnCycles)
+    try require(StoredBackupCodec.covers(restored, wallet: original))
     try require(
       try deriveAccountAddresses(entropy: restored.entropy)
         == deriveAccountAddresses(entropy: original.entropy))

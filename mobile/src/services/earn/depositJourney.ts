@@ -6,12 +6,30 @@ import {
 } from "@/domain/earn/depositJourney";
 import type { EarnOwner } from "@/domain/earn/types";
 import { getStoredEarnDepositSigner } from "@/services/wallet/nativeBridge";
+import {
+  earnDepositTargetKey,
+  type EarnDepositTarget,
+  type VaultDescriptorV1,
+  type VaultRefV1,
+} from "@/domain/earn/vaults";
 type DepositBridge = Omit<
   NonNullable<ReturnType<typeof getStoredEarnDepositSigner>>,
-  "readEarnDepositFundingBalance" | "findEarnDeposit"
+  | "readEarnDepositFundingBalance"
+  | "findEarnDeposit"
+  | "supportsEarnVault"
+  | "prepareEarnDepositV3"
+  | "findEarnDepositV3"
 > & {
   findEarnDeposit?: (walletId: string, profileId: string) => Promise<unknown>;
   readEarnDepositFundingBalance?: (request: { walletId: string }) => Promise<unknown>;
+  supportsEarnVault?: (descriptor: VaultDescriptorV1) => Promise<boolean>;
+  prepareEarnDepositV3?: (
+    walletId: string,
+    vault: VaultRefV1,
+    budgetAtoms: string,
+    draftId: string | null,
+  ) => Promise<unknown>;
+  findEarnDepositV3?: (walletId: string, vaultId: string) => Promise<unknown>;
 };
 export function createEarnDepositService(
   bridgeFactory: () => DepositBridge | null = getStoredEarnDepositSigner,
@@ -20,9 +38,16 @@ export function createEarnDepositService(
     uncertain = new Map<string, string>();
   const bridge = () => {
     const native = bridgeFactory();
-    if (!native) throw new Error("This deposit needs the updated Android native signer.");
+    if (!native) throw new Error("This deposit needs the updated native signer.");
     return native;
   };
+  function matchesTarget(saved: DepositSnapshot, target: EarnDepositTarget) {
+    return (
+      saved.profileId === earnDepositTargetKey(target) &&
+      (typeof target === "string" ||
+        (saved.version === 3 && saved.vault?.descriptorHash === target.vault.descriptorHash))
+    );
+  }
   async function status(owner: EarnOwner, id: string) {
     const saved = parseDepositSnapshot(
       await bridge().getEarnDepositStatus(owner.walletId, id),
@@ -53,17 +78,38 @@ export function createEarnDepositService(
     return saved;
   }
   return {
-    async available() {
-      return bridgeFactory() !== null;
+    async available(target) {
+      const native = bridgeFactory();
+      if (!native) return false;
+      return !target || typeof target === "string"
+        ? ((await native.supportsLegacyDeposits?.()) ?? true)
+        : !!(
+            native.prepareEarnDepositV3 &&
+            native.findEarnDepositV3 &&
+            (await native.supportsEarnVault?.(target.descriptor))
+          );
+    },
+    async readable(target) {
+      const native = bridgeFactory();
+      if (!native) return false;
+      return (
+        (await native.canReadEarnDeposits?.(typeof target === "string" ? 1 : 3)) ??
+        (typeof target === "string" ? !!native.findEarnDeposit : !!native.findEarnDepositV3)
+      );
     },
     async pending(owner, profileId) {
       const native = bridge();
-      if (!native.findEarnDeposit)
+      if (typeof profileId === "string" && !native.findEarnDeposit)
         throw new Error("Checking saved deposits requires the updated native app.");
-      const raw = await native.findEarnDeposit(owner.walletId, profileId);
+      if (typeof profileId !== "string" && !native.findEarnDepositV3)
+        throw new Error("Registered vault recovery requires the updated native app.");
+      const raw =
+        typeof profileId === "string"
+          ? await native.findEarnDeposit!(owner.walletId, profileId)
+          : await native.findEarnDepositV3!(owner.walletId, profileId.vault.vaultId);
       if (raw === null) return null;
       const saved = parseDepositSnapshot(raw, owner);
-      if (saved.profileId !== profileId || saved.phase === "invested")
+      if (!matchesTarget(saved, profileId) || saved.phase === "invested")
         throw new Error("Native pending deposit identity changed.");
       return saved;
     },
@@ -79,6 +125,10 @@ export function createEarnDepositService(
         const unresolved = uncertain.get(owner.walletId);
         if (unresolved) {
           const saved = await status(owner, unresolved);
+          if (!matchesTarget(saved, profile))
+            throw new Error(
+              "Resolve the saved deposit for the other vault before starting another.",
+            );
           if (
             !["draft", "preparing", "review"].includes(saved.phase) &&
             !(
@@ -99,12 +149,25 @@ export function createEarnDepositService(
           uncertain.delete(owner.walletId);
         }
         try {
-          const saved = parseDepositSnapshot(
-            await bridge().prepareEarnDeposit(owner.walletId, profile, budget, id ?? null),
-            owner,
-          );
+          const native = bridge();
           if (
-            saved.profileId !== profile ||
+            typeof profile !== "string" &&
+            (!native.prepareEarnDepositV3 ||
+              !(await native.supportsEarnVault?.(profile.descriptor)))
+          )
+            throw new Error("Registered vault execution is unavailable.");
+          const raw =
+            typeof profile === "string"
+              ? await native.prepareEarnDeposit(owner.walletId, profile, budget, id ?? null)
+              : await native.prepareEarnDepositV3!(
+                  owner.walletId,
+                  profile.vault,
+                  budget,
+                  id ?? null,
+                );
+          const saved = parseDepositSnapshot(raw, owner);
+          if (
+            !matchesTarget(saved, profile) ||
             (id && saved.journeyId !== id) ||
             (["draft", "preparing", "review"].includes(saved.phase) && saved.budgetAtoms !== budget)
           )

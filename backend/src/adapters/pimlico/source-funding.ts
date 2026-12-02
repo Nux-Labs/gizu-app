@@ -195,7 +195,8 @@ export class MonadFundingPlanner {
     sourceChainId: FundingChainId = 143,
   ) {
     this.source = fundingChain(sourceChainId);
-    if(this.source.transport!=="pimlico-7702") throw new Error("Unsupported Pimlico funding transport");
+    if (this.source.transport !== "pimlico-7702")
+      throw new Error("Unsupported Pimlico funding transport");
   }
   async prepare(input: {
     owner: Address;

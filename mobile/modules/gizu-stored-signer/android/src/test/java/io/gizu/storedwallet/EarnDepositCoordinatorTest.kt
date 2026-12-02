@@ -7,6 +7,23 @@ import org.junit.Test
 
 class EarnDepositCoordinatorTest {
   @Test
+  fun descriptorJourneyCannotStartFundingThroughLegacyApproval() = runBlocking {
+    DepositFixtures.record().use { record ->
+      val journal = testDepositJournal()
+      val id = journal.loadOrCreate(record, 4663, null).getString("journeyId")
+      val review = DepositFixtures.review(record).put("journeyId", id)
+      journal.saveReview(id, 1, review)
+      journal.update(id, 2) { it.put("earnContractVersion", 3) }
+      val engines = Engines(record)
+      val grant = EarnDepositApproval.fromReview(record, review).apply { approveAfterPasskey(1000) }
+      val attempt = runCatching { EarnDepositCoordinator(journal, engines).confirmed(id, 3, grant) }
+      assertEquals("EARN_VAULT_EXECUTOR_UNAVAILABLE", attempt.exceptionOrNull()?.message)
+      assertEquals("review", journal.get(id).getString("phase"))
+      assertTrue(engines.rows.isEmpty())
+    }
+  }
+
+  @Test
   fun sponsorshipFailureIsReportedAndCannotBecomeCreditWaiting() = runBlocking {
     DepositFixtures.record().use { record ->
       val journal = testDepositJournal()

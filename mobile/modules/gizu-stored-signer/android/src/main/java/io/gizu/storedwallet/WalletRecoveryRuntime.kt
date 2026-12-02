@@ -220,13 +220,40 @@ internal object WalletRecoveryRuntime {
     withContext(Dispatchers.IO) {
       val candidates =
         JSONArray(walletDiscoveryCandidates(record.entropy, chain.toULong(), cycle.toUInt()))
-      val rpc: TransferRpc = if (chain == 1) EthereumEarnRpc() else EarnSponsoredChainRpc(chain)
-      check(quantity(rpc.call("eth_chainId", JSONArray()).toString()).toInt() == chain)
-      val block = if (chain == 1) "finalized" else "latest"
-      val tokens =
-        if (chain == 1)
-          listOf(ETH_EARN_USDC, "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", ETH_EARN_VAULT)
-        else listOf(HOOD_EARN_USDG, HOOD_EARN_VAULT)
+      val rpc =
+        io.gizu.storedwallet.portfolio.NativePortfolioRpc(
+          when (chain) {
+            1 -> "https://ethereum-rpc.publicnode.com"
+            4663 -> "https://rpc.mainnet.chain.robinhood.com"
+            else -> fundingNetwork(chain).rpc
+          }
+        )
+      val block = discoveryRead {
+        check(
+          quantity(rpc.call("eth_chainId", JSONArray()).toString()) ==
+            java.math.BigInteger.valueOf(chain.toLong())
+        )
+        val tag = if (chain == 1) "finalized" else "latest"
+        val header = rpc.call("eth_getBlockByNumber", JSONArray().put(tag).put(false)) as JSONObject
+        val hash = header.getString("hash")
+        require(hash.matches(Regex("0x[0-9a-fA-F]{64}")))
+        JSONObject().put("blockHash", hash).put("requireCanonical", true)
+      }
+      val historicalTokens =
+        when (chain) {
+          1 -> listOf(ETH_EARN_USDC, ETH_EARN_WETH, ETH_EARN_VAULT)
+          4663 -> listOf(HOOD_EARN_USDG, HOOD_EARN_VAULT)
+          else -> listOf(fundingNetwork(chain).token)
+        }
+      val descriptorTokens =
+        JSONArray(record.earnCycles)
+          .objects()
+          .filter { it.getInt("chainId") == chain }
+          .mapNotNull { it.optJSONObject("descriptor") }
+          .flatMap {
+            listOf(it.getString("address"), it.getJSONObject("asset").getString("address"))
+          }
+      val tokens = (historicalTokens + descriptorTokens).map(String::lowercase).distinct()
       val registry = WalletDiscoveryRegistry(context, record)
       val ordered =
         (0 until candidates.length()).map(candidates::getJSONObject).sortedBy {
@@ -236,46 +263,39 @@ internal object WalletRecoveryRuntime {
       var discovered = progress.second
       for (i in progress.first until ordered.size) {
         val row = ordered[i]
-        var found = false
         val address = row.getString("address")
         require(address.matches(Regex("0x[0-9a-fA-F]{40}")))
-        if (row.getString("role") == "confidential") {
-          val provider = ConfidentialBalance()
-          val salt = provider.salt()
-          val random = ByteArray(7).also { java.security.SecureRandom().nextBytes(it) }
-          val now = System.currentTimeMillis()
-          val auth =
-            recordForCycle(record, JSONObject().put("chainId", chain).put("cycleIndex", cycle))
-              .use {
-                cycleReadAuth(
-                  it,
-                  salt,
-                  random,
-                  now.toULong(),
-                  System.currentTimeMillis().toULong(),
-                  address,
-                )
-              }
-          found = (provider.read(auth, address)["available"] as String).toBigInteger().signum() > 0
-        } else {
-          found =
-            quantity(rpc.call("eth_getBalance", JSONArray().put(address).put(block)).toString())
-              .signum() > 0
-          for (token in tokens) {
-            val value =
-              rpc
-                .call(
-                  "eth_call",
-                  JSONArray()
-                    .put(
-                      JSONObject()
-                        .put("to", token)
-                        .put("data", "0x70a08231" + address.drop(2).lowercase().padStart(64, '0'))
-                    )
-                    .put(block),
-                )
-                .toString()
-            if (earnAbiWord(value).signum() > 0) found = true
+        val found = discoveryRead {
+          if (row.getString("role") == "confidential") {
+            val provider = ConfidentialBalance()
+            val salt = provider.salt()
+            val random = ByteArray(7).also { java.security.SecureRandom().nextBytes(it) }
+            val started = System.currentTimeMillis().toULong()
+            // Derive this exact discovery candidate without selecting a different stored cycle.
+            val auth =
+              uniffi.gizu_stored_signer_core.authenticateEarnCycleRead(
+                record.entropy,
+                chain.toULong(),
+                cycle.toUInt(),
+                salt,
+                random,
+                started,
+                System.currentTimeMillis().toULong(),
+              )
+            (provider.read(auth, address)["available"] as String).toBigInteger().signum() > 0
+          } else {
+            var positive =
+              quantity(rpc.call("eth_getBalance", JSONArray().put(address).put(block)).toString())
+                .signum() > 0
+            for (token in tokens) {
+              val call =
+                JSONObject()
+                  .put("to", token)
+                  .put("data", "0x70a08231" + address.drop(2).lowercase().padStart(64, '0'))
+              val value = rpc.call("eth_call", JSONArray().put(call).put(block)).toString()
+              if (earnAbiWord(value).signum() > 0) positive = true
+            }
+            positive
           }
         }
         if (found) {
@@ -292,3 +312,17 @@ internal object WalletRecoveryRuntime {
       discovered
     }
 }
+
+/**
+ * All RPC/ABI failures leave this candidate uncheckpointed and allow the other providers to run.
+ */
+private suspend fun <T> discoveryRead(read: suspend () -> T): T =
+  try {
+    read()
+  } catch (cancelled: kotlinx.coroutines.CancellationException) {
+    throw cancelled
+  } catch (failure: RpcFailure) {
+    throw failure
+  } catch (_: Exception) {
+    throw RpcFailure(RpcFailureCode.RPC)
+  }

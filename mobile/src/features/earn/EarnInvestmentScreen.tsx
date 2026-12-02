@@ -13,9 +13,16 @@ import { RobinhoodExecutionPanel } from "./RobinhoodExecutionPanel";
 import { VaultExecutionPanel } from "./VaultExecutionPanel";
 import { DepositJourneyScreen } from "./DepositJourneyScreen";
 import { LegacyEthereumDepositScreen } from "./LegacyEthereumDepositScreen";
-export function EarnInvestmentScreen({
-  route,
-}: NativeStackScreenProps<RootStackParamList, "EarnInvestment">) {
+type InvestmentProps = NativeStackScreenProps<RootStackParamList, "EarnInvestment">;
+export function EarnInvestmentScreen(props: InvestmentProps) {
+  const { vault, intentId } = props.route.params;
+  return vault ? (
+    <DepositJourneyScreen vault={vault} savedJourneyId={"intent:" + intentId} />
+  ) : (
+    <LegacyEarnInvestmentScreen {...props} />
+  );
+}
+function LegacyEarnInvestmentScreen({ route }: InvestmentProps) {
   const earn = useEarn(),
     wallet = useFundingWallet(),
     id = route.params.intentId,

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 internal struct EarnVaultProposal: Codable {
   let kind: String
@@ -19,6 +20,7 @@ internal struct EarnVaultProposal: Codable {
   let maximumGasCostWei: String
   let withdrawalReserveWei: String
   let cycleIndex: UInt32
+  var investmentSlot: UInt32? = nil
 
   static func parse(_ request: [String: Any], walletId: String, owner: String) throws -> Self {
     let required: Set<String> = [
@@ -160,12 +162,15 @@ internal final class EarnVaultJournal {
     let walletId: String
     var operations: [EarnVaultRecord]
   }
-  init(store: WalletStorage, record: WalletRecord) {
+  init(store: WalletStorage, record: WalletRecord, childId: String? = nil) {
     self.store = store
     walletId = record.id
     generation = record.journalId
-    name = "gizu-earn-vault-\(generation).enc"
-    aad = Data("gizu-earn-vault:v1:\(walletId):\(generation)".utf8)
+    let namespace = childId.map { id in
+      "gizu-earn-child-" + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+    } ?? "gizu-earn-vault"
+    name = "\(namespace)-\(generation).enc"
+    aad = Data("\(namespace):v1:\(walletId):\(generation)".utf8)
   }
   func all() throws -> [EarnVaultRecord] {
     guard try store.files.exists(name) else { return [] }

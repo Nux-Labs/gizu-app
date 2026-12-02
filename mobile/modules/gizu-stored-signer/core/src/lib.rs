@@ -2,10 +2,15 @@
 mod confidential_withdrawal;
 pub use confidential_withdrawal::*;
 mod earn_distribution;
+mod earn_execution_config;
 mod earn_fees;
 mod earn_flow;
+mod earn_guarded;
+mod earn_return_authority;
 mod earn_vault;
-pub use earn_distribution::{derive_earn_distribution_addresses, earn_distribution_allocations};
+pub use earn_distribution::{
+    derive_earn_distribution_addresses, earn_distribution_allocations, earn_vault_gas_allocation,
+};
 mod earn_values;
 pub use earn_values::*;
 mod gas;

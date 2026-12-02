@@ -43,9 +43,9 @@ extension Data {
     ).replacingOccurrences(of: "=", with: "")
   }
 
-  init(urlEncoded value: String) throws {
+  init(urlEncoded value: String, limit: Int = 90_000) throws {
     try require(
-      value.count <= 90_000
+      value.utf8.count <= limit
         && value.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil)
     let padded =
       value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
@@ -119,7 +119,7 @@ internal final class WalletRecord {
     self.journalId = journalId ?? id
     self.roleRegistry = roleRegistry
     try require([0, 1, 143, 4663, 8453, 42161, 43114].contains(earnChain) && (0...715_827_881).contains(earnCycleIndex))
-    try require(earnCycles.utf8.count <= WalletLimits.walletRecordBytes)
+    try require(earnCycles.utf8.count <= WalletLimits.vaultWalletRecordBytes)
     guard let cyclesData = earnCycles.data(using: .utf8),
       let rows = try JSONSerialization.jsonObject(with: cyclesData) as? [[String: Any]]
     else { throw WalletFailure.invalid }
@@ -134,8 +134,11 @@ internal final class WalletRecord {
       if let index = row["cycleIndex"] as? Int { try require(indices.insert(index).inserted) }
     }
     try require((-1...1_000_000).contains(discoveryHighWater))
-    self.selectedVaultCycle = rows.contains { $0["cycleIndex"] as? Int == earnCycleIndex && $0["vaultRef"] != nil }
+    let selectedVaultRow = rows.first { $0["cycleIndex"] as? Int == earnCycleIndex && $0["vaultRef"] != nil }
+    if let selectedVaultRow { try require(selectedVaultRow["chainId"] as? Int == earnChain) }
+    self.selectedVaultCycle = selectedVaultRow != nil
     try require([0, 1, 4663].contains(earnChain) || self.selectedVaultCycle)
+    try require(hasVault || earnCycles.utf8.count <= WalletLimits.walletRecordBytes)
     self.hasVaultCycles = hasVault
     self.discoveryHighWater = discoveryHighWater
     self.discoveryRecoveryRequired = discoveryRecoveryRequired

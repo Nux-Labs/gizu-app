@@ -172,6 +172,123 @@ class WalletRecoveredHistoryTest {
     )
 
   @Test
+  fun registeredParentAndSignedChildRetainTheirOriginalBindingAcrossRestore() {
+    fun fixture(name: String) =
+      checkNotNull(javaClass.getResourceAsStream("/$name.json")).bufferedReader().use {
+        it.readText()
+      }
+    val registry = fixture("portfolio-vault-registry")
+    val cycle = JSONArray(fixture("portfolio-vault-cycles")).getJSONObject(0)
+    val ref = cycle.getJSONObject("vaultRef")
+    val index = cycle.getInt("cycleIndex")
+    cycle
+      .put("walletGeneration", old)
+      .put("intentId", "earn-v3:$old:${ref.getString("vaultId")}:$index")
+    val parentFile = MemoryFile()
+    val sourceJournal = EarnDepositJournal(parentFile, { key }, wallet, old)
+    val journey =
+      WalletRecord(
+          wallet,
+          StoredPasskey(byteArrayOf(1), ByteArray(32), ByteArray(32)),
+          ByteArray(32),
+          verified = true,
+          journalId = old,
+          earnChain = 1,
+          earnCycleIndex = index,
+          earnCycles = JSONArray().put(cycle).toString(),
+        )
+        .use { record ->
+          sourceJournal.loadVaultDraft(record, registry) { _, _ ->
+            JSONObject()
+              .put("descriptor", cycle.get("descriptor"))
+              .put("policy", cycle.get("executionPolicy"))
+              .put("bodyHash", cycle.get("registryBodyHash"))
+              .toString()
+          }
+        }
+    val review = JSONObject().put("generation", old).put("minimumReturnAtoms", "300")
+    journey.put("review", review)
+    val parent =
+      JSONObject()
+        .put("version", 1)
+        .put("walletId", wallet)
+        .put("generation", old)
+        .put("journeys", JSONArray().put(journey))
+    val child =
+      operation(1, "0x1234").put("operationId", depositChildId(journey.getString("journeyId"), 0))
+    val childRoot =
+      JSONObject()
+        .put("version", 1)
+        .put("walletId", wallet)
+        .put("operations", JSONArray().put(child))
+    val input =
+      JSONArray().put(row("gizu-earn-deposit", parent)).put(row("gizu-earn-vault", childRoot))
+    importer().import(input)
+    importer().import(input)
+    val reopened =
+      EarnDepositJournal(files.getValue("gizu-earn-deposit-$current.enc"), { key }, wallet, current)
+    val historical = reopened.all().single()
+    assertTrue(nativeJsonEqual(journey, historical))
+    assertTrue(
+      nativeJsonEqual(
+        child,
+        JSONObject(read("gizu-earn-vault")).getJSONArray("operations").getJSONObject(0),
+      )
+    )
+    assertThrows(IllegalStateException::class.java) {
+      reopened.update(journey.getString("journeyId"), journey.getInt("revision")) {
+        it.put("phase", "review")
+      }
+    }
+    journey.put("revision", 2)
+    review.put("minimumReturnAtoms", "1")
+    assertThrows(IllegalStateException::class.java) {
+      importer().import(JSONArray().put(row("gizu-earn-deposit", parent)))
+    }
+  }
+
+  @Test
+  fun withdrawnPortionsMergeWithoutLosingSelectionsOrChangingReviewedBounds() {
+    val domain = "gizu-earn-withdrawal"
+    fun backup(id: String, revision: Int, minimum: String) =
+      row(
+        domain,
+        JSONObject()
+          .put("walletId", wallet)
+          .put("version", 1)
+          .put("operations", JSONArray())
+          .put(
+            "vaultSelections",
+            JSONObject()
+              .put(
+                id,
+                JSONObject()
+                  .put("request", JSONObject().put("requestId", id))
+                  .put(
+                    "snapshot",
+                    JSONObject()
+                      .put("walletId", wallet)
+                      .put("walletGeneration", old)
+                      .put("revision", revision)
+                      .put("withdrawalId", id)
+                      .put("phase", if (revision == 1) "review" else "returning")
+                      .put(
+                        "portions",
+                        JSONArray().put(JSONObject().put("minimumAssetsAtoms", minimum)),
+                      ),
+                  ),
+              ),
+          ),
+      )
+    importer().import(JSONArray().put(backup("first", 1, "700")).put(backup("second", 1, "500")))
+    importer().import(JSONArray().put(backup("first", 2, "700")))
+    assertEquals(2, JSONObject(read(domain)).getJSONObject("vaultSelections").length())
+    assertThrows(IllegalStateException::class.java) {
+      importer().import(JSONArray().put(backup("first", 3, "1")))
+    }
+  }
+
+  @Test
   fun restoredGuidedReviewRebindsOnlyAuthenticatedSourceGeneration() {
     val journey =
       JSONObject()

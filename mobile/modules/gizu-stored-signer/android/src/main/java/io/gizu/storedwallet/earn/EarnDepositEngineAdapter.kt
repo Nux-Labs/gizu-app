@@ -28,7 +28,8 @@ internal class EarnDepositEngineAdapter(
         r.id == walletId &&
           r.journalId == generation &&
           r.earnCycleIndex == cycle &&
-          r.earnChain == 4663
+          r.earnChain == 4663 &&
+          (!r.hasVaultCycles || savedEarnCycle(r)?.has("vaultRef") != true)
       )
       requireSponsoredWallet(r, walletId)
       action(r)
@@ -189,6 +190,49 @@ internal class EarnDepositEngineAdapter(
   override fun useGrant(grant: EarnDepositApproval?) {
     executionGrant = grant
   }
+
+  override fun vaultObserver(row: JSONObject): EarnVaultChildObserver? {
+    val policy = EarnDepositPreparer.savedVaultPolicy(row) ?: return null
+    val binding = EarnVaultDepositBinding.fromRow(row)
+    return withVaultRecord(binding) { policy.observer(context, store, binding) }
+  }
+
+  private fun <T> withVaultRecord(
+    binding: EarnVaultDepositBinding,
+    action: (WalletRecord) -> T,
+  ): T =
+    store.load().use { record ->
+      check(
+        record.verified &&
+          record.id == walletId &&
+          record.journalId == generation &&
+          generation == binding.generation
+      )
+      check(
+        !record.earnRecoveryRequired &&
+          record.earnChain == binding.chainId &&
+          record.earnCycleIndex == cycle &&
+          cycle == binding.cycle
+      )
+      val saved = checkNotNull(savedEarnCycle(record))
+      val ref = saved.getJSONObject("vaultRef")
+      check(
+        saved.getString("walletGeneration") == binding.generation &&
+          saved.getString("depositJourneyId") == binding.journeyId &&
+          saved.getJSONObject("executionPolicy").getString("executionPolicyId") ==
+            binding.executionPolicyId &&
+          ref.getString("vaultId") == binding.vaultId &&
+          ref.getString("descriptorHash") == binding.descriptorHash &&
+          ref.getString("registryRevision") == binding.registryRevision
+      )
+      action(record)
+    }
+
+  override fun vaultInvested(binding: EarnVaultDepositBinding) =
+    withVaultRecord(binding) {
+      if (savedEarnCycle(it)?.optBoolean("depositFinished") != true)
+        store.completeEarnDepositCycle(it, binding.journeyId)
+    }
 
   override fun invested(journeyId: String) = record {
     store.completeEarnDepositCycle(it, journeyId)

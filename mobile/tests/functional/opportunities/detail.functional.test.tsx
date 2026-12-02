@@ -1,5 +1,8 @@
+import { vaultDepositSnapshot } from "../../support/vaultDeposit";
+import * as bridge from "@/services/wallet/nativeBridge";
+import { EarnProvider } from "@/features/earn/EarnProvider";
 import { MainnetVaults } from "@/features/opportunities/MainnetVaults";
-import { act, render, screen, userEvent } from "@testing-library/react-native";
+import { act, render, screen, userEvent, waitFor } from "@testing-library/react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
@@ -290,4 +293,116 @@ test("returning from vault details retains appended catalog pages without reload
   expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   expect(screen.getByText(second.name)).toBeVisible();
   expect(service.list).toHaveBeenCalledTimes(2);
+});
+
+test.each([1, 143, 4663, 8453, 42161, 43114] as const)(
+  "registered catalog entry on %i opens the common deposit review",
+  async (chainId) => {
+    const { vault, descriptor } = vaultDepositSnapshot(chainId);
+    const family = chainId === 8453 ? "morpho-v2" : chainId === 4663 ? "morpho-v1" : "erc4626";
+    const name = "Registered " + chainId,
+      target = { vault, descriptor: { ...descriptor, family, shareDecimals: 18 }, name } as const;
+    const defaultCaps = await bridge.getSignerCapabilities();
+    jest.spyOn(bridge, "getSignerCapabilities").mockResolvedValue({
+      ...defaultCaps,
+      contractVersion: 1,
+      available: true,
+      earnVaultContractVersion: 3,
+      earnVaultPolicies: [
+        {
+          executionPolicyId: descriptor.executionPolicyId,
+          chainId,
+          family,
+          actions: [
+            "deposit",
+            "withdraw",
+            "redeem",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap",
+          ],
+        },
+      ],
+    });
+    const catalog = mockOpportunityService();
+    catalog.detail.mockResolvedValue({
+      ...opportunityDetail(1),
+      chainId,
+      name,
+      vaultAddress: descriptor.address,
+      asset: { ...descriptor.asset, name: "USDT" },
+      earnVault: target,
+      earnVaultAdmittedUntilMs: Date.now() + 60000,
+    });
+    const deposit = {
+      available: jest.fn().mockResolvedValue(true),
+      pending: jest.fn().mockResolvedValue(null),
+      prepare: jest.fn(),
+      confirm: jest.fn(),
+      status: jest.fn(),
+      resume: jest.fn(),
+      cancel: jest.fn(),
+    };
+    const address = "0x" + "1".repeat(40);
+    render(
+      <SafeAreaProvider>
+        <MainnetWalletProvider
+          session={{
+            kind: "mainnet",
+            method: "Passkey",
+            walletId: "wallet",
+            accountId: address,
+            address,
+            accountIndex: 1,
+            chainId: 143,
+          }}
+          service={{ getMainnetPortfolio: async () => mainnetPortfolio("wallet", address) }}
+        >
+          <EarnProvider
+            service={{
+              load: jest.fn().mockResolvedValue({ status: "absent" }),
+              prepare: jest.fn(),
+              cancel: jest.fn(),
+            }}
+            depositJourney={deposit}
+          >
+            <OpportunityServiceContext.Provider value={catalog}>
+              <NavigationContainer>
+                <Stack.Navigator screenOptions={{ headerShown: false }}>
+                  <Stack.Screen
+                    name="OpportunityDetail"
+                    component={OpportunityDetailScreen}
+                    initialParams={{ id: "op-1" }}
+                  />
+                  <Stack.Screen name="Earn" component={EarnScreen} />
+                </Stack.Navigator>
+              </NavigationContainer>
+            </OpportunityServiceContext.Provider>
+          </EarnProvider>
+        </MainnetWalletProvider>
+      </SafeAreaProvider>,
+    );
+    const button = await screen.findByRole("button", { name: "Deposit" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.press(button);
+    expect(await screen.findByLabelText("USDC deposit amount")).toBeVisible();
+    expect(deposit.available).toHaveBeenCalledWith(target);
+    expect(catalog.detail).toHaveBeenCalledTimes(2);
+  },
+);
+
+test("a registered vault with a mismatched catalog asset cannot open a deposit", async () => {
+  const { descriptor, vault } = vaultDepositSnapshot();
+  const service = mockOpportunityService();
+  service.detail.mockResolvedValue({
+    ...opportunityDetail(1),
+    name: "USDT vault",
+    chainId: descriptor.chainId,
+    vaultAddress: descriptor.address,
+    asset: { ...descriptor.asset, name: "USDT", address: "0x" + "44".repeat(20) },
+    earnVault: { name: "USDT vault", vault, descriptor },
+    earnVaultAdmittedUntilMs: Date.now() + 60000,
+  });
+  setup(service);
+  expect(await screen.findByRole("button", { name: "Deposit" })).toBeDisabled();
 });

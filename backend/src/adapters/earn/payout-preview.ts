@@ -74,56 +74,17 @@ export class EarnPayoutPreviewGateway {
         recipientType: "DESTINATION_CHAIN",
         deadline: new Date(quotedAtMs + 600000).toISOString(),
       };
-    const body = await auroraApi(
-        this.config.auroraApiKey,
-        this.fetcher,
-        "quote/{key}",
-        request,
-      ),
-      qr = object(body.quoteRequest),
-      q = object(body.quote);
-    for (const [key, value] of Object.entries(request))
-      if (qr[key] !== value) throw new Error("Changed preview route");
-    const feePolicy = qualifyAuroraFees(
-      this.config.auroraFeeQualification,
+    const checked = await inspectIndicativeQuote(
+      {
+        auroraApiKey: this.config.auroraApiKey,
+        auroraFeeQualification: this.config.auroraFeeQualification,
+      },
+      this.fetcher,
+      this.now,
+      request,
       "payoutRobinhood",
-      qr,
+      quotedAtMs,
     );
-    for (const row of [qr, q])
-      for (const field of [
-        "depositMemo",
-        "chainDepositAddresses",
-        "virtualChainRecipient",
-        "virtualChainRefundRecipient",
-        "customRecipientMsg",
-      ])
-        if (row[field] != null) throw new Error("Additional preview effects");
-    if (
-      qr.connectedWallets != null &&
-      (!Array.isArray(qr.connectedWallets) || qr.connectedWallets.length)
-    )
-      throw new Error("Extra preview wallets");
-    const estimatedOutputAtoms = atoms(q.amountOut),
-      minimumOutputAtoms = atoms(q.minAmountOut),
-      observedAt = Date.parse(String(body.timestamp)),
-      // Dry quotes have no executable deadline; this is only a short local preview lifetime.
-      deadline = q.deadline == null ? Infinity : Date.parse(String(q.deadline)),
-      inactive =
-        q.timeWhenInactive == null
-          ? Infinity
-          : Date.parse(String(q.timeWhenInactive));
-    if (
-      q.amountIn !== input.amountAtoms ||
-      q.minAmountIn !== input.amountAtoms ||
-      BigInt(minimumOutputAtoms) > BigInt(estimatedOutputAtoms) ||
-      !Number.isFinite(observedAt) ||
-      Math.abs(observedAt - quotedAtMs) > 60000 ||
-      this.now() - quotedAtMs > 60000
-    )
-      throw new Error("Unverified preview output");
-    const expiresAtMs = Math.min(quotedAtMs + 45000, deadline, inactive);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= this.now() + 15000)
-      throw new Error("Expired preview route");
     return {
       kind: "preview" as const,
       readOnly: true as const,
@@ -135,13 +96,111 @@ export class EarnPayoutPreviewGateway {
       leg: input.leg,
       recipient: input.recipient,
       amountAtoms: input.amountAtoms,
-      estimatedOutputAtoms,
-      minimumOutputAtoms,
-      feePolicy,
-      quotedAtMs,
-      expiresAtMs,
-      referenceHash:
-        "0x" + createHash("sha256").update(JSON.stringify(body)).digest("hex"),
+      ...checked,
     };
   }
+}
+
+/** Shared dry-quote validation. The caller constructs and pins the route. */
+export async function inspectIndicativeQuote(
+  config: {
+    auroraApiKey: string;
+    auroraFeeQualification?: AuroraFeeQualification;
+  },
+  fetcher: typeof fetch,
+  now: () => number,
+  request: Record<string, unknown> & { amount: string; dry: boolean },
+  feeRoute: string,
+  quotedAtMs: number,
+  verifyAllFeeFields = false,
+) {
+  if (request.dry !== true) throw Error("Indicative quote must be dry");
+  const body = await auroraApi(
+      config.auroraApiKey,
+      fetcher,
+      "quote/{key}",
+      request,
+    ),
+    qr = object(body.quoteRequest),
+    q = object(body.quote);
+  for (const [key, value] of Object.entries(request))
+    if (qr[key] !== value) throw new Error("Changed preview route");
+  const feePolicy = qualifyAuroraFees(
+    config.auroraFeeQualification,
+    feeRoute,
+    qr,
+  );
+  if (verifyAllFeeFields) {
+    for (const row of [body, qr, q]) {
+      if (row.feeBps != null && row.feeBps !== feePolicy.totalBps)
+        throw Error("Changed provider fee");
+      for (const field of [
+        "applicationFeeAtoms",
+        "integratorFee",
+        "integratorFeeBps",
+        "integratorFeeShare",
+      ]) {
+        if (row[field] != null && row[field] !== 0 && row[field] !== "0")
+          throw Error("Unreviewed preview charge");
+      }
+      if (row.appFees !== undefined || row.referral !== undefined) {
+        const claimed = qualifyAuroraFees(
+          config.auroraFeeQualification,
+          feeRoute,
+          { ...qr, ...row },
+        );
+        if (JSON.stringify(claimed) !== JSON.stringify(feePolicy))
+          throw Error("Inconsistent preview fees");
+      }
+      if (
+        row.connectedWallets != null &&
+        (!Array.isArray(row.connectedWallets) || row.connectedWallets.length)
+      )
+        throw Error("Extra preview wallets");
+    }
+  }
+  for (const row of [qr, q])
+    for (const field of [
+      "depositMemo",
+      "chainDepositAddresses",
+      "virtualChainRecipient",
+      "virtualChainRefundRecipient",
+      "customRecipientMsg",
+    ])
+      if (row[field] != null) throw new Error("Additional preview effects");
+  if (
+    qr.connectedWallets != null &&
+    (!Array.isArray(qr.connectedWallets) || qr.connectedWallets.length)
+  )
+    throw new Error("Extra preview wallets");
+  const estimatedOutputAtoms = atoms(q.amountOut),
+    minimumOutputAtoms = atoms(q.minAmountOut),
+    observedAt = Date.parse(String(body.timestamp)),
+    // Dry quotes have no executable deadline; this is only a short local preview lifetime.
+    deadline = q.deadline == null ? Infinity : Date.parse(String(q.deadline)),
+    inactive =
+      q.timeWhenInactive == null
+        ? Infinity
+        : Date.parse(String(q.timeWhenInactive));
+  if (
+    q.amountIn !== request.amount ||
+    q.minAmountIn !== request.amount ||
+    BigInt(minimumOutputAtoms) > BigInt(estimatedOutputAtoms) ||
+    !Number.isFinite(observedAt) ||
+    Math.abs(observedAt - quotedAtMs) > 60000 ||
+    now() - quotedAtMs > 60000
+  )
+    throw new Error("Unverified preview output");
+  const expiresAtMs = Math.min(quotedAtMs + 45000, deadline, inactive);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now() + 15000)
+    throw new Error("Expired preview route");
+  return {
+    estimatedOutputAtoms,
+    minimumOutputAtoms,
+    feePolicy,
+    quotedAtMs,
+    expiresAtMs,
+    referenceHash:
+      "0x" + createHash("sha256").update(JSON.stringify(body)).digest("hex"),
+  };
 }
