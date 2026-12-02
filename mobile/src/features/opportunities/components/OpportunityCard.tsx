@@ -5,7 +5,7 @@ import { money, percent, rate } from "../format";
 import { protocolLogo } from "../protocolLogos";
 import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
 import { portfolioVaultPosition } from "@/domain/wallet/portfolioValue";
-import { catalogEarnProfile } from "@/domain/earn/catalog";
+import { catalogRegistration, catalogEarnProfile } from "@/domain/earn/catalog";
 
 /** No history yet: a flat line at zero rather than an empty-state message. */
 const flat = [0, 0];
@@ -32,7 +32,10 @@ export function OpportunityCard({
   const history = useTvlSeries(opportunity.id);
   const wallet = useOptionalMainnetWallet();
   const profileId = catalogEarnProfile(opportunity);
-  const position = profileId ? portfolioVaultPosition(wallet?.snapshot, profileId) : null;
+  const target = catalogRegistration(opportunity);
+  const position =
+    (target && portfolioVaultPosition(wallet?.snapshot, target.vault)) ??
+    (profileId ? portfolioVaultPosition(wallet?.snapshot, profileId) : null);
   const hasPosition =
     position && (!position.complete || BigInt(position.shareAtoms ?? position.observedAtoms) > 0n);
   const tvl = money.format(opportunity.tvl);

@@ -14,6 +14,14 @@ import {
 } from "@/domain/earn/withdrawalSelection";
 import { withdrawalSelectionStore } from "@/storage/withdrawalSelection";
 
+import { parseTokenAmount } from "@/domain/swap";
+import { AppState } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
+import { holdingAmount } from "@/domain/wallet/amounts";
+import type { RegisteredEarnVault } from "@/domain/earn/vaults";
+import type { VaultWithdrawalSnapshot } from "@/domain/earn/vaultWithdrawal";
+import { vaultWithdrawalService } from "@/services/earn/vaultWithdrawal";
+
 type Capacity = WithdrawalCapacity & { afterReturnOperationId?: string };
 const pendingWithdrawal = (row: EarnInvestmentPosition) =>
   !row.withdrawalComplete &&
@@ -21,11 +29,24 @@ const pendingWithdrawal = (row: EarnInvestmentPosition) =>
     row.activity === "redeemed" ||
     Boolean(row.lastWithdrawalRequestId && row.withdrawalAttention) ||
     ["unfinished", "confirming", "returning"].includes(row.withdrawalAttention ?? ""));
-export function useRequestedWithdrawal() {
+export function useRequestedWithdrawal(target?: RegisteredEarnVault) {
   const { investmentPositions, selectPosition, robinhood, loading: earnLoading } = useEarn();
   const { session } = useFundingWallet();
   const walletId = session.walletId ?? "";
-  const [amount, setAmount] = useState("");
+  const [amount, updateAmount] = useState("");
+  const [batch, setBatch] = useState<VaultWithdrawalSnapshot | null>(null),
+    [available, setAvailable] = useState("0");
+  const currentBatch = useRef<VaultWithdrawalSnapshot | null>(null),
+    max = useRef(false);
+  const publish = useCallback((row: VaultWithdrawalSnapshot | null) => {
+    currentBatch.current = row;
+    setBatch(row);
+    setComplete(row?.phase === "completed");
+  }, []);
+  const setAmount = (text: string) => {
+    max.current = false;
+    updateAmount(text);
+  };
   const [capacities, setCapacities] = useState<Capacity[]>([]);
   const [selection, setSelection] = useState<WithdrawalSelection | null>(null);
   const [portion, setPortion] = useState<WithdrawalPortion | null>(null);
@@ -67,6 +88,20 @@ export function useRequestedWithdrawal() {
       setReviewedPlan(initialPlan);
       const alive = () => attempt === generation.current && !controller.signal.aborted;
       try {
+        if (target) {
+          const service = vaultWithdrawalService(walletId, target);
+          const row = currentBatch.current
+            ? await service.action("status", currentBatch.current)
+            : await service.pending();
+          if (!alive()) return;
+          publish(row?.phase === "cancelled" ? null : row);
+          if (!row || row.phase === "cancelled") {
+            setAvailable("0");
+            const total = await service.balances();
+            if (alive()) setAvailable(total);
+          }
+          return;
+        }
         const rows = (await investmentPositions.list({ walletId, address: session.address }))
           .filter((row) => row.profileId === "robinhood-usdg")
           .sort(
@@ -209,7 +244,16 @@ export function useRequestedWithdrawal() {
         release();
       }
     },
-    [investmentPositions, selectPosition, robinhood, walletId, session.address, release],
+    [
+      investmentPositions,
+      selectPosition,
+      robinhood,
+      walletId,
+      session.address,
+      release,
+      target,
+      publish,
+    ],
   );
   const invalidateLoad = useCallback(() => {
     generation.current++;
@@ -217,10 +261,49 @@ export function useRequestedWithdrawal() {
     active.current?.abort();
   }, []);
   useEffect(() => {
-    if (!earnLoading) void load();
+    if (!earnLoading && !target) void load();
     return invalidateLoad;
-  }, [load, earnLoading, invalidateLoad]);
-  const total = capacities.reduce((sum, row) => sum + BigInt(row.assetsAtoms), 0n).toString();
+  }, [load, earnLoading, invalidateLoad, target]);
+  const latestLoad = useRef(load);
+  latestLoad.current = load;
+  useFocusEffect(
+    useCallback(() => {
+      if (!target || earnLoading) return;
+      void latestLoad.current();
+      const cancel = () => {
+        const row = currentBatch.current;
+        invalidateLoad();
+        if (row && !["completed", "cancelled"].includes(row.phase)) {
+          vaultWithdrawalService(walletId, target).revoke();
+        }
+      };
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "background") cancel();
+        if (state === "active") void latestLoad.current();
+      });
+      return () => {
+        subscription.remove();
+        cancel();
+        currentBatch.current = null;
+      };
+    }, [walletId, target, invalidateLoad, earnLoading]),
+  );
+  useEffect(() => {
+    if (
+      !target ||
+      AppState.currentState === "background" ||
+      !batch ||
+      !["withdrawing", "returning"].includes(batch.phase) ||
+      loading ||
+      message
+    )
+      return;
+    const timer = setTimeout(() => void load(), 3000);
+    return () => clearTimeout(timer);
+  }, [target, batch, load, loading, message]);
+  const total = target
+    ? available
+    : capacities.reduce((sum, row) => sum + BigInt(row.assetsAtoms), 0n).toString();
   const review = async () => {
     if (occupied.current) return;
     occupied.current = true;
@@ -232,6 +315,26 @@ export function useRequestedWithdrawal() {
     let saved = false;
     let firstPlan: RobinhoodPlan | undefined;
     try {
+      if (target) {
+        const decimals = target.descriptor.asset.decimals;
+        const atoms = parseTokenAmount(amount.trim().replace(",", "."), decimals);
+        if (atoms === null)
+          throw new Error(
+            `Enter a ${target.descriptor.asset.symbol} amount with up to ${decimals} decimal places.`,
+          );
+        if (atoms <= 0n || atoms > BigInt(available))
+          throw new Error("Enter an amount within the available balance.");
+        const service = vaultWithdrawalService(walletId, target);
+        const existing = await service.pending();
+        if (controller.signal.aborted) return;
+        const row =
+          existing ??
+          (await service.prepare(
+            max.current ? { kind: "max" } : { kind: "assets", atoms: atoms.toString() },
+          ));
+        if (attempt === generation.current) publish(row);
+        return;
+      }
       const match = amount
         .trim()
         .replace(",", ".")
@@ -350,6 +453,29 @@ export function useRequestedWithdrawal() {
       release();
     }
   };
+  const advance = async (action: "confirm" | "resume" | "cancel") => {
+    if (!target || !currentBatch.current || occupied.current || message) return;
+    occupied.current = true;
+    setLoading(true);
+    setMessage("");
+    const attempt = ++generation.current;
+    try {
+      const row = await vaultWithdrawalService(walletId, target).action(
+        action,
+        currentBatch.current,
+      );
+      if (attempt === generation.current) {
+        publish(row.phase === "cancelled" ? null : row);
+        if (row.phase === "cancelled") queuedLoad.current = () => load();
+      }
+    } catch (error) {
+      if (attempt === generation.current)
+        setMessage(error instanceof Error ? error.message : "Check saved withdrawal progress.");
+    } finally {
+      if (attempt === generation.current) setLoading(false);
+      release();
+    }
+  };
   const finish = () => {
     if (selection) void load();
     else {
@@ -359,6 +485,12 @@ export function useRequestedWithdrawal() {
   };
   return {
     amount,
+    batch,
+    advance,
+    selectMax: () => {
+      max.current = true;
+      updateAmount(holdingAmount(total, target?.descriptor.asset.decimals ?? 6).replace(/,/g, ""));
+    },
     setAmount,
     total,
     selection,

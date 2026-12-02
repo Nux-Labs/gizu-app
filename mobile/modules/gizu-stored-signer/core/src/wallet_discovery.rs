@@ -24,7 +24,7 @@ pub fn wallet_discovery_candidates(
 ) -> Result<String, SignerError> {
     // Consume through the existing zeroizing entropy/seed boundary even for invalid bounds.
     let seed = roles::seed_from_entropy(entropy)?;
-    if ![1, 4663].contains(&chain_id) || cycle_index > MAX_DISCOVERY_CYCLE {
+    if !crate::earn_vault::CHAIN_IDS.contains(&chain_id) || cycle_index > MAX_DISCOVERY_CYCLE {
         return Err(SignerError::InvalidInput);
     }
     let mut candidates = Vec::with_capacity(8);
@@ -125,10 +125,10 @@ mod tests {
     }
 
     #[test]
-    fn discovery_never_aliases_chains_cycles_namespaces_or_source_accounts() {
+    fn earn_six_chain_derivation() {
         let mut seen = HashSet::new();
         let source = crate::derive_account_addresses(vec![0; 32]).unwrap();
-        for chain in [1, 4663] {
+        for chain in [1, 143, 4663, 8453, 42161, 43114] {
             for cycle in [0, 1, 2, 1_000_000] {
                 let actual = candidates(chain, cycle);
                 assert_eq!(actual, candidates(chain, cycle));
@@ -147,7 +147,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 64);
+        assert_eq!(seen.len(), 192);
         assert_eq!(
             candidates(1, 1_000_000)[7]["address"],
             "0xD0331Ff7253A2765340ac94d8B30F56908DD508B"
@@ -166,7 +166,7 @@ mod tests {
                 Err(SignerError::InvalidInput)
             ));
         }
-        for chain in [0, 143, 10143, u64::MAX] {
+        for chain in [0, 142, 10143, u64::MAX] {
             assert!(matches!(
                 wallet_discovery_candidates(vec![0; 32], chain, 0),
                 Err(SignerError::InvalidInput)

@@ -11,7 +11,8 @@ import { BackAction } from "@/navigation/BackAction";
 import type { RootStackParamList } from "@/navigation/types";
 import { earnProfiles, type EarnProfileId } from "@/domain/earn/types";
 import type { DepositPhase } from "@/domain/earn/depositJourney";
-import { formatUsdc } from "@/domain/wallet/amounts";
+import { formatUsdc, holdingAmount } from "@/domain/wallet/amounts";
+import type { RegisteredEarnVault } from "@/domain/earn/vaults";
 import { protocolLogo } from "@/features/opportunities/protocolLogos";
 import { PrivateBalanceRefresh } from "@/features/wallet/PrivateBalanceRefresh";
 import { depositPauseCopy, useDepositJourney } from "./useDepositJourney";
@@ -46,16 +47,25 @@ function shareAmount(atoms: string, decimals: number) {
 }
 export function DepositJourneyScreen({
   profileId,
+  vault,
   savedJourneyId,
-}: {
-  profileId: EarnProfileId;
+}: (
+  { profileId: EarnProfileId; vault?: never } | { vault: RegisteredEarnVault; profileId?: never }
+) & {
   savedJourneyId?: string;
 }) {
-  const v = useDepositJourney(profileId, savedJourneyId),
+  const target = vault ?? profileId!;
+  const v = useDepositJourney(target, savedJourneyId),
     navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const row = v.snapshot,
     review = row?.review,
-    profile = earnProfiles[profileId],
+    profile = vault
+      ? {
+          vault: vault.descriptor.address,
+          symbol: vault.descriptor.asset.symbol,
+          decimals: vault.descriptor.asset.decimals,
+        }
+      : earnProfiles[profileId!],
     unsigned = v.editable,
     invested = row?.phase === "invested",
     paused = row?.phase === "paused";
@@ -64,26 +74,47 @@ export function DepositJourneyScreen({
       .reduce((sum, s) => sum + BigInt(s.hold?.minimumOutputAtoms ?? "0"), 0n)
       .toString() ?? "0";
   const distribution = row?.distribution;
+  const assetAmount = (atoms: string) =>
+    profile.decimals === 6 ? formatUsdc(atoms) : holdingAmount(atoms, profile.decimals);
+  const gas = row?.gasAsset ?? {
+    symbol: profileId === "robinhood-usdg" ? "USDG" : "ETH",
+    decimals: profileId === "robinhood-usdg" ? 6 : 18,
+  };
+  const gasFunding = review?.sources
+    .flatMap((source) => source.allocations ?? [])
+    .flatMap((allocation) => allocation.sublegs ?? [])
+    .filter((child) => child.suballocation.purpose === "gas-reserve")
+    .reduce(
+      (sum, child) => ({
+        input: sum.input + BigInt(child.inputAtoms),
+        minimum: sum.minimum + BigInt(child.minimumOutputAtoms),
+      }),
+      { input: 0n, minimum: 0n },
+    );
+  const gasAmount = (atoms: string) =>
+    gas.decimals === 6 ? formatUsdc(atoms) : holdingAmount(atoms, gas.decimals);
   return (
     <Screen refreshing={v.balanceRefreshing} onRefresh={() => void v.refreshBalance()}>
       <BackAction fallback="Vaults" />
       <View className="flex-row items-center gap-3">
-        <Image
-          source={protocolLogo("Morpho")}
-          accessibilityLabel="Morpho"
-          className="h-10 w-10"
-          resizeMode="contain"
-        />
+        {(!vault || vault.descriptor.family !== "erc4626") && (
+          <Image
+            source={protocolLogo("Morpho")}
+            accessibilityLabel="Morpho"
+            className="h-10 w-10"
+            resizeMode="contain"
+          />
+        )}
         <View className="flex-1 gap-1">
           <Typography variant="title">Deposit</Typography>
           <Typography variant="row">
-            {profileId === "robinhood-usdg" ? "Steakhouse USDG" : "Pendle USDC"}
+            {vault?.name ?? (profileId === "robinhood-usdg" ? "Steakhouse USDG" : "Pendle USDC")}
           </Typography>
         </View>
       </View>
       {v.loading ? (
         <Typography accessibilityLiveRegion="polite">Checking deposit availability…</Typography>
-      ) : !v.available ? (
+      ) : !v.available && !row ? (
         <Typography accessibilityRole="alert">{depositPauseCopy.unsupportedCapability}</Typography>
       ) : null}
       {unsigned && (
@@ -125,18 +156,28 @@ export function DepositJourneyScreen({
             <Typography variant="value">
               Source budget: {formatUsdc(review.sourceBudgetAtoms)} USDC
             </Typography>
-            {!distribution && <Typography>At least {formatUsdc(holdMinimum)} USDG held</Typography>}
+            {!distribution && (
+              <Typography>
+                At least {assetAmount(holdMinimum)} {profile.symbol} held
+              </Typography>
+            )}
             {distribution && (
               <Typography>Investment wallets: {distribution.weightsBps.length}</Typography>
             )}
+            {review.gasReserve && gasFunding && (
+              <Typography variant="caption">
+                Automatic gas funding: {formatUsdc(gasFunding.input.toString())} USDC for at least{" "}
+                {gasAmount(gasFunding.minimum.toString())} {review.gasReserve.gasAsset.symbol}
+              </Typography>
+            )}
             <Typography>
-              At least {formatUsdc(review.deposit.minimumAssetsAtoms)} USDG invested
+              At least {assetAmount(review.deposit.minimumAssetsAtoms)} {profile.symbol} invested
             </Typography>
             <Typography variant="caption">
-              Vault gas cap: {formatUsdc(review.deposit.maximumFeeAtoms)} USDG
+              Vault gas cap: {gasAmount(review.deposit.maximumFeeAtoms)} {gas.symbol}
             </Typography>
             <Typography variant="caption">
-              Withdrawal reserve: {formatUsdc(review.deposit.withdrawalReserveAtoms)} USDG
+              Withdrawal reserve: {gasAmount(review.deposit.withdrawalReserveAtoms)} {gas.symbol}
             </Typography>
             {v.details && (
               <Typography variant="caption">
@@ -154,11 +195,11 @@ export function DepositJourneyScreen({
                     {deposit.recipient}
                   </Typography>
                   <Typography>
-                    At least {formatUsdc(deposit.minimumAssetsAtoms)} USDG invested
+                    At least {assetAmount(deposit.minimumAssetsAtoms)} {profile.symbol} invested
                   </Typography>
                   <Typography variant="caption">
-                    Gas cap: {formatUsdc(deposit.maximumFeeAtoms)} USDG · withdrawal reserve:{" "}
-                    {formatUsdc(deposit.withdrawalReserveAtoms)} USDG
+                    Gas cap: {gasAmount(deposit.maximumFeeAtoms)} {gas.symbol} · withdrawal reserve:{" "}
+                    {gasAmount(deposit.withdrawalReserveAtoms)} {gas.symbol}
                   </Typography>
                 </View>
               ))}
@@ -174,14 +215,15 @@ export function DepositJourneyScreen({
             <Typography variant="heading">Preliminary deposit estimate</Typography>
             {!distribution && (
               <Typography>
-                Estimated 10% held: {formatUsdc(row.indicativeReview.holdEstimatedAtoms)} USDG
+                Estimated 10% held: {assetAmount(row.indicativeReview.holdEstimatedAtoms)}{" "}
+                {profile.symbol}
               </Typography>
             )}
             <Typography>
               {distribution
                 ? "Estimated investment before vault fees: "
                 : "Estimated 90% before vault fees: "}
-              {formatUsdc(row.indicativeReview.investEstimatedAtoms)} USDG
+              {assetAmount(row.indicativeReview.investEstimatedAtoms)} {profile.symbol}
             </Typography>
             <Typography variant="caption">
               {row.phase === "preparing" || v.preparing
@@ -205,8 +247,8 @@ export function DepositJourneyScreen({
                 <View className="rounded-full border border-cardEdge bg-well px-3 py-1.5">
                   <Typography variant="eyebrow">
                     {distribution
-                      ? `USDG · ${distribution.weightsBps.length} investment wallets`
-                      : "USDG · 10 / 90"}
+                      ? `${profile.symbol} · ${distribution.weightsBps.length} investment wallets`
+                      : `${profile.symbol} · 10 / 90`}
                   </Typography>
                 </View>
               </View>
@@ -264,7 +306,7 @@ export function DepositJourneyScreen({
                   </Typography>
                   {investment.status === "invested" && (
                     <Typography variant="caption">
-                      {formatUsdc(investment.depositedAtoms)} USDG invested
+                      {assetAmount(investment.depositedAtoms)} {profile.symbol} invested
                     </Typography>
                   )}
                   {investment.transactionHash && (
@@ -304,9 +346,13 @@ export function DepositJourneyScreen({
             {invested && (
               <>
                 {!distribution && (
-                  <Typography>{formatUsdc(row.holdReceivedAtoms)} USDG held</Typography>
+                  <Typography>
+                    {assetAmount(row.holdReceivedAtoms)} {profile.symbol} held
+                  </Typography>
                 )}
-                <Typography>{formatUsdc(row.depositedAtoms)} USDG invested</Typography>
+                <Typography>
+                  {assetAmount(row.depositedAtoms)} {profile.symbol} invested
+                </Typography>
                 <Typography variant="caption">
                   Your funds stay invested until you withdraw.
                 </Typography>
@@ -352,7 +398,9 @@ export function DepositJourneyScreen({
       ) : invested ? (
         <Button
           label="View investment"
-          onPress={() => navigation.navigate("VaultPosition", { profileId })}
+          onPress={() =>
+            navigation.navigate("VaultPosition", vault ? { vault } : { profileId: profileId! })
+          }
         />
       ) : paused &&
         !["recoveryRequired", "unsupportedCapability"].includes(row.pauseReason ?? "") ? (

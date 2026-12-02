@@ -28,12 +28,22 @@ internal fun requireSponsoredWallet(record: WalletRecord, walletId: String) {
 
 internal fun earnSponsoredJournal(context: Context, record: WalletRecord): EarnSponsoredJournal {
   requireSponsoredWallet(record, record.id)
+  return scopedSponsoredJournal(context, record, null)
+}
+
+internal fun scopedSponsoredJournal(
+  context: Context,
+  record: WalletRecord,
+  scope: JSONObject?,
+): EarnSponsoredJournal {
+  check(record.verified && !record.earnRecoveryRequired)
   return EarnSponsoredJournal(
     AndroidWalletFile(context, "gizu-earn-sponsored-${record.journalId}.enc", 4 * 1024 * 1024),
     { checkNotNull(AndroidWalletKeys().existing()) },
     record.id,
     record.journalId,
     earnQuoteJournal(context, record),
+    scope,
   )
 }
 
@@ -44,6 +54,7 @@ internal class EarnSponsoredJournal(
   val walletId: String,
   val generation: String,
   val quotes: EarnQuoteJournal? = null,
+  val vaultScope: JSONObject? = null,
 ) {
   private val aad = "gizu-earn-sponsored:v1:$walletId:$generation".toByteArray()
 
@@ -110,53 +121,61 @@ internal class EarnSponsoredJournal(
     }
   }
 
-  fun all(): List<JSONObject> =
+  private fun allRows(): List<JSONObject> =
     read().let { rows -> (0 until rows.length()).map(rows::getJSONObject) }
+
+  fun all(): List<JSONObject> =
+    allRows().filter { nativeJsonEqual(it.opt("vaultScope"), vaultScope) }
+
+  fun allSourceRows(): List<JSONObject> = allRows()
 
   fun get(id: String): JSONObject = all().single { it.getString("operationId") == id }
 
-  fun create(proposal: JSONObject, unsigned: JSONObject): JSONObject {
-    val old = all()
-    val id = proposal.getString("operationId")
-    check(
-      old.count(::journalEntryPending) < 256 &&
-        old.none {
-          ((it.sponsoredBlocked() || signingPending(it)) &&
-            it
-              .getJSONObject("proposal")
-              .getString("expectedFrom")
-              .equals(proposal.getString("expectedFrom"), true) &&
-            it.getJSONObject("proposal").getLong("chainId") == proposal.getLong("chainId")) ||
-            it.getString("operationId") == id ||
-            proposal.has("quoteId") &&
-              it.getJSONObject("proposal").optString("quoteId") == proposal.getString("quoteId")
-        }
-    )
-    val op =
-      JSONObject()
-        .put("operationId", id)
-        .put("walletId", walletId)
-        .put("revision", 1)
-        .put("proposal", JSONObject(proposal.toString()))
-        .put("unsignedUserOperation", JSONObject(unsigned.toString()))
-        .put("status", "planned")
-        .put("cancelled", false)
-    write(JSONArray(old).put(op))
-    return op
-  }
+  fun create(proposal: JSONObject, unsigned: JSONObject): JSONObject =
+    synchronized(signingLock) {
+      val old = allRows()
+      val id = proposal.getString("operationId")
+      check(
+        old.count(::journalEntryPending) < 256 &&
+          old.none {
+            ((it.sponsoredBlocked() || signingPending(it)) &&
+              it
+                .getJSONObject("proposal")
+                .getString("expectedFrom")
+                .equals(proposal.getString("expectedFrom"), true) &&
+              it.getJSONObject("proposal").getLong("chainId") == proposal.getLong("chainId")) ||
+              it.getString("operationId") == id ||
+              proposal.has("quoteId") &&
+                it.getJSONObject("proposal").optString("quoteId") == proposal.getString("quoteId")
+          }
+      )
+      val op =
+        JSONObject()
+          .put("operationId", id)
+          .put("walletId", walletId)
+          .put("vaultScope", vaultScope)
+          .put("revision", 1)
+          .put("proposal", JSONObject(proposal.toString()))
+          .put("unsignedUserOperation", JSONObject(unsigned.toString()))
+          .put("status", "planned")
+          .put("cancelled", false)
+      write(JSONArray(old).put(op))
+      return op
+    }
 
-  fun update(id: String, revision: Int, action: (JSONObject) -> Unit): JSONObject {
-    val entries = read()
-    val op =
-      (0 until entries.length()).map(entries::getJSONObject).single {
-        it.getString("operationId") == id
-      }
-    check(op.getInt("revision") == revision) { "Stale sponsored operation" }
-    action(op)
-    op.put("revision", Math.addExact(revision, 1))
-    write(entries)
-    return op
-  }
+  fun update(id: String, revision: Int, action: (JSONObject) -> Unit): JSONObject =
+    synchronized(signingLock) {
+      val entries = read()
+      val op =
+        (0 until entries.length()).map(entries::getJSONObject).single {
+          it.getString("operationId") == id && nativeJsonEqual(it.opt("vaultScope"), vaultScope)
+        }
+      check(op.getInt("revision") == revision) { "Stale sponsored operation" }
+      action(op)
+      op.put("revision", Math.addExact(revision, 1))
+      write(entries)
+      return op
+    }
 
   fun refreshUnsignedSource(
     id: String,
@@ -254,6 +273,86 @@ internal class EarnSponsoredJournal(
           .put("unsignedUserOperation", JSONObject(unsigned.toString()))
           .put("status", if (it.has("authorization")) "authorizationSaved" else "planned")
       }
+    }
+
+  fun renewGuarded(
+    id: String,
+    revision: Int,
+    proposal: JSONObject,
+    unsigned: JSONObject,
+  ): JSONObject =
+    update(id, revision) { op ->
+      check(
+        vaultScope != null &&
+          !op.has("signedUserOperation") &&
+          !signingPending(op) &&
+          !op.optBoolean("cancelled")
+      )
+      val old = op.getJSONObject("proposal")
+      for (k in
+        listOf(
+          "kind",
+          "operationId",
+          "chainId",
+          "profileChainId",
+          "cycleIndex",
+          "investmentSlot",
+          "nonce",
+          "expectedFrom",
+          "transportKind",
+          "gasToken",
+          "maximumTokenFeeAtoms",
+          "token",
+        )) check(nativeJsonEqual(old.get(k), proposal.get(k)))
+      check(
+        old.getString("transportKind") == "entrypoint-v0.8" &&
+          old.getLong("deadline") * 1000 <= System.currentTimeMillis() &&
+          proposal.getLong("deadline") > old.getLong("deadline") &&
+          quantity(unsigned.getString("nonce")) == quantity(old.getString("nonce"))
+      )
+      val oldPart = old.getJSONObject("guardedPortion")
+      val part = proposal.getJSONObject("guardedPortion")
+      for (k in
+        listOf(
+          "kind",
+          "recipient",
+          "expectedFrom",
+          "vaultAddress",
+          "assetAddress",
+          "router",
+          "chainId",
+        )) check(nativeJsonEqual(oldPart.get(k), part.get(k)))
+      if (part.getString("kind") != "private-return") check(nativeJsonEqual(oldPart, part))
+      else {
+        check(
+          oldPart.getString("amountAtoms") == part.getString("amountAtoms") &&
+            nativeJsonEqual(oldPart.get("vaultRef"), part.get("vaultRef"))
+        )
+        check(
+          old
+            .getJSONObject("vaultPlan")
+            .getJSONObject("proposal")
+            .getJSONObject("transfer")
+            .getString("originalEntryPointNonce") ==
+            proposal
+              .getJSONObject("vaultPlan")
+              .getJSONObject("proposal")
+              .getJSONObject("transfer")
+              .getString("originalEntryPointNonce")
+        )
+      }
+      val archive = op.optJSONArray("unsignedHistory") ?: JSONArray()
+      check(archive.length() < 64)
+      archive.put(
+        JSONObject()
+          .put("proposal", old)
+          .put("unsignedUserOperation", op.get("unsignedUserOperation"))
+      )
+      op
+        .put("unsignedHistory", archive)
+        .put("proposal", proposal)
+        .put("unsignedUserOperation", unsigned)
+        .put("status", if (op.has("authorization")) "authorizationSaved" else "planned")
     }
 
   fun saveAuthorization(

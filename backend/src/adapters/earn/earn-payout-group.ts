@@ -1,8 +1,13 @@
+import { providerAsset } from "./vault-provider-assets.ts";
+import {
+  canonicalJson,
+  type EarnChainId,
+  type VaultRefV1,
+} from "../../domain/earn-vaults.ts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { authenticateEarnRead } from "../aurora/confidential-balance.ts";
 import { distributionSchema } from "./distribution.ts";
-import { ROBINHOOD_PROFILE } from "./robinhood-vault.ts";
 import { type OperationCoordinator } from "./operation-coordinator.ts";
 import { NativeGatewayError } from "./native-gateway.ts";
 import type { PrivatePayoutGateway } from "./private-payout.ts";
@@ -63,6 +68,7 @@ const requestSchema = z
     destinationTransactionHashes: z.array(z.array(hash).max(128)).min(1).max(5),
   })
   .strict();
+export const payoutGroupProofSchema = requestSchema;
 type Group = z.output<typeof groupSchema>;
 type Receipt = {
   transactionHash: string;
@@ -133,6 +139,29 @@ export class EarnPayoutGroupGateway {
     this.now = config.now ?? Date.now;
   }
   async status(value: unknown) {
+    return this.verify(value);
+  }
+  async vaultStatus(
+    value: unknown,
+    vault: VaultRefV1,
+    chainId: EarnChainId,
+    registeredAssetId?: string,
+  ) {
+    const proof = await this.verify(value, {
+      vault,
+      chainId,
+      registeredAssetId,
+    });
+    return { earnContractVersion: 3, vault, chainId, ...proof };
+  }
+  private async verify(
+    value: unknown,
+    scope?: {
+      vault: VaultRefV1;
+      chainId: EarnChainId;
+      registeredAssetId?: string;
+    },
+  ) {
     let input: z.output<typeof requestSchema>;
     try {
       input = requestSchema.parse(value);
@@ -187,15 +216,24 @@ export class EarnPayoutGroupGateway {
       const member = group.members[index]!;
       const q =
         member.kind === "private"
-          ? await this.config.privateGateway.restoreEarnGroupMember(
-              member,
-              saved,
-            )
+          ? scope
+            ? await this.config.privateGateway.restoreVaultMember(
+                scope.chainId,
+                scope.vault,
+                member,
+                saved,
+                { ...group, registeredAssetId: scope.registeredAssetId },
+              )
+            : await this.config.privateGateway.restoreEarnGroupMember(
+                member,
+                saved,
+              )
           : await this.config.fundedGateway.restoreEarnGroupMember(
               member,
               saved,
               group.distribution,
               group.cycleIndex,
+              scope ? { ...scope, journeyId: group.journeyId } : undefined,
             );
       if (
         !owners.has(lower(q.confidentialAccount)) ||
@@ -224,7 +262,12 @@ export class EarnPayoutGroupGateway {
       }
       quotes.push(q);
     }
-    const groupId = earnPayoutGroupId(group),
+    const groupId = scope
+        ? "0x" +
+          createHash("sha256")
+            .update(canonicalJson({ version: 3, vault: scope.vault, group }))
+            .digest("hex")
+        : earnPayoutGroupId(group),
       base = {
         groupId,
         verification: "signed-route-receipt-group-v1",
@@ -272,7 +315,10 @@ export class EarnPayoutGroupGateway {
     const verifyReceipt =
       !this.config.confirmReceipts &&
       input.destinationTransactionHashes.some((hashes) => hashes.length)
-        ? await this.config.fundedGateway.createEarnGroupReceiptVerifier(quotes)
+        ? await this.config.fundedGateway.createEarnGroupReceiptVerifier(
+            quotes,
+            scope?.chainId,
+          )
         : null;
     for (const [slot, recipient] of group.recipients.entries()) {
       const members = quotes.filter((_, index) => index % slotsCount === slot);
@@ -414,8 +460,10 @@ export class EarnPayoutGroupGateway {
     for (const slot of slots)
       for (const receipt of slot.receipts) {
         const identity = {
-          chainId: 4663,
-          token: ROBINHOOD_PROFILE.token,
+          chainId: scope?.chainId ?? 4663,
+          token: scope
+            ? quotes[slot.slot]!.destinationToken
+            : providerAsset(4663).token,
           transactionHash: receipt.transactionHash,
           logIndex: receipt.logIndex,
         };

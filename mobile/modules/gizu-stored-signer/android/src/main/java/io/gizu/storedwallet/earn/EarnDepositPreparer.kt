@@ -8,6 +8,115 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.gizu_stored_signer_core.validateEarnVaultDescriptor
+
+internal data class EarnVaultRouteKey(val policyId: String, val chainId: Int, val family: String) {
+  companion object {
+    fun from(descriptor: JSONObject) =
+      EarnVaultRouteKey(
+        descriptor.getString("executionPolicyId"),
+        descriptor.getInt("chainId"),
+        descriptor.getString("family"),
+      )
+  }
+}
+
+internal interface EarnVaultRuntimePolicy {
+  val key: EarnVaultRouteKey
+  val policyId: String
+    get() = key.policyId
+
+  val runtimeRpc: TransferRpc
+    get() = guardedEoaRpc(key.chainId)
+
+  val minimumWithdrawalReserveAtoms: String
+    get() = "0"
+
+  val privateReturnFeeRoute: String?
+    get() = null
+
+  val gasPayout: JSONObject?
+    get() = null
+
+  val payoutAsset: JSONObject
+    get() = guardedPayoutAsset(key.chainId)
+
+  val factoryContainsSelector: String?
+    get() = null
+
+  val morphoFactory: String?
+    get() = null
+
+  val routerAddress: String
+  val supportedAssets: Set<String>
+  val vaultRuntimeHashes: Set<String>
+  val requiredActions: Set<String>
+  val codeHashes: Map<String, String>
+
+  suspend fun runtimeHash(chainId: Int, address: String): String
+
+  suspend fun checkLifecycleReadiness(descriptor: JSONObject)
+}
+
+internal fun EarnVaultRuntimePolicy.requireTuple(descriptor: JSONObject, signedPolicy: JSONObject) {
+  check(
+    key == EarnVaultRouteKey.from(descriptor) &&
+      key == EarnVaultRouteKey.from(signedPolicy) &&
+      policyId == key.policyId
+  )
+  val actions = signedPolicy.getJSONArray("actions")
+  check(
+    requiredActions.isNotEmpty() &&
+      (0 until actions.length()).map(actions::getString).toSet().containsAll(requiredActions)
+  )
+  val asset = descriptor.getJSONObject("asset").getString("address")
+  check(asset in supportedAssets && asset in codeHashes && routerAddress in codeHashes)
+}
+
+internal suspend fun EarnVaultRuntimePolicy.requireRuntime(descriptor: JSONObject) {
+  val vault = descriptor.getString("address")
+  check(vault != routerAddress)
+  if (key.family == "erc4626" && descriptor.has("runtime")) {
+    val rpc = runtimeRpc
+    check(quantity(rpc.text("eth_chainId")) == key.chainId.toBigInteger())
+    val block =
+      rpc.call("eth_getBlockByNumber", org.json.JSONArray().put("latest").put(false)) as JSONObject
+    requireFreshEarnBlock(block)
+    val anchor = earnPinnedBlock(block.getString("hash"))
+    verifySignedVaultRuntime(rpc, descriptor, anchor)
+  } else {
+    check(vaultRuntimeHashes.isNotEmpty())
+    for (hash in vaultRuntimeHashes) earnHash(hash)
+    check(runtimeHash(key.chainId, vault) in vaultRuntimeHashes) { "Vault runtime changed" }
+  }
+  for ((address, hash) in codeHashes) {
+    check(address.matches(Regex("0x[0-9a-f]{40}")) && hash.matches(Regex("0x[0-9a-f]{64}")))
+    check(runtimeHash(key.chainId, address) == hash) { "Vault route runtime changed" }
+  }
+  checkLifecycleReadiness(descriptor)
+}
+
+/**
+ * Implementations are native compiled policy. Backend proposals cannot install code hashes or
+ * adapters.
+ */
+internal interface EarnVaultDepositPolicy : EarnVaultRuntimePolicy {
+  fun observer(
+    context: Context,
+    store: WalletStore,
+    binding: EarnVaultDepositBinding,
+  ): EarnVaultChildObserver
+
+  suspend fun prepareReview(
+    context: android.content.Context,
+    read: () -> Unit,
+    record: WalletRecord,
+    journal: EarnDepositJournal,
+    id: String,
+  ): JSONObject
+}
+
+internal data class AdmittedEarnVault(val registry: String, val policy: EarnVaultDepositPolicy)
 
 internal data class DepositSourceDraft(
   val rows: List<JSONObject>,
@@ -112,9 +221,24 @@ internal fun nativeDepositPreparer(
     EarnDepositGateway(),
     { current, budget ->
       val own = journal.all().single { it.getInt("cycleIndex") == current.earnCycleIndex }
+      val guarded = own.optInt("earnContractVersion") == 3
+      val targetProfile = if (guarded) own.getInt("chainId") else 4663
+      val quoteScope =
+        if (guarded)
+          JSONObject()
+            .put("earnContractVersion", 3)
+            .put("vault", own.get("vaultRef"))
+            .put("walletGeneration", current.journalId)
+            .put("intentId", own.get("intentId"))
+            .put("journeyId", own.get("journeyId"))
+            .put("cycleIndex", own.get("cycleIndex"))
+            .put("sourceAccountIndex", 1)
+        else null
       val combinedPrivateAddress =
         sharedConfidential(current).takeIf {
-          savedCycleDistribution(current) != null && cycleConfidential(current).equals(it, true)
+          !guarded &&
+            savedCycleDistribution(current) != null &&
+            cycleConfidential(current).equals(it, true)
         }
       val privateObservations = mutableMapOf<String, String>()
       var private =
@@ -149,7 +273,7 @@ internal fun nativeDepositPreparer(
                 .put("kind", "privateEarnFunding")
                 .put("operationId", id)
                 .put("revision", 1)
-                .put("profileChainId", 4663)
+                .put("profileChainId", targetProfile)
                 .put("cycleIndex", current.earnCycleIndex)
                 .put("sourceAccountIndex", -(index + 1))
                 .put("expectedFrom", source.getString("address"))
@@ -183,7 +307,11 @@ internal fun nativeDepositPreparer(
             planned =
               JSONObject(
                 NativeFundingPlanner(context, current)
-                  .plan(private.publicBudget, depositBudgetAtoms = budget)
+                  .plan(
+                    private.publicBudget,
+                    depositBudgetAtoms = budget,
+                    vaultJourney = if (guarded) own else null,
+                  )
               )
           } catch (minimum: PublicFundingMinimum) {
             private = rebalancePrivateDepositSources(private, minimum.minimumAtoms)
@@ -202,7 +330,40 @@ internal fun nativeDepositPreparer(
           batchId,
         )
         val quotes = earnQuoteJournal(context, current)
-        val replan = EarnSourceReplanner(quotes)
+        val replan =
+          if (quoteScope == null) EarnSourceReplanner(quotes)
+          else
+            EarnSourceReplanner(
+              quotes,
+              quoteCreator = { profile, opId, rev, owner, confidential, amount, chain ->
+                NativeEarnQuoteGateway(quotes = quotes)
+                  .create(
+                    profile,
+                    opId,
+                    rev,
+                    owner,
+                    confidential,
+                    amount,
+                    false,
+                    sourceChainId = chain,
+                    sourceScope = quoteScope,
+                  )
+              },
+              confidentialIdentity = ::sharedConfidential,
+              walletCheck = { wallet, walletId ->
+                check(
+                  wallet.verified &&
+                    !wallet.earnRecoveryRequired &&
+                    !wallet.discoveryRecoveryRequired &&
+                    wallet.id == walletId &&
+                    wallet.journalId == own.getString("generation") &&
+                    nativeJsonEqual(
+                      checkNotNull(savedEarnCycle(wallet)).get("vaultRef"),
+                      own.get("vaultRef"),
+                    )
+                )
+              },
+            )
         val credits = linkedMapOf<String, String>()
         val rows =
           plan.getJSONArray("legs").objects().map { leg ->
@@ -224,7 +385,7 @@ internal fun nativeDepositPreparer(
                     .put("operationId", id)
                     .put("revision", 1)
                     .put("chainId", sourceChainId)
-                    .put("profileChainId", 4663)
+                    .put("profileChainId", targetProfile)
                     .put("cycleIndex", current.earnCycleIndex)
                     .put("sourceAccountIndex", index)
                     .put("fundingBatchId", batchId)
@@ -245,6 +406,7 @@ internal fun nativeDepositPreparer(
             val (p, unsigned) = replan.replan(current, original)
             val quote = checkNotNull(quotes.get(id, p.getInt("revision")))
             credits[id] = quote.getString("minimumCreditAtoms")
+            if (guarded) p.put("kind", "sourceFundingV3")
             original.put("proposal", p).put("unsignedUserOperation", unsigned)
           }
         ledger.commitBatch(batchId)
@@ -254,7 +416,8 @@ internal fun nativeDepositPreparer(
         }
         val draft = DepositSourceDraft(privateRows + rows, ledger.batch(batchId), credits)
         if (
-          savedCycleDistribution(current) != null &&
+          !guarded &&
+            savedCycleDistribution(current) != null &&
             cycleConfidential(current).equals(sharedConfidential(current), true)
         )
           combineDepositSourceDraft(
@@ -289,6 +452,112 @@ internal class EarnDepositPreparer(
   private val now: () -> Long = System::currentTimeMillis,
   private val reportFailure: (String, String, String) -> Unit = { _, _, _ -> },
 ) {
+  companion object {
+    // Populated only after native fee, payout, gas, vault, guarded Max and return adapters qualify.
+    private val qualifiedVaultPolicies: Map<EarnVaultRouteKey, EarnVaultDepositPolicy>
+      get() = releaseEarnVaultPolicies
+
+    fun savedVaultPolicy(row: JSONObject): EarnVaultDepositPolicy? {
+      val ref = row.getJSONObject("vaultRef")
+      if (qualifiedVaultPolicies.isEmpty()) return null
+      val snap =
+        JSONObject(
+          uniffi.gizu_stored_signer_core.resolveSealedEarnVault(
+            row.getString("sealedRegistry"),
+            ref.toString(),
+          )
+        )
+      check(nativeJsonEqual(snap.get("descriptor"), row.get("descriptor")))
+      check(nativeJsonEqual(snap.get("policy"), row.get("executionPolicy")))
+      check(snap.getString("bodyHash") == row.getString("registryBodyHash"))
+      val descriptor = snap.getJSONObject("descriptor")
+      val policy = qualifiedVaultPolicies[EarnVaultRouteKey.from(descriptor)] ?: return null
+      policy.requireTuple(descriptor, snap.getJSONObject("policy"))
+      return policy
+    }
+
+    suspend fun revalidateVault(
+      row: JSONObject,
+      policies: Map<EarnVaultRouteKey, EarnVaultDepositPolicy> = qualifiedVaultPolicies,
+      capabilities: suspend () -> JSONObject = { EarnDepositGateway().vaultCapabilities() },
+      verify: (String, String) -> String = { registry, reference ->
+        validateEarnVaultDescriptor(registry, reference)
+        uniffi.gizu_stored_signer_core.resolveSealedEarnVault(registry, reference)
+      },
+    ): AdmittedEarnVault {
+      val response = capabilities()
+      val savedRef = row.getJSONObject("vaultRef")
+      val revision = response.getJSONObject("registry").getJSONObject("body").getString("revision")
+      check(depositAtoms(revision) >= depositAtoms(savedRef.getString("registryRevision"))) {
+        "Vault registry revision rolled back"
+      }
+      val currentRef = JSONObject(savedRef.toString()).put("registryRevision", revision)
+      // Validate current admission with its own signed revision, then compare the complete
+      // economic authority. The saved row, funding scope and child IDs retain revision N.
+      return admitVault(currentRef, policies, { response }) { registry, reference ->
+        val snapshot = JSONObject(verify(registry, reference))
+        check(nativeJsonEqual(snapshot.get("descriptor"), row.get("descriptor"))) {
+          "Vault descriptor changed"
+        }
+        check(nativeJsonEqual(snapshot.get("policy"), row.get("executionPolicy"))) {
+          "Vault execution policy changed"
+        }
+        snapshot.toString()
+      }
+    }
+
+    suspend fun admitVault(
+      ref: JSONObject,
+      policies: Map<EarnVaultRouteKey, EarnVaultDepositPolicy> = qualifiedVaultPolicies,
+      capabilities: suspend () -> JSONObject = { EarnDepositGateway().vaultCapabilities() },
+      verify: (String, String) -> String = { registry, reference ->
+        validateEarnVaultDescriptor(registry, reference)
+        uniffi.gizu_stored_signer_core.resolveSealedEarnVault(registry, reference)
+      },
+    ): AdmittedEarnVault {
+      fun unavailable(): Nothing =
+        throw EarnGatewayFailure(
+          "EARN_VAULT_EXECUTOR_UNAVAILABLE",
+          "This Android build has no qualified executor for this vault.",
+        )
+      if (policies.isEmpty()) unavailable()
+      val response = capabilities()
+      check(response.getInt("earnVaultContractVersion") == 3)
+      val registry = response.getJSONObject("registry").toString()
+      val snap = JSONObject(verify(registry, ref.toString()))
+      val descriptor = snap.getJSONObject("descriptor")
+      check(
+        descriptor.getString("vaultId") == ref.getString("vaultId") &&
+          descriptor.getString("descriptorHash") == ref.getString("descriptorHash")
+      )
+      val policy = policies[EarnVaultRouteKey.from(descriptor)] ?: unavailable()
+      val signedPolicy = snap.getJSONObject("policy")
+      policy.requireTuple(descriptor, signedPolicy)
+      val entry =
+        response.getJSONArray("entries").objects().singleOrNull {
+          nativeJsonEqual(it.getJSONObject("descriptor"), descriptor)
+        }
+      check(entry?.getBoolean("depositEnabled") == true) { "Vault deposits disabled" }
+      check(
+        response.getJSONArray("executionPolicies").objects().any {
+          nativeJsonEqual(it, signedPolicy)
+        }
+      )
+      policy.requireRuntime(descriptor)
+      return AdmittedEarnVault(registry, policy)
+    }
+  }
+
+  suspend fun selectGuardedSources(record: WalletRecord, row: JSONObject): DepositSourceDraft {
+    check(
+      row.getInt("earnContractVersion") == 3 &&
+        row.getString("walletId") == record.id &&
+        row.getString("generation") == record.journalId &&
+        row.getInt("cycleIndex") == record.earnCycleIndex
+    )
+    return selectSources(record, row.getString("budgetAtoms"))
+  }
+
   suspend fun prepare(
     record: WalletRecord,
     profile: Int,

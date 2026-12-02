@@ -1,4 +1,5 @@
 import type { EarnOwner, EarnProfileId } from "./types";
+import type { VaultDescriptorV1, VaultId, VaultRefV1 } from "./vaults";
 
 /** Saved execution activity only; reading this list never selects a cycle or signs. */
 export type EarnInvestmentPosition = {
@@ -17,7 +18,15 @@ export type EarnInvestmentPosition = {
 };
 export interface EarnInvestmentPositionsService {
   list(owner: EarnOwner): Promise<EarnInvestmentPosition[]>;
+  listRegistered?(owner: EarnOwner): Promise<RegisteredEarnInvestmentPosition[]>;
 }
+export type RegisteredEarnInvestmentPosition = Omit<EarnInvestmentPosition, "profileId"> & {
+  earnContractVersion: 3;
+  profileId: VaultId;
+  vault: VaultRefV1;
+  descriptor: VaultDescriptorV1;
+  walletGeneration: string;
+};
 
 export function investmentPositionKey(
   row: Pick<EarnInvestmentPosition, "intentId" | "investmentSlot">,
@@ -27,7 +36,10 @@ export function investmentPositionKey(
 
 /** Native attention stands only while the vault's private-USDC decision has not finished it. */
 export function openWithdrawalAttention(
-  rows: readonly EarnInvestmentPosition[],
+  rows: readonly Pick<
+    EarnInvestmentPosition,
+    "intentId" | "investmentSlot" | "withdrawalAttention"
+  >[],
   covered: Readonly<Record<string, true>>,
 ): EarnInvestmentPosition["withdrawalAttention"] | null {
   const open = rows.filter(

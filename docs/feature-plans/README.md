@@ -31,6 +31,10 @@ Instructions for running the delivered feature belong in
 
 ## Plans
 
+- [Unified six-chain Earn vaults](UNIFIED_EARN_VAULTS.md): draft implementation plan
+  for shared ERC-4626/Morpho deposits, amount-based exits and recovery; see the
+  [design and preservation requirements](UNIFIED_EARN_VAULTS_DESIGN.md).
+
 - [Avalanche funding](AVALANCHE_FUNDING.md): draft source-transport plan; unsigned Biconomy permit and Aurora preparation verified, funded/device acceptance pending.
 
 - [Landing-only AWS deployment](LANDING_AWS_DEPLOYMENT_PLAN.md): implemented S3/CloudFront/ACM architecture and delivery tooling; AWS deployment and networking complete.

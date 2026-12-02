@@ -148,6 +148,27 @@ class EarnVaultReconcilerTest {
         .put(transfer(ETH_EARN_USDC, ETH_EARN_ROUTER, owner, "1000000"))
     val receipt = JSONObject().put("logs", logs)
     requireEarnReceiptSemantics(op, step, receipt, topics)
+    val portion =
+      JSONObject()
+        .put("recipient", owner)
+        .put("vaultAddress", ETH_EARN_VAULT)
+        .put("assetAddress", ETH_EARN_USDC)
+        .put("router", ETH_EARN_ROUTER)
+        .put("selectedSharesAtoms", "10")
+        .put("minimumAssetsAtoms", "999999")
+        .put("chainId", 1)
+    val direct = JSONObject(receipt.toString())
+    val directLogs = direct.getJSONArray("logs")
+    directLogs.getJSONObject(1).getJSONArray("topics").put(2, "0x" + earnAddressWord(owner))
+    directLogs
+      .getJSONObject(2)
+      .getJSONArray("topics")
+      .put(1, "0x" + earnAddressWord(ETH_EARN_VAULT))
+    val proof = guardedWithdrawalLogEvidence(portion, direct, topics)
+    assertThrows(Exception::class.java) { guardedWithdrawalLogEvidence(portion, receipt, topics) }
+    assertEquals("1000000", vaultReceiptReturnBudget(portion, proof))
+    val other = JSONObject(portion.toString()).put("vaultAddress", "0x" + "5".repeat(40))
+    assertThrows(Exception::class.java) { guardedWithdrawalLogEvidence(other, receipt, topics) }
     logs.getJSONObject(2).put("data", "0x" + earnNumberWord("999999"))
     assertThrows(IllegalStateException::class.java) {
       requireEarnReceiptSemantics(op, step, receipt, topics)

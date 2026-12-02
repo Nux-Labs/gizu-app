@@ -4,6 +4,8 @@ export type Opportunity = {
   symbol?: string;
   chainId: number;
   vaultAddress?: string;
+  earnVault?: import("./earn/vaults").RegisteredEarnVault;
+  earnVaultAdmittedUntilMs?: number;
   /** Verified deposit underlying; receipt and reward tokens are separate. */
   asset?: { address: string; name: string; symbol: string; decimals: number };
   rateType?: "apr" | "apy";

@@ -19,7 +19,7 @@ internal object BackupCodec {
     )
     UUID.fromString(h.getString("walletId"))
     val version = h.getInt("version")
-    require(version in 1..3)
+    require(version in 1..4)
     if (version == 2) requireRoleRegistry(h.getString("roleRegistry"))
     else require(!h.has("roleRegistry"))
     return h
@@ -57,10 +57,11 @@ internal object BackupCodec {
 
   fun encrypt(record: WalletRecord, prf: ByteArray): ByteArray {
     require(prf.size == 32)
+    val version = if (record.hasVaultCycles) 4 else 3
     val h =
       JSONObject()
         .put("format", "gizu-stored-wallet")
-        .put("version", 3)
+        .put("version", version)
         .put("rpId", "gizu.io")
         .put("derivationVersion", "gizu-stored-evm-v1")
         .put("walletId", record.id)
@@ -70,7 +71,7 @@ internal object BackupCodec {
 
     val clear =
       JSONObject()
-        .put("version", 3)
+        .put("version", version)
         .put("entropy", enc(record.entropy))
         .put("roleRegistry", record.roleRegistry)
         .put("earnChain", record.earnChain)
@@ -102,23 +103,32 @@ internal object BackupCodec {
     var entropy: ByteArray? = null
     try {
       val metadata =
-        if (h.getInt("version") == 3) JSONObject(String(clear, Charsets.UTF_8)) else null
-      if (metadata != null) require(metadata.getInt("version") == 3)
+        if (h.getInt("version") >= 3) JSONObject(String(clear, Charsets.UTF_8)) else null
+      if (metadata != null) require(metadata.getInt("version") == h.getInt("version"))
+      if (h.getInt("version") == 4) {
+        require(
+          metadata != null &&
+            metadata.get("discoveryHighWater") is Int &&
+            metadata.get("discoveryRecoveryRequired") is Boolean
+        )
+      }
       entropy = if (metadata != null) dec(metadata.getString("entropy")) else clear.copyOf()
       return WalletRecord(
-        h.getString("walletId"),
-        credential,
-        entropy,
-        roleRegistry =
-          metadata?.getString("roleRegistry")
-            ?: if (h.getInt("version") == 2) h.getString("roleRegistry") else INITIAL_ROLE_REGISTRY,
-        earnChain = metadata?.getInt("earnChain") ?: 0,
-        earnRecoveryRequired = metadata?.getBoolean("earnRecoveryRequired") ?: false,
-        earnCycleIndex = metadata?.getInt("earnCycleIndex") ?: 0,
-        earnCycles = metadata?.getString("earnCycles") ?: "[]",
-        discoveryHighWater = metadata?.optInt("discoveryHighWater", -1) ?: -1,
-        discoveryRecoveryRequired = metadata?.optBoolean("discoveryRecoveryRequired") ?: false,
-      )
+          h.getString("walletId"),
+          credential,
+          entropy,
+          roleRegistry =
+            metadata?.getString("roleRegistry")
+              ?: if (h.getInt("version") == 2) h.getString("roleRegistry")
+              else INITIAL_ROLE_REGISTRY,
+          earnChain = metadata?.getInt("earnChain") ?: 0,
+          earnRecoveryRequired = metadata?.getBoolean("earnRecoveryRequired") ?: false,
+          earnCycleIndex = metadata?.getInt("earnCycleIndex") ?: 0,
+          earnCycles = metadata?.getString("earnCycles") ?: "[]",
+          discoveryHighWater = metadata?.optInt("discoveryHighWater", -1) ?: -1,
+          discoveryRecoveryRequired = metadata?.optBoolean("discoveryRecoveryRequired") ?: false,
+        )
+        .also { require(it.hasVaultCycles == (h.getInt("version") == 4)) }
     } catch (e: Exception) {
       entropy?.fill(0)
       throw e

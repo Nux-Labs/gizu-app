@@ -168,11 +168,17 @@ internal class NativeOwnedPortfolio(
           JSONArray(publicAccountIndices(record).map { derivePublic(record, it).lowercase() }),
         )
     for (chain in listOf(1L, 4663L)) {
+      val registered =
+        ordered
+          .filter { it.getLong("chainId") == chain && it.has("vaultRef") }
+          .flatMap { deriveCycle(record, chain, it.getInt("cycleIndex")) }
+          .map(String::lowercase)
+          .toSet()
       val all =
         (ordered
-            .filter { it.getLong("chainId") == chain }
+            .filter { it.getLong("chainId") == chain && !it.has("vaultRef") }
             .flatMap { deriveCycle(record, chain, it.getInt("cycleIndex")) } +
-            discoveredOwners(record, chain))
+            discoveredOwners(record, chain).filterNot { it.lowercase() in registered })
           .map(String::lowercase)
           .distinct()
       require(all.all { it.matches(Regex("0x[0-9a-f]{40}")) })
@@ -189,6 +195,12 @@ internal class NativeOwnedPortfolio(
     require(normalized.all { it == "native" || it.matches(Regex("0x[0-9a-f]{40}")) })
     if (normalized.isEmpty()) return
     val root = load(record)
+    val descriptors = root.optJSONObject("descriptorObservations")
+    for (id in descriptors?.keys()?.asSequence()?.toList().orEmpty()) {
+      val vault = id.substringBefore('|')
+      if (normalized.any { vault.equals("eip155:$chain:$it", true) })
+        descriptors?.getJSONObject(id)?.put("invalidated", true)
+    }
     val catalogue = owners(record, root)
     // Token groups are subsets of these owners. Invalidating all possible shards
     // also covers grouped stable assets and vaults without exposing their owners.
@@ -503,6 +515,11 @@ internal class NativeOwnedPortfolio(
         ::nativeChainRpc,
       )
     )
+    val descriptorBudget by lazy { rpcBudget() }
+    positions +=
+      descriptorPositions(record, root, cachedOnly, forceRefresh, now) { chain ->
+        counted(descriptorBudget.wrap(rpc(chain), chain))
+      }
     val all = assets + positions
     save(record, root)
     return mapOf(
@@ -515,6 +532,120 @@ internal class NativeOwnedPortfolio(
       "valuationComplete" to false,
       "ownedRpcCallCount" to calls,
     )
+  }
+
+  private suspend fun descriptorPositions(
+    record: WalletRecord,
+    root: JSONObject,
+    cachedOnly: Boolean,
+    force: Boolean,
+    now: Long,
+    transport: (Long) -> PortfolioRpc,
+  ): List<Map<String, Any?>> {
+    val cache =
+      root.optJSONObject("descriptorObservations")
+        ?: JSONObject().also { root.put("descriptorObservations", it) }
+    val rows = mutableListOf<Map<String, Any?>>()
+    val cycles = JSONArray(record.earnCycles).objects().filter { it.has("vaultRef") }
+    if (cycles.isEmpty()) return rows
+    val start = root.optInt("descriptorOffset").mod(cycles.size)
+    if (!cachedOnly) root.put("descriptorOffset", (start + 1) % cycles.size)
+    for (cycle in cycles.drop(start) + cycles.take(start)) {
+      val descriptor = cycle.getJSONObject("descriptor")
+      val ref = cycle.getJSONObject("vaultRef")
+      val chain = descriptor.getLong("chainId")
+      val index = cycle.getInt("cycleIndex")
+      val vault = descriptor.getString("address")
+      val asset = descriptor.getJSONObject("asset")
+      val token = asset.getString("address")
+      val shareDecimals = descriptor.getInt("shareDecimals")
+      for ((slot, owner) in deriveCycle(record, chain, index).withIndex()) {
+        val id =
+          listOf(
+              ref.getString("vaultId"),
+              ref.getString("descriptorHash"),
+              cycle.getString("walletGeneration"),
+              index,
+              slot,
+            )
+            .joinToString("|")
+        var observation = cache.optJSONObject(id)
+        var complete =
+          observation != null &&
+            !observation.optBoolean("invalidated") &&
+            fresh(observation.optLong("at"), now)
+        if (!cachedOnly && (force || !complete)) {
+          try {
+            val rpc = transport(chain)
+            check(
+              quantity(rpc.call("eth_chainId", JSONArray()).toString()) == BigInteger.valueOf(chain)
+            )
+            val header =
+              rpc.call("eth_getBlockByNumber", JSONArray().put("latest").put(false)) as JSONObject
+            val number = header.getString("number")
+            quantity(number)
+            val hash = header.getString("hash")
+            require(hash.matches(Regex("0x[0-9a-fA-F]{64}")))
+            val pin = JSONObject().put("blockHash", hash).put("requireCanonical", true)
+            suspend fun call(address: String, data: String): BigInteger =
+              word(
+                rpc.call(
+                  "eth_call",
+                  JSONArray().put(JSONObject().put("to", address).put("data", data)).put(pin),
+                )
+              )
+            check(call(vault, "0x38d52e0f") == BigInteger(token.drop(2), 16))
+            check(call(vault, "0x313ce567") == BigInteger.valueOf(shareDecimals.toLong()))
+            check(call(token, "0x313ce567") == BigInteger.valueOf(asset.getLong("decimals")))
+            val shares = call(vault, "0x70a08231" + owner.drop(2).padStart(64, '0'))
+            val assets = call(vault, "0x4cdad506" + shares.toString(16).padStart(64, '0'))
+            check(pinned(rpc, number).getString("blockHash").equals(hash, true))
+            observation =
+              JSONObject()
+                .put("at", now)
+                .put("block", number)
+                .put("shares", shares.toString())
+                .put("assets", assets.toString())
+            cache.put(id, observation)
+            complete = true
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            observation?.put("invalidated", true)
+            complete = false
+          }
+        }
+        val shares = observation?.getString("shares")
+        val assets = observation?.getString("assets")
+        val usdc =
+          asset.getInt("decimals") == 6 &&
+            (isFundingToken(chain, token) || chain == 1L && token.equals(ETH_EARN_USDC, true))
+        rows +=
+          registeredEarnIdentity(cycle, slot) +
+            mapOf(
+              "assetId" to id,
+              "chainId" to chain,
+              "token" to vault,
+              "symbol" to asset.getString("symbol"),
+              "decimals" to asset.getInt("decimals"),
+              "shareDecimals" to shareDecimals,
+              "underlyingToken" to token,
+              "observedAtoms" to (shares ?: "0"),
+              "balanceAtoms" to shares.takeIf { complete },
+              "shareAtoms" to shares.takeIf { complete },
+              "underlyingAtoms" to assets.takeIf { complete },
+              "observedUnderlyingAtoms" to assets,
+              "valueUsdcAtoms" to assets.takeIf { complete && usdc },
+              "valuationUnavailable" to !(complete && usdc),
+              "complete" to complete,
+              "stale" to !complete,
+              "checkedAt" to (observation?.getLong("at") ?: 0L),
+              "conversionBlock" to observation?.getString("block"),
+              "conversionEstimated" to true,
+            )
+      }
+    }
+    return rows
   }
 
   private suspend fun tokenSnapshot(

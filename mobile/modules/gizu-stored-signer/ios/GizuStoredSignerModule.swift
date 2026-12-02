@@ -78,6 +78,9 @@ public final class GizuStoredSignerModule: Module {
           try scope.checkAuthorization()
           diagnostics.mark("resolve")
           promise.resolve(result)
+        } catch EarnFlowFailure.unsupportedExecutor {
+          diagnostics.failed(EarnFlowFailure.unsupportedExecutor)
+          promise.reject("EARN_VAULT_EXECUTOR_UNAVAILABLE", "This iOS build has no qualified executor for this vault.")
         } catch WalletFailure.insufficientBalance {
           diagnostics.failed(WalletFailure.insufficientBalance)
           promise.reject(
@@ -111,8 +114,12 @@ public final class GizuStoredSignerModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GizuStoredSigner")
-    AsyncFunction("getCapabilities") { () -> [String: Any] in
-      [
+    AsyncFunction("getCapabilities") { (promise: Promise) in
+      Task { @MainActor in
+        let policies = Self.supported ? EarnFlowHost.qualifiedPolicies.map { policy -> [String:Any] in
+          ["executionPolicyId":policy.policyId,"chainId":policy.chainId,"family":policy.family,"actions":policy.actions.sorted()]
+        } : []
+        promise.resolve([
         "contractVersion": 1, "available": Self.supported, "walletStorage": Self.supported,
         "walletDiscovery": Self.supported,
         "backup": Self.supported, "transfers": Self.supported, "swaps": Self.supported,
@@ -126,11 +133,13 @@ public final class GizuStoredSignerModule: Module {
         "earnPrivatePayoutExecution": false,
         "earnEthereumLiquidityExecution": false,
         "earnDepositJourney": false,
+        "earnVaultContractVersion": 3, "earnVaultPolicies": policies,
         "earnBalanceDeltaSettlement": false,
         "confidentialWithdrawals": Self.supported,
         "confidentialWithdrawalContractVersion": FundingCapabilities
           .confidentialWithdrawalContractVersion,
-      ]
+        ] as [String:Any])
+      }
     }
 
     AsyncFunction("getWalletState") { (promise: Promise) in
@@ -261,6 +270,63 @@ public final class GizuStoredSignerModule: Module {
       promise.reject("UNAVAILABLE", "Native Ethereum liquidity is unavailable on iOS in this build.")
     }
 
+    AsyncFunction("prepareEarnDepositV3") { (walletId: String, vault: [String: Any], budget: String, draftId: String?, promise: Promise) in
+      self.run(promise, operation: "prepareEarnDepositV3") {
+        try await $0.prepareEarnDepositV3(walletId, ref: vault, budget: budget, draftId: draftId)
+      }
+    }
+    AsyncFunction("findEarnDepositV3") { (walletId: String, vaultId: String, promise: Promise) in
+      self.run(promise, operation: "findEarnDepositV3") { try $0.findEarnDepositV3(walletId, vaultId: vaultId) }
+    }
+    AsyncFunction("getEarnDepositStatus") { (walletId: String, id: String, promise: Promise) in
+      self.run(promise, operation: "getEarnDepositStatus") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: nil, command: "status")
+      }
+    }
+    AsyncFunction("confirmEarnDeposit") { (walletId: String, id: String, revision: Int, promise: Promise) in
+      self.run(promise, operation: "confirmEarnDeposit") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: revision, command: "confirm")
+      }
+    }
+    AsyncFunction("resumeEarnDeposit") { (walletId: String, id: String, revision: Int, promise: Promise) in
+      self.run(promise, operation: "resumeEarnDeposit") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: revision, command: "resume")
+      }
+    }
+    AsyncFunction("cancelEarnDeposit") { (walletId: String, id: String, revision: Int, promise: Promise) in
+      self.run(promise, operation: "cancelEarnDeposit") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: revision, command: "cancel")
+      }
+    }
+    AsyncFunction("readVaultWithdrawalBalances") { (walletId: String, vault: [String: Any], promise: Promise) in
+      self.run(promise, operation: "readVaultWithdrawalBalances") { try await $0.readVaultWithdrawalBalances(walletId, ref: vault) }
+    }
+    AsyncFunction("prepareVaultWithdrawalV3") { (walletId: String, request: [String: Any], promise: Promise) in
+      self.run(promise, operation: "prepareVaultWithdrawalV3") { try await $0.prepareVaultWithdrawalV3(walletId, request: request) }
+    }
+    AsyncFunction("findVaultWithdrawalV3") { (walletId: String, vaultId: String, promise: Promise) in
+      self.run(promise, operation: "findVaultWithdrawalV3") { try $0.findVaultWithdrawalV3(walletId, vaultId: vaultId) }
+    }
+    AsyncFunction("confirmVaultWithdrawalV3") { (walletId: String, id: String, revision: Int, promise: Promise) in
+      self.run(promise, operation: "confirmVaultWithdrawalV3") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: revision, command: "confirm", withdrawal: true)
+      }
+    }
+    AsyncFunction("statusVaultWithdrawalV3") { (walletId: String, id: String, promise: Promise) in
+      self.run(promise, operation: "statusVaultWithdrawalV3") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: nil, command: "status", withdrawal: true)
+      }
+    }
+    AsyncFunction("resumeVaultWithdrawalV3") { (walletId: String, id: String, revision: Int, promise: Promise) in
+      self.run(promise, operation: "resumeVaultWithdrawalV3") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: revision, command: "resume", withdrawal: true)
+      }
+    }
+    AsyncFunction("cancelVaultWithdrawalV3") { (walletId: String, id: String, revision: Int, promise: Promise) in
+      self.run(promise, operation: "cancelVaultWithdrawalV3") {
+        try await $0.storedEarnDeposit(walletId, id: id, revision: revision, command: "cancel", withdrawal: true)
+      }
+    }
     AsyncFunction("executeEarnVault") { (request: [String: Any], promise: Promise) in
       self.run(promise, operation: "executeEarnVault") { scope in
         guard let walletId = request["walletId"] as? String else { throw WalletFailure.invalid }
@@ -285,6 +351,11 @@ public final class GizuStoredSignerModule: Module {
 
     AsyncFunction("executeOperation") { (proposal: [String: Any], promise: Promise) in
       self.run(promise, operation: "executeOperation") { try await $0.transfer(proposal) }
+    }
+    AsyncFunction("listEarnInvestmentPositions") { (walletId: String, promise: Promise) in
+      self.run(promise, operation: "listEarnInvestmentPositions") {
+        try $0.investmentInventory(walletId: walletId)
+      }
     }
     AsyncFunction("getEarnIntent") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "getEarnIntent") { try $0.earnIntent(walletId: walletId) }

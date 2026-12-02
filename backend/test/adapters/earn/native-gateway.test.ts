@@ -103,7 +103,12 @@ test("fee policy must be explicitly qualified and strict", () => {
 test("executable source quote is immutable, provider bound, and idempotent", async () => {
   const p = provider();
   const gateway = new NativeEarnGateway(
-    { auroraHistoryQualified: true, auroraApiKey: "server-only", auroraFeeQualification: config, recoveryKey: "11".repeat(32) },
+    {
+      auroraHistoryQualified: true,
+      auroraApiKey: "server-only",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
     { fetcher: p.fetcher, now: () => now },
   );
   const quote = await gateway.sourceQuote(input);
@@ -130,23 +135,63 @@ test("executable source quote is immutable, provider bound, and idempotent", asy
   assert.throws(() => new NativeEarnGateway({}).quoteBinding(binding(quote)));
 });
 for (const [sourceChainId, token, originAsset] of [
-  [8453, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"],
-  [42161, "0xaf88d065e77c8cc2239327c5edb3a432268e5831", "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near"],
+  [
+    8453,
+    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+  ],
+  [
+    42161,
+    "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+  ],
 ] as const) {
   test(`source ${sourceChainId} credits canonical private USDC and its saved quote restores`, async () => {
-    const p = provider(body => {
+    const p = provider((body) => {
       assert.equal(body.quoteRequest.originAsset, originAsset);
-      assert.equal(body.quoteRequest.destinationAsset, "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near");
+      assert.equal(
+        body.quoteRequest.destinationAsset,
+        "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+      );
     });
-    const options = { auroraApiKey: "server-only", auroraFeeQualification: config, recoveryKey: "11".repeat(32) };
-    const g = new NativeEarnGateway(options, { fetcher: p.fetcher, now: () => now });
-    const quote = await g.sourceQuote({ ...input, sourceChainId, profileChainId: 1 });
+    const options = {
+      auroraApiKey: "server-only",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    };
+    const g = new NativeEarnGateway(options, {
+      fetcher: p.fetcher,
+      now: () => now,
+    });
+    const quote = await g.sourceQuote({
+      ...input,
+      sourceChainId,
+      profileChainId: 1,
+    });
     assert.equal(quote.chainId, sourceChainId);
     assert.equal(quote.token.toLowerCase(), token);
-    const restored = new NativeEarnGateway(options, { fetcher: p.fetcher, now: () => now });
-    assert.equal(restored.quoteBinding({ ...binding(quote), recoveryEnvelope: quote.recoveryEnvelope }).quoteId, quote.quoteId);
-    assert.equal(restored.verifiedQuoteForSettlement(input.operationId, input.revision, quote.quoteId).originAsset, originAsset);
-    assert.throws(() => restored.quoteBinding({ ...binding(quote), chainId: 143 }));
+    const restored = new NativeEarnGateway(options, {
+      fetcher: p.fetcher,
+      now: () => now,
+    });
+    assert.equal(
+      restored.quoteBinding({
+        ...binding(quote),
+        recoveryEnvelope: quote.recoveryEnvelope,
+      }).quoteId,
+      quote.quoteId,
+    );
+    assert.equal(
+      restored.verifiedQuoteForSettlement(
+        input.operationId,
+        input.revision,
+        quote.quoteId,
+      ).originAsset,
+      originAsset,
+    );
+    assert.throws(() =>
+      restored.quoteBinding({ ...binding(quote), chainId: 143 }),
+    );
   });
 }
 test("changed recipient, input, refund, fees and inactive quote fail closed", async () => {
@@ -161,7 +206,12 @@ test("changed recipient, input, refund, fees and inactive quote fail closed", as
     const p = provider(mutate);
     await assert.rejects(
       new NativeEarnGateway(
-        { auroraHistoryQualified: true, auroraApiKey: "key", auroraFeeQualification: config, recoveryKey: "11".repeat(32) },
+        {
+          auroraHistoryQualified: true,
+          auroraApiKey: "key",
+          auroraFeeQualification: config,
+          recoveryKey: "11".repeat(32),
+        },
         { fetcher: p.fetcher, now: () => now },
       ).sourceQuote(input),
     );
@@ -171,7 +221,12 @@ test("expired quote cannot fund but remains available for authenticated settleme
   let clock = now;
   const p = provider();
   const g = new NativeEarnGateway(
-    { auroraHistoryQualified: true, auroraApiKey: "key", auroraFeeQualification: config, recoveryKey: "11".repeat(32) },
+    {
+      auroraHistoryQualified: true,
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
     { fetcher: p.fetcher, now: () => clock },
   );
   const quote = await g.sourceQuote(input);
@@ -183,26 +238,47 @@ test("expired quote cannot fund but remains available for authenticated settleme
   );
 });
 test("Robinhood return gives settlement time without extending local signing authority", async () => {
-  const p = provider(body => assert.equal(Date.parse(body.quoteRequest.deadline), now + 30 * 60_000));
+  const p = provider((body) =>
+    assert.equal(Date.parse(body.quoteRequest.deadline), now + 30 * 60_000),
+  );
   const g = new NativeEarnGateway(
-    { auroraHistoryQualified: true, auroraApiKey: "key", auroraFeeQualification: config, recoveryKey: "11".repeat(32) },
+    {
+      auroraHistoryQualified: true,
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
     { fetcher: p.fetcher, now: () => now },
   );
   const quote = await g.returnQuote(input);
   assert.equal(quote.expiresAt, now / 1000 + 600);
-  const saved = g.verifiedQuoteForSettlement(input.operationId, 1, quote.quoteId);
+  const saved = g.verifiedQuoteForSettlement(
+    input.operationId,
+    1,
+    quote.quoteId,
+  );
   assert.equal(saved.expiresAt, quote.expiresAt);
 });
 
 test("return quote uses exact supported chain and asset registry", async () => {
   const p = provider();
   const g = new NativeEarnGateway(
-    { auroraHistoryQualified: true, auroraApiKey: "key", auroraFeeQualification: config, recoveryKey: "11".repeat(32) },
+    {
+      auroraHistoryQualified: true,
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
     { fetcher: p.fetcher, now: () => now },
   );
   assert.equal((await g.returnQuote(input)).chainId, 4663);
   const eth = await new NativeEarnGateway(
-    { auroraHistoryQualified: true, auroraApiKey: "key", auroraFeeQualification: config, recoveryKey: "11".repeat(32) },
+    {
+      auroraHistoryQualified: true,
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
     { fetcher: p.fetcher, now: () => now },
   ).returnQuote({
     ...input,
@@ -771,173 +847,683 @@ test("ByHash accepts provider numeric 7702 authorization fields and returns hex 
 test("source and return original quotes recover after restart without provider requote", async () => {
   for (const kind of ["source", "return"] as const) {
     const p = provider();
-    const cfg = { auroraHistoryQualified: true, auroraApiKey: "server-only", auroraFeeQualification: config, recoveryKey: "11".repeat(32) };
-    const first = new NativeEarnGateway(cfg, {fetcher:p.fetcher,now:()=>now});
-    const quote = await (kind === "source" ? first.sourceQuote(input) : first.returnQuote(input));
+    const cfg = {
+      auroraHistoryQualified: true,
+      auroraApiKey: "server-only",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    };
+    const first = new NativeEarnGateway(cfg, {
+      fetcher: p.fetcher,
+      now: () => now,
+    });
+    const quote = await (kind === "source"
+      ? first.sourceQuote(input)
+      : first.returnQuote(input));
     assert.equal(typeof quote.recoveryEnvelope, "string");
-    const restart = new NativeEarnGateway(cfg, {fetcher:p.fetcher,now:()=>now});
-    const exact = {...binding(quote), recoveryEnvelope:quote.recoveryEnvelope};
+    const restart = new NativeEarnGateway(cfg, {
+      fetcher: p.fetcher,
+      now: () => now,
+    });
+    const exact = {
+      ...binding(quote),
+      recoveryEnvelope: quote.recoveryEnvelope,
+    };
     assert.deepEqual(restart.quoteBinding(exact), quote);
     assert.equal(p.calls, 1);
-    assert.deepEqual(await (kind === "source" ? restart.sourceQuote(input) : restart.returnQuote(input)), quote);
-    for (const change of [{amountAtoms:"1"},{revision:2},{recipient:owner},{quoteId:"0x"+"00".repeat(32)}])
-      assert.throws(()=>new NativeEarnGateway(cfg,{now:()=>now}).quoteBinding({...exact,...change}));
-    assert.throws(()=>new NativeEarnGateway({...cfg,recoveryKey:"22".repeat(32)},{now:()=>now}).quoteBinding(exact));
-    assert.throws(()=>restart.quoteBinding({...exact,recoveryEnvelope:quote.recoveryEnvelope!.slice(0,-1)+"!"}));
-    assert.throws(()=>new NativeEarnGateway(cfg,{now:()=>now+601000}).quoteBinding(exact));
-    assert.equal(p.calls,1);
+    assert.deepEqual(
+      await (kind === "source"
+        ? restart.sourceQuote(input)
+        : restart.returnQuote(input)),
+      quote,
+    );
+    for (const change of [
+      { amountAtoms: "1" },
+      { revision: 2 },
+      { recipient: owner },
+      { quoteId: "0x" + "00".repeat(32) },
+    ])
+      assert.throws(() =>
+        new NativeEarnGateway(cfg, { now: () => now }).quoteBinding({
+          ...exact,
+          ...change,
+        }),
+      );
+    assert.throws(() =>
+      new NativeEarnGateway(
+        { ...cfg, recoveryKey: "22".repeat(32) },
+        { now: () => now },
+      ).quoteBinding(exact),
+    );
+    assert.throws(() =>
+      restart.quoteBinding({
+        ...exact,
+        recoveryEnvelope: quote.recoveryEnvelope!.slice(0, -1) + "!",
+      }),
+    );
+    assert.throws(() =>
+      new NativeEarnGateway(cfg, { now: () => now + 601000 }).quoteBinding(
+        exact,
+      ),
+    );
+    assert.equal(p.calls, 1);
   }
 });
-test("recovered envelope cannot replace an already bound different quote", async()=>{
-  const cfg = { auroraHistoryQualified: true, auroraApiKey:"key", auroraFeeQualification:config,recoveryKey:"11".repeat(32) };
-  const a = new NativeEarnGateway(cfg,{fetcher:provider().fetcher,now:()=>now});
+test("recovered envelope cannot replace an already bound different quote", async () => {
+  const cfg = {
+    auroraHistoryQualified: true,
+    auroraApiKey: "key",
+    auroraFeeQualification: config,
+    recoveryKey: "11".repeat(32),
+  };
+  const a = new NativeEarnGateway(cfg, {
+    fetcher: provider().fetcher,
+    now: () => now,
+  });
   const q = await a.sourceQuote(input);
-  const b = new NativeEarnGateway(cfg,{fetcher:provider(v=>v.quote.depositAddress=owner.replace(/1$/, "4")).fetcher,now:()=>now});
+  const b = new NativeEarnGateway(cfg, {
+    fetcher: provider(
+      (v) => (v.quote.depositAddress = owner.replace(/1$/, "4")),
+    ).fetcher,
+    now: () => now,
+  });
   await b.sourceQuote(input);
-  assert.throws(()=>b.quoteBinding({...binding(q),recoveryEnvelope:q.recoveryEnvelope}));
+  assert.throws(() =>
+    b.quoteBinding({ ...binding(q), recoveryEnvelope: q.recoveryEnvelope }),
+  );
 });
 
-test("recovery preserves valid provider timestamp skew and fails closed without durable key",async()=>{
-  const cfg = {auroraHistoryQualified: true, auroraApiKey:"key",auroraFeeQualification:config,recoveryKey:"11".repeat(32)};
-  for (const skew of [-60000,60000]) {
-    const g = new NativeEarnGateway(cfg,{now:()=>now,fetcher:provider(v=>v.timestamp=new Date(now+skew).toISOString()).fetcher});
+test("recovery preserves valid provider timestamp skew and fails closed without durable key", async () => {
+  const cfg = {
+    auroraHistoryQualified: true,
+    auroraApiKey: "key",
+    auroraFeeQualification: config,
+    recoveryKey: "11".repeat(32),
+  };
+  for (const skew of [-60000, 60000]) {
+    const g = new NativeEarnGateway(cfg, {
+      now: () => now,
+      fetcher: provider(
+        (v) => (v.timestamp = new Date(now + skew).toISOString()),
+      ).fetcher,
+    });
     const q = await g.sourceQuote(input);
-    assert.deepEqual(new NativeEarnGateway(cfg,{now:()=>now}).quoteBinding({...binding(q),recoveryEnvelope:q.recoveryEnvelope}),q);
+    assert.deepEqual(
+      new NativeEarnGateway(cfg, { now: () => now }).quoteBinding({
+        ...binding(q),
+        recoveryEnvelope: q.recoveryEnvelope,
+      }),
+      q,
+    );
   }
   const p = provider();
-  await assert.rejects(new NativeEarnGateway({auroraHistoryQualified: true, auroraApiKey:"key",auroraFeeQualification:config},{fetcher:p.fetcher,now:()=>now}).sourceQuote(input),/EARN_RECOVERY_UNAVAILABLE/);
-  assert.equal(p.calls,0);
+  await assert.rejects(
+    new NativeEarnGateway(
+      {
+        auroraHistoryQualified: true,
+        auroraApiKey: "key",
+        auroraFeeQualification: config,
+      },
+      { fetcher: p.fetcher, now: () => now },
+    ).sourceQuote(input),
+    /EARN_RECOVERY_UNAVAILABLE/,
+  );
+  assert.equal(p.calls, 0);
 });
 
-test("restart recovery binding accepts actual sealed quote through bounded HTTP route", async()=>{
-  const cfg = {auroraHistoryQualified: true, auroraApiKey:"key",auroraFeeQualification:config,recoveryKey:"11".repeat(32)};
-  const q = await new NativeEarnGateway(cfg,{fetcher:provider().fetcher,now:()=>now}).sourceQuote(input);
-  const payload = {...binding(q),recoveryEnvelope:q.recoveryEnvelope};
-  assert.ok(JSON.stringify(payload).length>2048);
-  const app = Fastify({logger:false});
-  registerEarnNativeRoutes(app,new NativeEarnGateway(cfg,{now:()=>now}));
-  const result = await app.inject({method:"POST",url:"/v1/earn/native/quote-binding",payload});
-  assert.equal(result.statusCode,200);
-  assert.deepEqual(result.json(),q);
-  assert.equal(result.headers["cache-control"],"no-store");
-  const oversized = await app.inject({method:"POST",url:"/v1/earn/native/quote-binding",payload:{recoveryEnvelope:"s".repeat(196609)}});
-  assert.equal(oversized.statusCode,413);
-  assert.equal(oversized.body.includes("ssss"),false);
+test("restart recovery binding accepts actual sealed quote through bounded HTTP route", async () => {
+  const cfg = {
+    auroraHistoryQualified: true,
+    auroraApiKey: "key",
+    auroraFeeQualification: config,
+    recoveryKey: "11".repeat(32),
+  };
+  const q = await new NativeEarnGateway(cfg, {
+    fetcher: provider().fetcher,
+    now: () => now,
+  }).sourceQuote(input);
+  const payload = { ...binding(q), recoveryEnvelope: q.recoveryEnvelope };
+  assert.ok(JSON.stringify(payload).length > 2048);
+  const app = Fastify({ logger: false });
+  registerEarnNativeRoutes(app, new NativeEarnGateway(cfg, { now: () => now }));
+  const result = await app.inject({
+    method: "POST",
+    url: "/v1/earn/native/quote-binding",
+    payload,
+  });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(result.json(), q);
+  assert.equal(result.headers["cache-control"], "no-store");
+  const oversized = await app.inject({
+    method: "POST",
+    url: "/v1/earn/native/quote-binding",
+    payload: { recoveryEnvelope: "s".repeat(196609) },
+  });
+  assert.equal(oversized.statusCode, 413);
+  assert.equal(oversized.body.includes("ssss"), false);
   await app.close();
 });
 
 test("dry preview displays fees without qualification and cannot create a signing binding", async () => {
   let dry = false;
-  const gateway = new NativeEarnGateway({auroraApiKey:"key",recoveryKey:"11".repeat(32)}, {now:()=>now, fetcher:async (_url, init)=>{
-    const request = JSON.parse(String(init?.body)); dry = request.dry;
-    return new Response(JSON.stringify({quoteRequest:{...request,appFees:[{recipient:"observed.near",fee:4}],referral:"observed"},quote:{amountIn:request.amount,minAmountIn:request.amount,amountOut:"999600",minAmountOut:"999600",deadline:request.deadline}}));
-  }});
+  const gateway = new NativeEarnGateway(
+    { auroraApiKey: "key", recoveryKey: "11".repeat(32) },
+    {
+      now: () => now,
+      fetcher: async (_url, init) => {
+        const request = JSON.parse(String(init?.body));
+        dry = request.dry;
+        return new Response(
+          JSON.stringify({
+            quoteRequest: {
+              ...request,
+              appFees: [{ recipient: "observed.near", fee: 4 }],
+              referral: "observed",
+            },
+            quote: {
+              amountIn: request.amount,
+              minAmountIn: request.amount,
+              amountOut: "999600",
+              minAmountOut: "999600",
+              deadline: request.deadline,
+            },
+          }),
+        );
+      },
+    },
+  );
   const preview = await gateway.sourcePreview(input);
-  assert.equal(dry,true);
-  assert.equal(preview.executionAvailable,false);
-  assert.equal(preview.minimumCreditAtoms,"999600");
-  assert.equal(preview.providerFeeBps,4);
-  assert.deepEqual(preview.blockers,["EARN_AURORA_FEE_UNQUALIFIED"]);
-  assert.equal("quoteId" in preview,false);
-  await assert.rejects(gateway.sourceQuote(input), {code:"EARN_AURORA_FEE_UNQUALIFIED"});
+  assert.equal(dry, true);
+  assert.equal(preview.executionAvailable, false);
+  assert.equal(preview.minimumCreditAtoms, "999600");
+  assert.equal(preview.providerFeeBps, 4);
+  assert.deepEqual(preview.blockers, ["EARN_AURORA_FEE_UNQUALIFIED"]);
+  assert.equal("quoteId" in preview, false);
+  await assert.rejects(gateway.sourceQuote(input), {
+    code: "EARN_AURORA_FEE_UNQUALIFIED",
+  });
 });
 test("dry source quotes omit executable deadlines without inventing a signing binding", async () => {
-  const gateway = new NativeEarnGateway({auroraApiKey:"key"}, {
-    now:()=>now,
-    fetcher:async(_url,init)=>{
-      const request=JSON.parse(String(init?.body));
-      assert.equal(request.dry,true);
-      return Response.json({timestamp:new Date(now).toISOString(),quoteRequest:{...request,appFees:[]},quote:{amountIn:request.amount,minAmountIn:request.amount,amountOut:request.amount,minAmountOut:request.amount}});
+  const gateway = new NativeEarnGateway(
+    { auroraApiKey: "key" },
+    {
+      now: () => now,
+      fetcher: async (_url, init) => {
+        const request = JSON.parse(String(init?.body));
+        assert.equal(request.dry, true);
+        return Response.json({
+          timestamp: new Date(now).toISOString(),
+          quoteRequest: { ...request, appFees: [] },
+          quote: {
+            amountIn: request.amount,
+            minAmountIn: request.amount,
+            amountOut: request.amount,
+            minAmountOut: request.amount,
+          },
+        });
+      },
     },
-  });
-  const preview=await gateway.sourcePreview(input);
-  assert.equal(preview.quoteAvailable,true);
-  assert.equal(preview.executionAvailable,false);
-  assert.equal(preview.expiresAtMs,now+60000);
-  assert.equal("quoteId" in preview,false);
-  assert.equal("depositAddress" in preview,false);
-  await assert.rejects(gateway.sourceQuote(input),/EARN_AURORA_FEE_UNQUALIFIED/);
+  );
+  const preview = await gateway.sourcePreview(input);
+  assert.equal(preview.quoteAvailable, true);
+  assert.equal(preview.executionAvailable, false);
+  assert.equal(preview.expiresAtMs, now + 60000);
+  assert.equal("quoteId" in preview, false);
+  assert.equal("depositAddress" in preview, false);
+  await assert.rejects(
+    gateway.sourceQuote(input),
+    /EARN_AURORA_FEE_UNQUALIFIED/,
+  );
 });
 test("new funding does not require invitation-only history qualification", async () => {
-  const p=provider();
-  const gateway=new NativeEarnGateway({auroraApiKey:"key",auroraFeeQualification:config,recoveryKey:"11".repeat(32)},{now:()=>now,fetcher:p.fetcher});
-  const quote=await gateway.sourceQuote(input);
+  const p = provider();
+  const gateway = new NativeEarnGateway(
+    {
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
+    { now: () => now, fetcher: p.fetcher },
+  );
+  const quote = await gateway.sourceQuote(input);
   assert.equal(quote.maximumCreditAtoms, "999800");
-  assert.equal(p.calls,1);
+  assert.equal(p.calls, 1);
 });
 
-test("firm variable fees and policy version survive recovery without a second provider quote", async()=>{
-  const fees={version:"qualified-4bps",routes:{source:{collectors:[{recipient:"qualified.near",maximumBps:4}],maximumTotalBps:4,referral:"qualified-referral",integratorFeeBps:0 as const,applicationFeeAtoms:"0" as const,qualificationReference:"verified-key-record"}}};
-  const completeFees={...fees,routes:{...fees.routes,payoutRobinhood:fees.routes.source,returnRobinhood:fees.routes.source,withdrawal:fees.routes.source}};
-  const p=provider(body=>{body.quoteRequest.appFees=[{recipient:"qualified.near",fee:4}];body.quoteRequest.referral="qualified-referral";body.quote.amountOut="999600";body.quote.minAmountOut="999600";});
-  const cfg={auroraHistoryQualified:true,auroraApiKey:"server-key",auroraFeeQualification:completeFees,recoveryKey:"11".repeat(32)};
-  const q=await new NativeEarnGateway(cfg,{fetcher:p.fetcher,now:()=>now}).sourceQuote(input);
-  assert.equal(q.providerFeeBps,4);assert.equal(q.feePolicy?.version,"qualified-4bps");
-  assert.deepEqual(new NativeEarnGateway(cfg,{now:()=>now}).quoteBinding({...binding(q),recoveryEnvelope:q.recoveryEnvelope}),q);
-  assert.equal(p.calls,1);
+test("firm variable fees and policy version survive recovery without a second provider quote", async () => {
+  const fees = {
+    version: "qualified-4bps",
+    routes: {
+      source: {
+        collectors: [{ recipient: "qualified.near", maximumBps: 4 }],
+        maximumTotalBps: 4,
+        referral: "qualified-referral",
+        integratorFeeBps: 0 as const,
+        applicationFeeAtoms: "0" as const,
+        qualificationReference: "verified-key-record",
+      },
+    },
+  };
+  const completeFees = {
+    ...fees,
+    routes: {
+      ...fees.routes,
+      payoutRobinhood: fees.routes.source,
+      returnRobinhood: fees.routes.source,
+      withdrawal: fees.routes.source,
+    },
+  };
+  const p = provider((body) => {
+    body.quoteRequest.appFees = [{ recipient: "qualified.near", fee: 4 }];
+    body.quoteRequest.referral = "qualified-referral";
+    body.quote.amountOut = "999600";
+    body.quote.minAmountOut = "999600";
+  });
+  const cfg = {
+    auroraHistoryQualified: true,
+    auroraApiKey: "server-key",
+    auroraFeeQualification: completeFees,
+    recoveryKey: "11".repeat(32),
+  };
+  const q = await new NativeEarnGateway(cfg, {
+    fetcher: p.fetcher,
+    now: () => now,
+  }).sourceQuote(input);
+  assert.equal(q.providerFeeBps, 4);
+  assert.equal(q.feePolicy?.version, "qualified-4bps");
+  assert.deepEqual(
+    new NativeEarnGateway(cfg, { now: () => now }).quoteBinding({
+      ...binding(q),
+      recoveryEnvelope: q.recoveryEnvelope,
+    }),
+    q,
+  );
+  assert.equal(p.calls, 1);
 });
 
-test("partial route qualification cannot fund a profile with unqualified payouts or returns", async()=>{
- const source={collectors:[{recipient:"qualified.near",maximumBps:4}],maximumTotalBps:4,referral:null,integratorFeeBps:0 as const,applicationFeeAtoms:"0" as const,qualificationReference:"verified-record"};
- const p=provider();
- const g=new NativeEarnGateway({auroraHistoryQualified:true,auroraApiKey:"key",recoveryKey:"11".repeat(32),auroraFeeQualification:{version:"partial",routes:{source}}},{fetcher:p.fetcher,now:()=>now});
- await assert.rejects(g.sourceQuote(input),{code:"EARN_AURORA_FEE_UNQUALIFIED"});
- assert.equal(p.calls,0);
+test("partial route qualification cannot fund a profile with unqualified payouts or returns", async () => {
+  const source = {
+    collectors: [{ recipient: "qualified.near", maximumBps: 4 }],
+    maximumTotalBps: 4,
+    referral: null,
+    integratorFeeBps: 0 as const,
+    applicationFeeAtoms: "0" as const,
+    qualificationReference: "verified-record",
+  };
+  const p = provider();
+  const g = new NativeEarnGateway(
+    {
+      auroraHistoryQualified: true,
+      auroraApiKey: "key",
+      recoveryKey: "11".repeat(32),
+      auroraFeeQualification: { version: "partial", routes: { source } },
+    },
+    { fetcher: p.fetcher, now: () => now },
+  );
+  await assert.rejects(g.sourceQuote(input), {
+    code: "EARN_AURORA_FEE_UNQUALIFIED",
+  });
+  assert.equal(p.calls, 0);
 });
 
-test("preview accepts provider-normalized EVM address case while preserving route identity",async()=>{
- const normalizedInput={...input,sourceOwner:"0x069b3c1DD949E01504DD6Ac0a9729b730Cc87A4E",confidentialAccount:"0x1A899cBD5cae6988e9f98BDD00007898037F2D00"};
- const g=new NativeEarnGateway({auroraApiKey:"key"},{now:()=>now,fetcher:async(_url,init)=>{const request=JSON.parse(String(init?.body));return new Response(JSON.stringify({quoteRequest:{...request,recipient:request.recipient.toLowerCase(),refundTo:request.refundTo.toLowerCase(),appFees:[{recipient:"provider.near",fee:4}]},quote:{amountIn:request.amount,minAmountIn:request.amount,amountOut:"999600",minAmountOut:"999600",deadline:request.deadline}}));}});
- assert.equal((await g.sourcePreview(normalizedInput)).minimumCreditAtoms,"999600");
+test("preview accepts provider-normalized EVM address case while preserving route identity", async () => {
+  const normalizedInput = {
+    ...input,
+    sourceOwner: "0x069b3c1DD949E01504DD6Ac0a9729b730Cc87A4E",
+    confidentialAccount: "0x1A899cBD5cae6988e9f98BDD00007898037F2D00",
+  };
+  const g = new NativeEarnGateway(
+    { auroraApiKey: "key" },
+    {
+      now: () => now,
+      fetcher: async (_url, init) => {
+        const request = JSON.parse(String(init?.body));
+        return new Response(
+          JSON.stringify({
+            quoteRequest: {
+              ...request,
+              recipient: request.recipient.toLowerCase(),
+              refundTo: request.refundTo.toLowerCase(),
+              appFees: [{ recipient: "provider.near", fee: 4 }],
+            },
+            quote: {
+              amountIn: request.amount,
+              minAmountIn: request.amount,
+              amountOut: "999600",
+              minAmountOut: "999600",
+              deadline: request.deadline,
+            },
+          }),
+        );
+      },
+    },
+  );
+  assert.equal(
+    (await g.sourcePreview(normalizedInput)).minimumCreditAtoms,
+    "999600",
+  );
 });
 
-test("a provider-disabled route still reports qualification blockers without invented fees or credit",async()=>{
- const g=new NativeEarnGateway({auroraApiKey:"key"},{now:()=>now,fetcher:async()=>new Response(JSON.stringify({message:"Quoting for this pair is not available"}),{status:400})});
- const preview=await g.sourcePreview(input);
- assert.equal(preview.quoteAvailable,false);
- assert.equal(preview.minimumCreditAtoms,null);
- assert.equal(preview.providerFeeBps,null);
- assert.deepEqual(preview.blockers,["EARN_AURORA_FEE_UNQUALIFIED","EARN_RECOVERY_UNAVAILABLE","EARN_AURORA_ROUTE_UNAVAILABLE"]);
- assert.equal("quoteId" in preview,false);
+test("a provider-disabled route still reports qualification blockers without invented fees or credit", async () => {
+  const g = new NativeEarnGateway(
+    { auroraApiKey: "key" },
+    {
+      now: () => now,
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({ message: "Quoting for this pair is not available" }),
+          { status: 400 },
+        ),
+    },
+  );
+  const preview = await g.sourcePreview(input);
+  assert.equal(preview.quoteAvailable, false);
+  assert.equal(preview.minimumCreditAtoms, null);
+  assert.equal(preview.providerFeeBps, null);
+  assert.deepEqual(preview.blockers, [
+    "EARN_AURORA_FEE_UNQUALIFIED",
+    "EARN_RECOVERY_UNAVAILABLE",
+    "EARN_AURORA_ROUTE_UNAVAILABLE",
+  ]);
+  assert.equal("quoteId" in preview, false);
 });
 
 test("outdated clients cannot receive new executable funding routes without baseline support", async () => {
- const p=provider();
- const gateway=new NativeEarnGateway({auroraApiKey:"key",auroraFeeQualification:config,recoveryKey:"11".repeat(32)},{now:()=>now,fetcher:p.fetcher});
- await assert.rejects(gateway.sourceQuote({...input,settlementMode:undefined}),{code:"EARN_NATIVE_UPGRADE_REQUIRED"});
- await assert.rejects(gateway.returnQuote({...input,settlementMode:undefined}),{code:"EARN_NATIVE_UPGRADE_REQUIRED"});
- assert.equal(p.calls,0);
+  const p = provider();
+  const gateway = new NativeEarnGateway(
+    {
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: "11".repeat(32),
+    },
+    { now: () => now, fetcher: p.fetcher },
+  );
+  await assert.rejects(
+    gateway.sourceQuote({ ...input, settlementMode: undefined }),
+    { code: "EARN_NATIVE_UPGRADE_REQUIRED" },
+  );
+  await assert.rejects(
+    gateway.returnQuote({ ...input, settlementMode: undefined }),
+    { code: "EARN_NATIVE_UPGRADE_REQUIRED" },
+  );
+  assert.equal(p.calls, 0);
 });
 
 test("an unsigned recovered legacy quote cannot bypass snapshot admission through quote-binding", async () => {
-  const p=provider(),key="11".repeat(32),cfg={auroraApiKey:"key",auroraFeeQualification:config,recoveryKey:key};
-  const quote=await new NativeEarnGateway(cfg,{now:()=>now,fetcher:p.fetcher}).sourceQuote(input);
-  const codec=new EarnRecoveryEnvelope(key),saved=codec.open("native-quote",quote.recoveryEnvelope!) as any;
-  delete saved.quote.maximumCreditAtoms;delete saved.settlement.maximumCreditAtoms;
-  const envelope=codec.seal("native-quote",saved);
-  const gateway=new NativeEarnGateway(cfg,{now:()=>now,fetcher:p.fetcher});
-  assert.throws(()=>gateway.quoteBinding({...binding(quote),recoveryEnvelope:envelope}),{code:"EARN_NATIVE_UPGRADE_REQUIRED"});
+  const p = provider(),
+    key = "11".repeat(32),
+    cfg = {
+      auroraApiKey: "key",
+      auroraFeeQualification: config,
+      recoveryKey: key,
+    };
+  const quote = await new NativeEarnGateway(cfg, {
+    now: () => now,
+    fetcher: p.fetcher,
+  }).sourceQuote(input);
+  const codec = new EarnRecoveryEnvelope(key),
+    saved = codec.open("native-quote", quote.recoveryEnvelope!) as any;
+  delete saved.quote.maximumCreditAtoms;
+  delete saved.settlement.maximumCreditAtoms;
+  const envelope = codec.seal("native-quote", saved);
+  const gateway = new NativeEarnGateway(cfg, {
+    now: () => now,
+    fetcher: p.fetcher,
+  });
+  assert.throws(
+    () =>
+      gateway.quoteBinding({ ...binding(quote), recoveryEnvelope: envelope }),
+    { code: "EARN_NATIVE_UPGRADE_REQUIRED" },
+  );
 });
 
-test('replicas claim signed bundler authority once and preserve receipt recovery',async()=>{
-  const {OperationCoordinator}=await import('../../../src/adapters/earn/operation-coordinator.ts');
-  const rows=new Map<string,string>();const store={async bind(key:string,value:string,_expires:number,exclusive:boolean){const old=rows.get(key);if(old)return !exclusive&&old===value;rows.set(key,value);return true;}};
-  const coordination=new OperationCoordinator(store,'ab'.repeat(32));const {outgoing,expected}=await signedOperation(true);let sends=0;
-  const fetcher:typeof fetch=async(_url,init)=>{const body=JSON.parse(String(init?.body));if(body.method==='eth_sendUserOperation')sends++;return new Response(JSON.stringify({jsonrpc:'2.0',id:body.id,result:expected}));};
-  const config={pimlicoApiKey:'server-only',coordination};
-  const req={jsonrpc:'2.0',id:1,method:'eth_sendUserOperation',params:[outgoing,entryPoint08Address]};
-  await Promise.allSettled([new NativeEarnGateway(config,{fetcher,now:()=>now}).bundler(143,req),new NativeEarnGateway(config,{fetcher,now:()=>now}).bundler(143,req)]);
-  await Promise.allSettled([new NativeEarnGateway(config,{fetcher,now:()=>now}).bundler(143,req)]);
-  assert.equal(sends,1);
+test("replicas claim signed bundler authority once and preserve receipt recovery", async () => {
+  const { OperationCoordinator } =
+    await import("../../../src/adapters/earn/operation-coordinator.ts");
+  const rows = new Map<string, string>();
+  const store = {
+    async bind(
+      key: string,
+      value: string,
+      _expires: number,
+      exclusive: boolean,
+    ) {
+      const old = rows.get(key);
+      if (old) return !exclusive && old === value;
+      rows.set(key, value);
+      return true;
+    },
+  };
+  const coordination = new OperationCoordinator(store, "ab".repeat(32));
+  const { outgoing, expected } = await signedOperation(true);
+  let sends = 0;
+  const fetcher: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.method === "eth_sendUserOperation") sends++;
+    return new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: body.id, result: expected }),
+    );
+  };
+  const config = { pimlicoApiKey: "server-only", coordination };
+  const req = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "eth_sendUserOperation",
+    params: [outgoing, entryPoint08Address],
+  };
+  await Promise.allSettled([
+    new NativeEarnGateway(config, { fetcher, now: () => now }).bundler(
+      143,
+      req,
+    ),
+    new NativeEarnGateway(config, { fetcher, now: () => now }).bundler(
+      143,
+      req,
+    ),
+  ]);
+  await Promise.allSettled([
+    new NativeEarnGateway(config, { fetcher, now: () => now }).bundler(
+      143,
+      req,
+    ),
+  ]);
+  assert.equal(sends, 1);
 });
-test('shared source quote issuance cannot change operation binding on a second replica',async()=>{
-  const {OperationCoordinator}=await import('../../../src/adapters/earn/operation-coordinator.ts');
-  const rows=new Map<string,string>();const store={async bind(key:string,value:string,_expires:number,exclusive:boolean){const old=rows.get(key);if(old)return !exclusive&&old===value;rows.set(key,value);return true;}};
-  const coordination=new OperationCoordinator(store,'ab'.repeat(32)),p=provider();
-  const cfg={auroraHistoryQualified:true,auroraApiKey:'server-only',auroraFeeQualification:config,recoveryKey:'11'.repeat(32),coordination};
-  const first=new NativeEarnGateway(cfg,{fetcher:p.fetcher,now:()=>now}),quote=await first.sourceQuote(input);
-  const second=new NativeEarnGateway(cfg,{fetcher:p.fetcher,now:()=>now});
-  await assert.rejects(second.sourceQuote({...input,amountAtoms:'2000000'}));
-  assert.equal((await second.sourceQuote({...input,recoveryEnvelope:quote.recoveryEnvelope})).quoteId,quote.quoteId);
-  assert.equal(p.calls,1);
+test("shared source quote issuance cannot change operation binding on a second replica", async () => {
+  const { OperationCoordinator } =
+    await import("../../../src/adapters/earn/operation-coordinator.ts");
+  const rows = new Map<string, string>();
+  const store = {
+    async bind(
+      key: string,
+      value: string,
+      _expires: number,
+      exclusive: boolean,
+    ) {
+      const old = rows.get(key);
+      if (old) return !exclusive && old === value;
+      rows.set(key, value);
+      return true;
+    },
+  };
+  const coordination = new OperationCoordinator(store, "ab".repeat(32)),
+    p = provider();
+  const cfg = {
+    auroraHistoryQualified: true,
+    auroraApiKey: "server-only",
+    auroraFeeQualification: config,
+    recoveryKey: "11".repeat(32),
+    coordination,
+  };
+  const first = new NativeEarnGateway(cfg, {
+      fetcher: p.fetcher,
+      now: () => now,
+    }),
+    quote = await first.sourceQuote(input);
+  const second = new NativeEarnGateway(cfg, {
+    fetcher: p.fetcher,
+    now: () => now,
+  });
+  await assert.rejects(
+    second.sourceQuote({ ...input, amountAtoms: "2000000" }),
+  );
+  assert.equal(
+    (
+      await second.sourceQuote({
+        ...input,
+        recoveryEnvelope: quote.recoveryEnvelope,
+      })
+    ).quoteId,
+    quote.quoteId,
+  );
+  assert.equal(p.calls, 1);
+});
+
+test("vault return quotes match six pinned origins, private Base USDC and isolated recovery purpose", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  const { privateUsdcAssetId } =
+    await import("../../../src/adapters/aurora/assets.ts");
+  for (const chain of [1, 143, 4663, 8453, 42161, 43114] as const) {
+    const route = providerAsset(chain);
+    const d = vault("erc4626", chain);
+    Object.assign(d.asset, {
+      address: route.token.toLowerCase(),
+      symbol: route.symbol,
+      assetId: route.assetId,
+      decimals: 6,
+    });
+    const p = provider((body) => {
+      assert.equal(body.quoteRequest.originAsset, route.assetId);
+      assert.equal(body.quoteRequest.destinationAsset, privateUsdcAssetId);
+      assert.equal(body.quoteRequest.recipientType, "CONFIDENTIAL_INTENTS");
+    });
+    const fees = parseAuroraFeeQualification(
+      JSON.stringify({
+        version: "controlled",
+        routes: {
+          [route.returnFeeRoute]: {
+            collectors: [{ recipient: "qualified.near", maximumBps: 2 }],
+            maximumTotalBps: 2,
+            referral: null,
+            integratorFeeBps: 0,
+            applicationFeeAtoms: "0",
+            qualificationReference: "test",
+          },
+        },
+      }),
+    );
+    const key = "24".repeat(32);
+    const gateway = new NativeEarnGateway(
+      { auroraApiKey: "test", auroraFeeQualification: fees, recoveryKey: key },
+      { fetcher: p.fetcher, now: () => now },
+    );
+    const { profileChainId: _, ...approval } = input;
+    const q = await gateway.vaultReturnQuote(
+      d,
+      approval,
+      "0x" + "ab".repeat(32),
+    );
+    assert.equal(q.chainId, chain);
+    assert.equal(q.token.toLowerCase(), d.asset.address);
+    assert.equal(q.feePolicy?.route, route.returnFeeRoute);
+    const envelopes = new EarnRecoveryEnvelope(key);
+    assert.throws(() => envelopes.open("native-quote", q.recoveryEnvelope!));
+    assert.equal(
+      (envelopes.open("vault-native-quote-v3", q.recoveryEnvelope!) as any)
+        .settlement.destinationAsset,
+      privateUsdcAssetId,
+    );
+    assert.throws(
+      () =>
+        gateway.vaultReturnQuote(
+          { ...d, asset: { ...d.asset, symbol: "USDT" } },
+          approval,
+          "0x" + "ab".repeat(32),
+        ),
+      /asset route/,
+    );
+  }
+});
+
+test("v3 source quotes keep the real origin, enforce descriptor-scoped replay, and share only credit evidence", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  const { profileChainId: _, ...base } = input;
+  const source = providerAsset(8453);
+  for (const target of [1, 143, 4663, 8453, 42161, 43114] as const) {
+    const route = providerAsset(target),
+      d = vault("erc4626", target);
+    Object.assign(d.asset, {
+      address: route.token.toLowerCase(),
+      symbol: route.symbol,
+      assetId: route.assetId,
+      decimals: 6,
+    });
+    const rule = {
+      collectors: [{ recipient: "qualified.near", maximumBps: 2 }],
+      maximumTotalBps: 2,
+      referral: null,
+      integratorFeeBps: 0,
+      applicationFeeAtoms: "0",
+      qualificationReference: "test",
+    };
+    const fees = parseAuroraFeeQualification(
+      JSON.stringify({
+        version: "fixture",
+        routes: {
+          source: rule,
+          [route.payoutFeeRoute]: rule,
+          [route.returnFeeRoute]: rule,
+        },
+      }),
+    );
+    const p = provider((body) => {
+      assert.equal(body.quoteRequest.originAsset, source.assetId);
+    });
+    const key = "13".repeat(32),
+      make = () =>
+        new NativeEarnGateway(
+          {
+            auroraApiKey: "test",
+            auroraFeeQualification: fees,
+            recoveryKey: key,
+          },
+          { fetcher: p.fetcher, now: () => now },
+        );
+    const args = { ...base, sourceChainId: 8453 as const },
+      gateway = make(),
+      scope = JSON.stringify({ vault: d.vaultId, journey: "one" });
+    const q = await gateway.vaultSourceQuote(d, scope, args, false, "test");
+    assert.ok("quoteId" in q);
+    assert.equal(q.chainId, 8453);
+    assert.equal(q.token.toLowerCase(), source.token.toLowerCase());
+    const envelopes = new EarnRecoveryEnvelope(key);
+    assert.throws(() => envelopes.open("native-quote", q.recoveryEnvelope!));
+    assert.equal(
+      (envelopes.open("native-quote", q.settlementQuoteEnvelope) as any)
+        .settlement.quoteId,
+      q.quoteId,
+    );
+    const restored = await make().vaultSourceQuote(
+      d,
+      scope,
+      { ...args, recoveryEnvelope: q.recoveryEnvelope },
+      false,
+      "test",
+    );
+    assert.ok("quoteId" in restored);
+    assert.equal(restored.quoteId, q.quoteId);
+    await assert.rejects(
+      make().vaultSourceQuote(
+        d,
+        scope + "changed",
+        { ...args, recoveryEnvelope: q.recoveryEnvelope },
+        false,
+        "test",
+      ),
+    );
+  }
 });

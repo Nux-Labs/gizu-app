@@ -12,6 +12,10 @@ internal func cashoutSources(_ record: WalletRecord) throws -> [CashoutSource] {
   for cycle in cycles {
     let chain = try CashoutJSON.uint(cycle, "chainId")
     let index = try CashoutJSON.uint(cycle, "cycleIndex")
+    if cycle["earnContractVersion"] as? Int == 3 && cycle["privateAccount"] as? String == "shared" {
+      try validateSavedEarnVault(rowJson: EarnFlowHost.encode(cycle))
+      continue
+    }
     try require([1, 4663].contains(chain) && index <= 715_827_881)
     if cycle["privateAccount"] as? String == "shared" { continue }
     let address = try deriveEarnCycleConfidentialAddress(
@@ -29,6 +33,18 @@ internal func cashoutSources(_ record: WalletRecord) throws -> [CashoutSource] {
 internal func assertCashoutCanStart(store: WalletStorage, record: WalletRecord) throws {
   try require(record.verified && !record.earnRecoveryRequired)
   try require(try EarnVaultJournal(store: store, record: record).all().allSatisfy { !$0.blocked })
+  try assertNoReservedEarnPayout(store:store,record:record)
+  try assertSwapInactiveForPrivateSpend(store:store,record:record)
+}
+
+internal func assertNoReservedEarnPayout(store: WalletStorage, record: WalletRecord) throws {
+  let rows = try EarnFlowJournal(store:store,record:record).activeRows()
+  try require(rows.allSatisfy { row in
+    row.payoutBlob == nil || row.children.filter { $0.engine == "private-payout" }.allSatisfy { $0.status == .complete }
+  })
+}
+
+internal func assertSwapInactiveForPrivateSpend(store: WalletStorage, record: WalletRecord) throws {
   if let saved = try StoredSwapFile(store: store, record: record).load() {
     if saved["version"] as? Int == 2 {
       guard let batch = saved["batch"] as? [String: Any],

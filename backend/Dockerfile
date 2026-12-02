@@ -15,6 +15,8 @@ COPY backend/scripts ./scripts
 COPY backend/test ./test
 COPY shared/gas-policy-v1.json /app/shared/gas-policy-v1.json
 COPY shared/swap-targets-v2.json /app/shared/swap-targets-v2.json
+# Shared native/backend settlement vector, used only by build-stage tests.
+COPY mobile/modules/gizu-stored-signer/ios/Tests/Fixtures/vault-minimum-return-v3.json /app/mobile/modules/gizu-stored-signer/ios/Tests/Fixtures/vault-minimum-return-v3.json
 RUN npm run typecheck && npm test
 RUN npm run build:render && npm prune --omit=dev
 

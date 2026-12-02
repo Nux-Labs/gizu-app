@@ -137,13 +137,11 @@ test("history-attested better execution supports source preparation and recovery
   const prepared = await f.gateway.prepare({ ...request, source });
   assert.equal(prepared.sourceCredit.creditedAtoms, "995001");
   assert.equal(source.maximumCreditAtoms, "995000");
-  const recovered = await f
-    .restart()
-    .prepare({
-      ...request,
-      source,
-      recoveryEnvelope: prepared.recoveryEnvelope,
-    });
+  const recovered = await f.restart().prepare({
+    ...request,
+    source,
+    recoveryEnvelope: prepared.recoveryEnvelope,
+  });
   assert.equal(recovered.sourceCredit.creditedAtoms, "995001");
   assert.equal(
     f.calls.some((path) => path.includes("/account/history/")),
@@ -152,10 +150,12 @@ test("history-attested better execution supports source preparation and recovery
 });
 function fixture(
   mutate?: (path: string, body: any, init?: RequestInit) => void,
-  profileChainId: 1 | 4663 = 1,
+  profileChainId: import("../../../src/domain/earn-vaults.ts").EarnChainId = 1,
   recoveryKey: string | null = "11".repeat(32),
   coordination?: import("../../../src/adapters/earn/operation-coordinator.ts").OperationCoordinator,
   initialClock = now,
+  qualifiedFees: import("../../../src/adapters/earn/fee-policy.ts").AuroraFeeQualification = qualification,
+  gasAssets?: import("../../../src/adapters/earn/vault-gas-asset.ts").GasAsset[],
 ) {
   let clock = initialClock;
   const calls: string[] = [];
@@ -264,7 +264,13 @@ function fixture(
     new PrivatePayoutGateway(
       {
         auroraApiKey: "server-key",
-        auroraFeeQualification: qualification,
+        auroraFeeQualification: qualifiedFees,
+        gasAssets,
+        vaultRpcUrls: {
+          8453: "https://ethereum.test",
+          42161: "https://ethereum.test",
+          43114: "https://ethereum.test",
+        },
         ethereumRpcUrl: "https://ethereum.test",
         robinhoodRpcUrl: "https://ethereum.test",
         monadRpcUrl: "https://ethereum.test",
@@ -857,7 +863,11 @@ test("balance-attested payouts prepare both legs and reconcile after restart wit
     "source-credit",
     {
       binding: canonical,
-      proof: { assetId: privateUsdcAssetId, status: "credited", creditedAtoms: "995001" },
+      proof: {
+        assetId: privateUsdcAssetId,
+        status: "credited",
+        creditedAtoms: "995001",
+      },
     },
   );
   const newSource = { ...expected, settlementEnvelope };
@@ -1442,7 +1452,11 @@ test("history-free returned credit supports a fresh Monad withdrawal and finaliz
     "source-credit",
     {
       binding: canonical,
-      proof: { assetId: privateUsdcAssetId, status: "credited", creditedAtoms: "995001" },
+      proof: {
+        assetId: privateUsdcAssetId,
+        status: "credited",
+        creditedAtoms: "995001",
+      },
     },
   );
   const p = await f.gateway.prepareWithdrawal({
@@ -1805,25 +1819,60 @@ test("Robinhood payouts are delivered from a canonical receipt before L1 finalit
   }
 });
 
-test('shared payout guards survive replica restart, prevent rebinding and never resend uncertain authority',async()=>{
-  const {OperationCoordinator}=await import('../../../src/adapters/earn/operation-coordinator.ts');
-  const rows=new Map<string,string>();const store={async bind(key:string,value:string,_expires:number,exclusive:boolean){const old=rows.get(key);if(old)return !exclusive&&old===value;rows.set(key,value);return true;}};
-  const coordination=new OperationCoordinator(store,'ab'.repeat(32));
-  const f=fixture(undefined,1,'11'.repeat(32),coordination);
-  const prepared=await f.gateway.prepare(await input());
-  const signedData={...prepared.intent,signature:await signature(prepared.intent.payload)};
-  const req={operationId:'source_1',revision:1,leg:'hold' as const,quoteId:prepared.quote.quoteId,signedData,recoveryEnvelope:prepared.recoveryEnvelope};
-  const results=await Promise.all([f.gateway.submit(req),f.restart().submit(req)]);
-  assert.equal(results.filter(r=>r.status==='submitted').length,1);
-  assert.equal((await f.restart().submit(req)).status,'submissionUnknown');
-  assert.equal(f.calls.filter(p=>p.includes('/submit-intent/')).length,1);
-  await assert.rejects(f.restart().prepare({...await input(),operationId:'another_child'}));
-  assert.equal(JSON.stringify([...rows]).includes(C),false);
+test("shared payout guards survive replica restart, prevent rebinding and never resend uncertain authority", async () => {
+  const { OperationCoordinator } =
+    await import("../../../src/adapters/earn/operation-coordinator.ts");
+  const rows = new Map<string, string>();
+  const store = {
+    async bind(
+      key: string,
+      value: string,
+      _expires: number,
+      exclusive: boolean,
+    ) {
+      const old = rows.get(key);
+      if (old) return !exclusive && old === value;
+      rows.set(key, value);
+      return true;
+    },
+  };
+  const coordination = new OperationCoordinator(store, "ab".repeat(32));
+  const f = fixture(undefined, 1, "11".repeat(32), coordination);
+  const prepared = await f.gateway.prepare(await input());
+  const signedData = {
+    ...prepared.intent,
+    signature: await signature(prepared.intent.payload),
+  };
+  const req = {
+    operationId: "source_1",
+    revision: 1,
+    leg: "hold" as const,
+    quoteId: prepared.quote.quoteId,
+    signedData,
+    recoveryEnvelope: prepared.recoveryEnvelope,
+  };
+  const results = await Promise.all([
+    f.gateway.submit(req),
+    f.restart().submit(req),
+  ]);
+  assert.equal(results.filter((r) => r.status === "submitted").length, 1);
+  assert.equal((await f.restart().submit(req)).status, "submissionUnknown");
+  assert.equal(f.calls.filter((p) => p.includes("/submit-intent/")).length, 1);
+  await assert.rejects(
+    f.restart().prepare({ ...(await input()), operationId: "another_child" }),
+  );
+  assert.equal(JSON.stringify([...rows]).includes(C), false);
 });
-async function assertSharedDistributionGuards(coordination: OperationCoordinator, clock = now) {
+async function assertSharedDistributionGuards(
+  coordination: OperationCoordinator,
+  clock = now,
+) {
   const f = fixture(undefined, 1, "11".repeat(32), coordination, clock);
   for (const slot of [0, 1, 2, 3, 4] as const) {
-    const request = { ...await distributionInput(slot, [2000, 2000, 2000, 2000, 2000]), signedData: await readAuth(clock) };
+    const request = {
+      ...(await distributionInput(slot, [2000, 2000, 2000, 2000, 2000])),
+      signedData: await readAuth(clock),
+    };
     const prepared = await f.restart().prepare(request);
     const submission = {
       operationId: request.operationId,
@@ -1832,13 +1881,19 @@ async function assertSharedDistributionGuards(coordination: OperationCoordinator
       distribution: request.distribution,
       quoteId: prepared.quote.quoteId,
       recoveryEnvelope: prepared.recoveryEnvelope,
-      signedData: { ...prepared.intent, signature: await signature(prepared.intent.payload) },
+      signedData: {
+        ...prepared.intent,
+        signature: await signature(prepared.intent.payload),
+      },
     };
     const results = await Promise.all([
       f.restart().submit(submission),
       f.restart().submit(submission),
     ]);
-    assert.deepEqual(results.map((result) => result.status).sort(), ["submissionUnknown", "submitted"]);
+    assert.deepEqual(results.map((result) => result.status).sort(), [
+      "submissionUnknown",
+      "submitted",
+    ]);
     for (const result of results) {
       assert.equal(result.leg, request.leg);
       assert.deepEqual(result.distribution, request.distribution);
@@ -1846,105 +1901,489 @@ async function assertSharedDistributionGuards(coordination: OperationCoordinator
     const replay = await f.restart().submit(submission);
     assert.equal(replay.status, "submissionUnknown");
     assert.deepEqual(replay.distribution, request.distribution);
-    await assert.rejects(f.restart().prepare({
-      ...request,
-      recipient: "0x" + "ab".repeat(20),
-    }), (error: any) => error.code === "EARN_COORDINATION_CONFLICT");
+    await assert.rejects(
+      f.restart().prepare({
+        ...request,
+        recipient: "0x" + "ab".repeat(20),
+      }),
+      (error: any) => error.code === "EARN_COORDINATION_CONFLICT",
+    );
   }
-  assert.equal(f.calls.filter((path) => path.includes("/submit-intent/")).length, 5);
-  await assert.rejects(f.restart().prepare({
-    ...await distributionInput(0),
-    signedData: await readAuth(clock),
-    distribution: { version: 1, weightsBps: [5000, 5000] },
-  }), (error: any) => error.code === "EARN_COORDINATION_CONFLICT");
+  assert.equal(
+    f.calls.filter((path) => path.includes("/submit-intent/")).length,
+    5,
+  );
+  await assert.rejects(
+    f.restart().prepare({
+      ...(await distributionInput(0)),
+      signedData: await readAuth(clock),
+      distribution: { version: 1, weightsBps: [5000, 5000] },
+    }),
+    (error: any) => error.code === "EARN_COORDINATION_CONFLICT",
+  );
 }
 
 test("shared distribution guards preserve independent slots and recovered replay protection", async () => {
   const rows = new Map<string, string>();
-  const coordination = new OperationCoordinator({
-    async bind(key, value, _expires, exclusive) {
-      const prior = rows.get(key);
-      if (prior) return !exclusive && prior === value;
-      rows.set(key, value);
-      return true;
+  const coordination = new OperationCoordinator(
+    {
+      async bind(key, value, _expires, exclusive) {
+        const prior = rows.get(key);
+        if (prior) return !exclusive && prior === value;
+        rows.set(key, value);
+        return true;
+      },
     },
-  }, "ab".repeat(32));
+    "ab".repeat(32),
+  );
   await assertSharedDistributionGuards(coordination);
 });
 
-test("PostgreSQL distribution guards preserve independent slots and recovered replay protection", {
-  skip: !process.env.TEST_DATABASE_URL,
-}, async () => {
-  const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
-  const schema = `payout_test_${randomBytes(8).toString("hex")}`;
-  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}` });
-  try {
-    await admin.query(`create schema ${schema}`);
-    await assertSharedDistributionGuards(new OperationCoordinator(new PgOperationCoordination(pool), "ab".repeat(32)), Math.floor(Date.now() / 1000) * 1000);
-  } finally {
-    await pool.end();
-    await admin.query(`drop schema if exists ${schema} cascade`);
-    await admin.end();
+test(
+  "PostgreSQL distribution guards preserve independent slots and recovered replay protection",
+  {
+    skip: !process.env.TEST_DATABASE_URL,
+  },
+  async () => {
+    const admin = new pg.Pool({
+      connectionString: process.env.TEST_DATABASE_URL,
+    });
+    const schema = `payout_test_${randomBytes(8).toString("hex")}`;
+    const pool = new pg.Pool({
+      connectionString: process.env.TEST_DATABASE_URL,
+      options: `-c search_path=${schema}`,
+    });
+    try {
+      await admin.query(`create schema ${schema}`);
+      await assertSharedDistributionGuards(
+        new OperationCoordinator(
+          new PgOperationCoordination(pool),
+          "ab".repeat(32),
+        ),
+        Math.floor(Date.now() / 1000) * 1000,
+      );
+    } finally {
+      await pool.end();
+      await admin.query(`drop schema if exists ${schema} cascade`);
+      await admin.end();
+    }
+  },
+);
+
+test("unauthenticated payout preparation cannot occupy durable funding roles", async () => {
+  const { OperationCoordinator } =
+    await import("../../../src/adapters/earn/operation-coordinator.ts");
+  const rows = new Map<string, string>();
+  const coordination = new OperationCoordinator(
+    {
+      async bind(key, value) {
+        rows.set(key, value);
+        return true;
+      },
+    },
+    "ab".repeat(32),
+  );
+  const f = fixture(undefined, 1, "11".repeat(32), coordination),
+    r = await input();
+  await assert.rejects(
+    f.gateway.prepare({
+      ...r,
+      signedData: {
+        ...r.signedData,
+        signature: "secp256k1:" + base58.encode(Buffer.alloc(65, 1)),
+      },
+    }),
+  );
+  assert.equal(
+    rows.size,
+    0,
+    "only authenticated actual credit may create persistent bindings",
+  );
+});
+test("temporary shared-store outage blocks payout sends and permits an untouched signed record after recovery", async () => {
+  const { OperationCoordinator } =
+    await import("../../../src/adapters/earn/operation-coordinator.ts");
+  let down = false;
+  const rows = new Map<string, string>();
+  const coordination = new OperationCoordinator(
+    {
+      async bind(key, value, _expires, exclusive) {
+        if (down) throw new Error("private database detail");
+        const old = rows.get(key);
+        if (old) return !exclusive && old === value;
+        rows.set(key, value);
+        return true;
+      },
+    },
+    "ab".repeat(32),
+  );
+  const f = fixture(undefined, 1, "11".repeat(32), coordination),
+    p = await f.gateway.prepare(await input());
+  const req = {
+    operationId: p.quote.operationId,
+    revision: 1,
+    leg: "hold" as const,
+    quoteId: p.quote.quoteId,
+    signedData: { ...p.intent, signature: await signature(p.intent.payload) },
+  };
+  down = true;
+  await assert.rejects(
+    f.gateway.submit(req),
+    (error: any) => error.statusCode === 503,
+  );
+  assert.equal(f.calls.filter((p) => p.includes("/submit-intent/")).length, 0);
+  down = false;
+  assert.equal((await f.gateway.submit(req)).status, "submitted");
+  assert.equal(f.calls.filter((p) => p.includes("/submit-intent/")).length, 1);
+});
+
+test("expired payout caches reclaim role, credit and nonce bindings while native envelopes remain recoverable", async () => {
+  const f = fixture((path, body) => {
+    if (path.includes("/generate-intent/")) {
+      const message = JSON.parse(body.intent.payload);
+      message.nonce = Buffer.alloc(32, 1).toString("base64");
+      body.intent.payload = JSON.stringify(message);
+    }
+  });
+  const original = await input(),
+    first = await f.gateway.prepare(original);
+  f.advance(86401000);
+  const next = await input();
+  next.signedData = await readAuth(f.clock());
+  // The provider repeats its first nonce under a fresh process: expired local
+  // nonce and role state must not create a lifetime allocation limit.
+  const prepared = await f.gateway.prepare({
+    ...next,
+    cycleIndex: 1,
+    sourceAccountIndex: 1,
+  });
+  assert.notEqual(prepared.quote.quoteId, first.quote.quoteId);
+  await assert.rejects(
+    f.gateway.submit({
+      operationId: first.quote.operationId,
+      revision: 1,
+      leg: "hold",
+      quoteId: first.quote.quoteId,
+      signedData: {
+        ...first.intent,
+        signature: await signature(first.intent.payload),
+      },
+    }),
+  );
+});
+
+test("payout admission reclaims all 512 expired operation slots and their credit associations", async () => {
+  let counter = 0;
+  let transaction = sourceTx;
+  const f = fixture((path, body) => {
+    if (path.includes("/account/history/"))
+      body.items[0].quoteTransactions[0].txHash = transaction;
+    if (path.includes("/generate-intent/")) {
+      const message = JSON.parse(body.intent.payload),
+        nonce = Buffer.alloc(32);
+      nonce.writeUInt32LE(counter);
+      message.nonce = nonce.toString("base64");
+      body.intent.payload = JSON.stringify(message);
+    }
+  });
+  const base = await input();
+  const next = () => {
+    transaction = "0x" + counter.toString(16).padStart(64, "0");
+    const operationId = "capacity_" + counter;
+    return {
+      ...base,
+      operationId,
+      source: { ...base.source, operationId, transactionHash: transaction },
+    };
+  };
+  for (counter = 0; counter < 512; counter++)
+    await f.gateway.prepare(
+      next(),
+      "capacity-client-" + Math.floor(counter / 20),
+    );
+  await assert.rejects(
+    f.gateway.prepare(next(), "capacity-extra"),
+    (error: any) => error.code === "EARN_PAYOUT_CAPACITY",
+  );
+  f.advance(86401000);
+  base.signedData = await readAuth(f.clock());
+  const reclaimed = await f.gateway.prepare(next(), "capacity-extra");
+  assert.equal(reclaimed.quote.operationId, "capacity_512");
+});
+
+test("a genuine previous-asset prepared payout cannot restore and submit retired private USDC", async () => {
+  const f = fixture(),
+    current = await f.gateway.prepare(await input());
+  const envelopes = new EarnRecoveryEnvelope("11".repeat(32));
+  const old = envelopes.open("private-payout", current.recoveryEnvelope) as any;
+  const message = JSON.parse(old.prepared.intent.payload);
+  const transfer = message.intents[0];
+  transfer.tokens = {
+    ["imt:" + "88".repeat(32) + ":" + monadUsdcAssetId]:
+      old.prepared.quote.amountAtoms,
+  };
+  const payload = JSON.stringify(message);
+  old.prepared.intent.payload = payload;
+  old.prepared.quote.privateTokenId = Object.keys(transfer.tokens)[0];
+  old.prepared.quote.payloadHash = keccak256(toHex(payload));
+  const token = envelopes.seal("private-payout", old);
+  const submitted = f.calls.filter((p) => p.includes("/submit-intent/")).length;
+  await assert.rejects(
+    f.restart().submit({
+      operationId: old.request.operationId,
+      revision: old.request.revision,
+      leg: old.request.leg,
+      quoteId: old.prepared.quote.quoteId,
+      recoveryEnvelope: token,
+      signedData: {
+        standard: "erc191",
+        payload,
+        signature: await signature(payload),
+      },
+    }),
+  );
+  assert.equal(
+    f.calls.filter((p) => p.includes("/submit-intent/")).length,
+    submitted,
+  );
+});
+
+test("v3 funded distributions verify actual source credit and seal the exact six-chain destination and group", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  const { parseAuroraFeeQualification } =
+    await import("../../../src/adapters/earn/fee-policy.ts");
+  for (const chain of [1, 143, 4663, 8453, 42161, 43114] as const) {
+    const dest = providerAsset(chain),
+      source = providerAsset(chain === 143 ? 8453 : 42161);
+    const fees = parseAuroraFeeQualification(
+      JSON.stringify({
+        version: "test",
+        routes: {
+          [dest.payoutFeeRoute]: {
+            collectors: qualification.appFees.map((f) => ({
+              recipient: f.recipient,
+              maximumBps: f.fee,
+            })),
+            maximumTotalBps: 2,
+            referral: null,
+            integratorFeeBps: 0,
+            applicationFeeAtoms: "0",
+            qualificationReference: "fixture",
+          },
+        },
+      }),
+    );
+    const f = fixture(
+      (path, body) => {
+        if (path.includes("/account/history/"))
+          body.items[0].originAsset = source.assetId;
+      },
+      chain,
+      "11".repeat(32),
+      undefined,
+      now,
+      fees,
+    );
+    const row = vault("erc4626", chain),
+      ref = {
+        vaultId: row.vaultId,
+        descriptorHash: row.descriptorHash,
+        registryRevision: "1",
+      };
+    const base = await distributionInput(0, [10000]);
+    const req = {
+      ...base,
+      earnContractVersion: 3 as const,
+      sourceAccountIndex: 1 as const,
+      cycleIndex: 5,
+      splitOffsetAtoms: "0",
+      vault: ref,
+      journeyId: "journey",
+      profileChainId: chain,
+      source: { ...base.source, originAsset: source.assetId },
+    };
+    await assert.rejects(
+      f.gateway.prepare(req as never),
+      /INVALID_PAYOUT_REQUEST/,
+    );
+    assert.throws(() =>
+      f.gateway.prepareVault({ ...req, sourceAccountIndex: 0 } as never),
+    );
+    const prepared = await f.gateway.prepareVault(
+      req as Parameters<typeof f.gateway.prepareVault>[0],
+    );
+    assert.equal(prepared.sourceCredit.sourceChainId, source.chainId);
+    assert.equal(
+      prepared.sourceCredit.sourceToken.toLowerCase(),
+      source.token.toLowerCase(),
+    );
+    assert.equal(prepared.quote.earnContractVersion, 3);
+    assert.deepEqual(prepared.quote.vaultBinding, ref);
+    assert.equal(prepared.quote.journeyId, req.journeyId);
+    assert.equal(prepared.quote.cycleIndex, req.cycleIndex ?? 0);
+    assert.equal(
+      prepared.quote.sourceAccountIndex,
+      req.sourceAccountIndex ?? 0,
+    );
+    assert.equal(prepared.quote.splitOffsetAtoms, req.splitOffsetAtoms ?? "0");
+    assert.equal(prepared.quote.destinationChainId, chain);
+    assert.equal(
+      prepared.quote.destinationToken.toLowerCase(),
+      dest.token.toLowerCase(),
+    );
+    assert.equal(prepared.quote.destinationAsset, dest.assetId);
+    assert.equal(
+      prepared.quote.amountAtoms,
+      prepared.sourceCredit.creditedAtoms,
+    );
+    const saved = {
+      recoveryEnvelope: prepared.recoveryEnvelope,
+      revision: req.revision,
+      submittedIntent: {
+        ...prepared.intent,
+        signature: await signature(prepared.intent.payload),
+      },
+    };
+    const m = {
+      operationId: req.operationId,
+      leg: req.leg,
+      recipient: req.recipient,
+    };
+    const restored = await f
+      .restart()
+      .restoreEarnGroupMember(m, saved, req.distribution, req.cycleIndex, {
+        vault: ref,
+        chainId: chain,
+        journeyId: "journey",
+      });
+    assert.equal(restored.quoteId, prepared.quote.quoteId);
+    await assert.rejects(
+      f
+        .restart()
+        .restoreEarnGroupMember(m, saved, req.distribution, req.cycleIndex, {
+          vault: ref,
+          chainId: chain,
+          journeyId: "other",
+        }),
+    );
   }
 });
 
-test('unauthenticated payout preparation cannot occupy durable funding roles',async()=>{
-  const {OperationCoordinator}=await import('../../../src/adapters/earn/operation-coordinator.ts');
-  const rows=new Map<string,string>();const coordination=new OperationCoordinator({async bind(key,value){rows.set(key,value);return true;}},'ab'.repeat(32));
-  const f=fixture(undefined,1,'11'.repeat(32),coordination),r=await input();
-  await assert.rejects(f.gateway.prepare({...r,signedData:{...r.signedData,signature:'secp256k1:'+base58.encode(Buffer.alloc(65,1))}}));
-  assert.equal(rows.size,0,'only authenticated actual credit may create persistent bindings');
-});
-test('temporary shared-store outage blocks payout sends and permits an untouched signed record after recovery',async()=>{
-  const {OperationCoordinator}=await import('../../../src/adapters/earn/operation-coordinator.ts');
-  let down=false;const rows=new Map<string,string>();
-  const coordination=new OperationCoordinator({async bind(key,value,_expires,exclusive){if(down)throw new Error('private database detail');const old=rows.get(key);if(old)return !exclusive&&old===value;rows.set(key,value);return true;}},'ab'.repeat(32));
-  const f=fixture(undefined,1,'11'.repeat(32),coordination),p=await f.gateway.prepare(await input());
-  const req={operationId:p.quote.operationId,revision:1,leg:'hold' as const,quoteId:p.quote.quoteId,signedData:{...p.intent,signature:await signature(p.intent.payload)}};
-  down=true;await assert.rejects(f.gateway.submit(req),(error:any)=>error.statusCode===503);
-  assert.equal(f.calls.filter(p=>p.includes('/submit-intent/')).length,0);
-  down=false;assert.equal((await f.gateway.submit(req)).status,'submitted');
-  assert.equal(f.calls.filter(p=>p.includes('/submit-intent/')).length,1);
-});
-
-test('expired payout caches reclaim role, credit and nonce bindings while native envelopes remain recoverable',async()=>{
-  const f=fixture((path,body)=>{if(path.includes('/generate-intent/')){const message=JSON.parse(body.intent.payload);message.nonce=Buffer.alloc(32,1).toString('base64');body.intent.payload=JSON.stringify(message);}});const original=await input(),first=await f.gateway.prepare(original);
-  f.advance(86401000);
-  const next=await input();next.signedData=await readAuth(f.clock());
-  // The provider repeats its first nonce under a fresh process: expired local
-  // nonce and role state must not create a lifetime allocation limit.
-  const prepared=await f.gateway.prepare({...next,cycleIndex:1,sourceAccountIndex:1});
-  assert.notEqual(prepared.quote.quoteId,first.quote.quoteId);
-  await assert.rejects(f.gateway.submit({operationId:first.quote.operationId,revision:1,leg:'hold',quoteId:first.quote.quoteId,signedData:{...first.intent,signature:await signature(first.intent.payload)}}));
-});
-
-test('payout admission reclaims all 512 expired operation slots and their credit associations',async()=>{
-  let counter=0;let transaction=sourceTx;
-  const f=fixture((path,body)=>{
-    if(path.includes('/account/history/'))body.items[0].quoteTransactions[0].txHash=transaction;
-    if(path.includes('/generate-intent/')){const message=JSON.parse(body.intent.payload),nonce=Buffer.alloc(32);nonce.writeUInt32LE(counter);message.nonce=nonce.toString('base64');body.intent.payload=JSON.stringify(message);}
-  });
-  const base=await input();
-  const next=()=>{transaction='0x'+counter.toString(16).padStart(64,'0');const operationId='capacity_'+counter;return{...base,operationId,source:{...base.source,operationId,transactionHash:transaction}};};
-  for(counter=0;counter<512;counter++)await f.gateway.prepare(next(),'capacity-client-'+Math.floor(counter/20));
-  await assert.rejects(f.gateway.prepare(next(),'capacity-extra'),(error:any)=>error.code==='EARN_PAYOUT_CAPACITY');
-  f.advance(86401000);base.signedData=await readAuth(f.clock());
-  const reclaimed=await f.gateway.prepare(next(),'capacity-extra');assert.equal(reclaimed.quote.operationId,'capacity_512');
-});
-
-test("a genuine previous-asset prepared payout cannot restore and submit retired private USDC",async()=>{
-  const f=fixture(),current=await f.gateway.prepare(await input());
-  const envelopes=new EarnRecoveryEnvelope("11".repeat(32));
-  const old=envelopes.open("private-payout",current.recoveryEnvelope) as any;
-  const message=JSON.parse(old.prepared.intent.payload);
-  const transfer=message.intents[0];
-  transfer.tokens={ ["imt:"+"88".repeat(32)+":"+monadUsdcAssetId]:old.prepared.quote.amountAtoms };
-  const payload=JSON.stringify(message);
-  old.prepared.intent.payload=payload;
-  old.prepared.quote.privateTokenId=Object.keys(transfer.tokens)[0];
-  old.prepared.quote.payloadHash=keccak256(toHex(payload));
-  const token=envelopes.seal("private-payout",old);
-  const submitted=f.calls.filter(p=>p.includes("/submit-intent/")).length;
-  await assert.rejects(f.restart().submit({operationId:old.request.operationId,revision:old.request.revision,leg:old.request.leg,quoteId:old.prepared.quote.quoteId,recoveryEnvelope:token,signedData:{standard:"erc191",payload,signature:await signature(payload)}}));
-  assert.equal(f.calls.filter(p=>p.includes("/submit-intent/")).length,submitted);
+test("funded gas and underlying sublegs consume disjoint amounts from one actual source credit and are separately recoverable", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  const dest = providerAsset(1),
+    d = vault("erc4626", 1);
+  const rule = {
+    collectors: qualification.appFees.map((f) => ({
+      recipient: f.recipient,
+      maximumBps: f.fee,
+    })),
+    maximumTotalBps: 2,
+    referral: null,
+    integratorFeeBps: 0 as const,
+    applicationFeeAtoms: "0" as const,
+    qualificationReference: "fixture",
+  };
+  const bindings = new Map<string, string>();
+  const coord = new OperationCoordinator(
+    {
+      async bind(key, digest) {
+        if (bindings.has(key)) return bindings.get(key) === digest;
+        bindings.set(key, digest);
+        return true;
+      },
+    },
+    "aa".repeat(32),
+  );
+  const f = fixture(
+    undefined,
+    1,
+    "11".repeat(32),
+    coord,
+    now,
+    { version: "fixture", routes: { gasReserve1: rule, payoutEthereum: rule } },
+    [
+      {
+        kind: "erc20",
+        delivery: "erc20-transfer",
+        symbol: "USDC",
+        chainId: 1,
+        address: dest.token,
+        decimals: 6,
+        assetId: dest.assetId,
+        feeRoute: "gasReserve1",
+      },
+    ],
+  );
+  const base = {
+    ...(await distributionInput(0, [10000])),
+    earnContractVersion: 3 as const,
+    sourceAccountIndex: 1 as const,
+    profileChainId: 1 as const,
+    cycleIndex: 5,
+    journeyId: "gas-fixture",
+    distribution: { version: 1 as const, weightsBps: [10000] },
+    vault: {
+      vaultId: d.vaultId,
+      descriptorHash: d.descriptorHash,
+      registryRevision: "1",
+    },
+  };
+  const split = {
+    distributionBudgetAtoms: "2000000",
+    slotGasInputUsdcAtoms: "12000",
+    purpose: "gas-reserve" as const,
+  };
+  const g = await f.gateway.prepareVault({
+    ...base,
+    suballocation: split,
+  } as never);
+  assert.equal(g.quote.amountAtoms, "12000");
+  assert.equal(g.quote.feePolicy?.route, "gasReserve1");
+  const u = await f.gateway.prepareVault({
+    ...base,
+    suballocation: { ...split, purpose: "vault-underlying" },
+  } as never);
+  assert.equal(
+    BigInt(g.quote.amountAtoms) + BigInt(u.quote.amountAtoms),
+    BigInt(g.sourceCredit.creditedAtoms),
+  );
+  assert.notEqual(g.quote.quoteId, u.quote.quoteId);
+  const m = {
+    operationId: base.operationId,
+    leg: base.leg,
+    recipient: base.recipient,
+    suballocation: split,
+  };
+  const saved = {
+    revision: base.revision,
+    recoveryEnvelope: g.recoveryEnvelope,
+    submittedIntent: {
+      ...g.intent,
+      signature: await signature(g.intent.payload),
+    },
+  };
+  await f
+    .restart()
+    .restoreEarnGroupMember(m, saved, base.distribution, base.cycleIndex, {
+      vault: base.vault,
+      chainId: 1,
+      journeyId: base.journeyId,
+    });
+  await assert.rejects(
+    f
+      .restart()
+      .restoreEarnGroupMember(
+        { ...m, suballocation: undefined },
+        saved,
+        base.distribution,
+        base.cycleIndex,
+        { vault: base.vault, chainId: 1, journeyId: base.journeyId },
+      ),
+  );
+  await assert.rejects(f.gateway.prepareVault(base as never));
 });

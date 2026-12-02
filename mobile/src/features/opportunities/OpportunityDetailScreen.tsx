@@ -14,6 +14,7 @@ import { EarningsEstimate } from "./detail/EarningsEstimate";
 import { OpportunityHero } from "./detail/OpportunityHero";
 import { money, rate } from "./format";
 import { useOpportunityDetail } from "./useOpportunityDetail";
+import { useCatalogEarnVault } from "./useCatalogEarnVault";
 import { catalogEarnProfile } from "@/domain/earn/catalog";
 import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
 import { portfolioVaultPosition } from "@/domain/wallet/portfolioValue";
@@ -53,6 +54,11 @@ export function OpportunityDetailScreen({
   const wallet = useOptionalMainnetWallet();
   const coverage = useSharedWithdrawalState();
   const profileId = load.kind === "ready" ? catalogEarnProfile(load.opportunity) : null;
+  const { vault: target } = useCatalogEarnVault(
+    load.kind === "ready" ? load.opportunity : undefined,
+  );
+  const registeredPosition = target ? portfolioVaultPosition(wallet?.snapshot, target.vault) : null;
+  const legacyPosition = profileId ? portfolioVaultPosition(wallet?.snapshot, profileId) : null;
   return (
     <Screen>
       <BackAction fallback="Vaults" />
@@ -72,10 +78,17 @@ export function OpportunityDetailScreen({
               opportunity={load.opportunity}
               history={history}
               onDeposit={() => navigation.navigate("Earn", { opportunityId: load.opportunity.id })}
-              position={profileId ? portfolioVaultPosition(wallet?.snapshot, profileId) : null}
-              canWithdraw={!profileId || coverage.canWithdraw(profileId)}
+              depositAvailable={!!target || !!profileId}
+              position={registeredPosition ?? legacyPosition}
+              canWithdraw={
+                registeredPosition
+                  ? BigInt(registeredPosition.shareAtoms ?? registeredPosition.observedAtoms) > 0n
+                  : !!profileId && coverage.canWithdraw(profileId)
+              }
               onWithdraw={() => {
-                if (profileId)
+                if (target && registeredPosition)
+                  navigation.navigate("VaultWithdrawal", { vault: target });
+                else if (profileId)
                   navigation.navigate("VaultWithdrawal", {
                     profileId,
                   });
@@ -93,7 +106,7 @@ export function OpportunityDetailScreen({
               />
             </Card>
           </FadeIn>
-          {(!load.opportunity.featured || catalogEarnProfile(load.opportunity) !== null) && (
+          {(!load.opportunity.featured || target || profileId) && (
             <FadeIn delay={sectionDelay(3)}>
               <EarningsEstimate
                 ratePercent={load.opportunity.totalApr}

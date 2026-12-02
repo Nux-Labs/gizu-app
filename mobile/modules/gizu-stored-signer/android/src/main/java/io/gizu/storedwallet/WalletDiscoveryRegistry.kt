@@ -83,7 +83,9 @@ internal class WalletDiscoveryRegistry(
       for (source in listOf(current.getJSONArray("owners"), root.getJSONArray("owners"))) for (i in
         0 until source.length()) {
         val row = source.getJSONObject(i)
-        require(row.getInt("chainId") in setOf(1, 4663) && row.getInt("cycleIndex") in 0..1_000_000)
+        require(
+          row.getInt("chainId") in earnDerivationChains && row.getInt("cycleIndex") in 0..1_000_000
+        )
         require(
           row.getString("derivation") in setOf("legacy", "distribution-v1") &&
             row.getString("role") in setOf("hold", "invest", "confidential")
@@ -107,7 +109,7 @@ internal class WalletDiscoveryRegistry(
   fun progress(chain: Int, cycle: Int): Pair<Int, Int> =
     synchronized(lock) {
       val saved = read().getJSONObject("progress").optJSONObject(chain.toString())
-      if (saved?.optInt("cycle", -1) != cycle) 0 to 0
+      if (saved?.optInt("cycle", -1) != cycle || saved.optInt("coverageVersion") != 2) 0 to 0
       else saved.getInt("next") to saved.getInt("count")
     }
 
@@ -142,7 +144,11 @@ internal class WalletDiscoveryRegistry(
         .getJSONObject("progress")
         .put(
           chain.toString(),
-          JSONObject().put("cycle", cycle).put("next", next).put("count", count),
+          JSONObject()
+            .put("coverageVersion", 2)
+            .put("cycle", cycle)
+            .put("next", next)
+            .put("count", count),
         )
       write(root)
     }
@@ -176,7 +182,10 @@ internal fun discoveredOwnerTracked(record: WalletRecord, descriptor: JSONObject
         it.getInt("cycleIndex") == descriptor.getInt("cycleIndex")
     } ?: return false
   return when (descriptor.getString("derivation")) {
-    "legacy" -> descriptor.getString("role") == "confidential" || !row.has("distribution")
+    "legacy" ->
+      if (descriptor.getString("role") == "confidential")
+        row.optString("privateAccount") != "shared"
+      else !row.has("distribution")
     "distribution-v1" -> {
       val plan = row.optJSONObject("distribution") ?: return false
       descriptor.getString("role") == "invest" &&

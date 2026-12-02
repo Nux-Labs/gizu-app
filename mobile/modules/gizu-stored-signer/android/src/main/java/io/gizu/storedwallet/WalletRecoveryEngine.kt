@@ -25,6 +25,7 @@ internal class WalletRecoveryEngine(
   private val historyFingerprint: (WalletRecord) -> String = { "" },
   private val discoveryResolved: (WalletRecord) -> Boolean = { !it.discoveryRecoveryRequired },
 ) {
+  private val discoveryChains = listOf(1, 4663, 143, 8453, 42161, 43114)
   private val mutex = Mutex()
   @Volatile private var cancelled = false
   @Volatile private var phase = "idle"
@@ -33,11 +34,28 @@ internal class WalletRecoveryEngine(
 
   private fun state(crypto: WalletRecoveryCrypto): JSONObject {
     if (!stateFile.exists())
-      return JSONObject().put("revision", 0).put("scanned", -1).put("target", -1).put("count", 0)
+      return JSONObject()
+        .put("coverageVersion", 2)
+        .put("revision", 0)
+        .put("scanned", -1)
+        .put("target", -1)
+        .put("count", 0)
     val clear =
       crypto.decrypt(crypto.locator + ":state", 1, String(stateFile.read(), Charsets.UTF_8))
     try {
-      return JSONObject(String(clear, Charsets.UTF_8))
+      return JSONObject(String(clear, Charsets.UTF_8)).also { state ->
+        if (state.optInt("coverageVersion") != 2) {
+          state.put("coverageVersion", 2).put("scanned", -1).put("count", 0)
+          for (key in
+            listOf(
+              "chainOffset",
+              "completedChains",
+              "chainCounts",
+              "cycleCount",
+              "fingerprint",
+            )) state.remove(key)
+        }
+      }
     } finally {
       clear.fill(0)
     }
@@ -70,6 +88,7 @@ internal class WalletRecoveryEngine(
       .put("version", 1)
       .put("metadata", metadata(record))
       .put("history", captures)
+      .put("coverageVersion", 2)
       .put("scanned", state.getInt("scanned"))
       .put("target", state.getInt("target"))
       .put("count", state.getInt("count"))
@@ -341,7 +360,13 @@ internal class WalletRecoveryEngine(
               store.load().use { store.completeRecovery(it, discoveryResolved(it)) }
             state
               .put("revision", root.revision)
-              .put("scanned", maxOf(state.getInt("scanned"), snapshot.getInt("scanned")))
+              .put(
+                "scanned",
+                maxOf(
+                  state.getInt("scanned"),
+                  (if (snapshot.optInt("coverageVersion") == 2) snapshot.getInt("scanned") else -1),
+                ),
+              )
               .put("target", maxOf(state.getInt("target"), snapshot.getInt("target")))
               .put("count", maxOf(state.getInt("count"), snapshot.getInt("count")))
               .remove("fingerprint")
@@ -391,11 +416,13 @@ internal class WalletRecoveryEngine(
             val counts =
               state.optJSONArray("chainCounts")
                 ?: JSONArray().put(state.optInt("cycleCount", 0)).put(0)
-            for (offset in 0..1) {
+            while (completed.length() < discoveryChains.size) completed.put(false)
+            while (counts.length() < discoveryChains.size) counts.put(0)
+            for ((offset, chain) in discoveryChains.withIndex()) {
               if (cancelled) break
               if (completed.getBoolean(offset)) continue
               try {
-                counts.put(offset, observeCycle(record, if (offset == 0) 1 else 4663, cycle))
+                counts.put(offset, observeCycle(record, chain, cycle))
                 completed.put(offset, true)
                 state.put("completedChains", completed).put("chainCounts", counts)
                 save(crypto, state)
@@ -406,14 +433,14 @@ internal class WalletRecoveryEngine(
                 message = "DISCOVERY_MORE_REMAINING"
               }
             }
-            if (completed.getBoolean(0) && completed.getBoolean(1)) {
+            if (discoveryChains.indices.all(completed::getBoolean)) {
               state
                 .put("scanned", cycle)
                 .put(
                   "count",
                   Math.addExact(
                     state.getInt("count"),
-                    Math.addExact(counts.getInt(0), counts.getInt(1)),
+                    discoveryChains.indices.sumOf { counts.getInt(it) },
                   ),
                 )
                 .put("chainOffset", 0)

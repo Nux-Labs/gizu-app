@@ -4,6 +4,37 @@ import XCTest
 @testable import GizuStoredSignerNative
 
 final class WalletStorageTests: WalletTestCase {
+  func testVaultGasReservationIsDurableImmutableAndBackupCovered() throws {
+    let url = Bundle.module.url(forResource: "vault-cycle-v3", withExtension: "json", subdirectory: "Fixtures")!
+    var value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String:Any])
+    let base = try record(verified: true)
+    defer { base.close() }
+    value["walletGeneration"] = base.journalId
+    value["intentId"] = "earn-v3:\(base.journalId):eip155:8453:0x1111111111111111111111111111111111111111:5"
+    let row = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+    let wallet = try WalletRecord(id: base.id, credential: base.credential, entropy: base.entropy,
+      verified: true, journalId: base.journalId, earnChain: 8453, earnCycleIndex: 5, earnCycles: "[\(row)]")
+    defer { wallet.close() }
+    let store = try storage()
+    try store.create(wallet)
+    let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(row.utf8)) as? [String:Any])
+    let intent = try XCTUnwrap(saved["intentId"] as? String)
+    let reserve = #"{"slotGasInputUsdcAtoms":"100","gasAsset":{"chainId":8453,"address":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","assetId":"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near","symbol":"USDC","decimals":6,"kind":"erc20","delivery":"erc20-transfer","feeRoute":"gasReserve8453"}}"#
+    let frozen = try store.freezeEarnGasReserve(wallet, intentId: intent, gasReserveJson: reserve)
+    XCTAssertEqual(try store.freezeEarnGasReserve(wallet, intentId: intent, gasReserveJson: reserve), frozen)
+    XCTAssertThrowsError(try store.freezeEarnGasReserve(wallet, intentId: intent, gasReserveJson: reserve.replacingOccurrences(of: "\"100\"", with: "\"101\"")))
+    XCTAssertThrowsError(try store.freezeEarnGasReserve(wallet, intentId: "other", gasReserveJson: reserve))
+    let reopened = try store.load()
+    defer { reopened.close() }
+    XCTAssertNotEqual(reopened.earnCycles, wallet.earnCycles)
+    XCTAssertEqual(reopened.earnCycleIndex, wallet.earnCycleIndex)
+    let prf = Data(repeating: 7, count: 32)
+    let restored = try StoredBackupCodec.decrypt(StoredBackupCodec.encrypt(reopened, prf: prf), prf: prf)
+    defer { restored.close() }
+    XCTAssertEqual(restored.earnCycles, reopened.earnCycles)
+    XCTAssertFalse(StoredBackupCodec.covers(wallet, wallet: reopened))
+  }
+
   func testEarnBindingIsImmutableDurableAndRestoreRequiresReconciliation() throws {
     let store = try storage()
     let wallet = try record(verified: true)
@@ -127,7 +158,7 @@ final class WalletStorageTests: WalletTestCase {
     XCTAssertThrowsError(try store.create(wallet))
     XCTAssertThrowsError(try store.files.write("../escape", bytes: Data([1])))
     XCTAssertThrowsError(
-      try store.files.write("wallet.enc", bytes: Data(repeating: 0, count: 4 * 1024 * 1024 + 1)))
+      try store.files.write("wallet.enc", bytes: Data(repeating: 0, count: WalletLimits.vaultWalletRecordBytes + 1)))
     XCTAssertEqual(try store.files.read("wallet.enc"), Data([1, 2, 3]))
   }
 }

@@ -2,6 +2,14 @@ import { earnProfiles, type EarnDestination, type EarnOwner, type EarnProfileId 
 import { distributionAmounts, parseEarnDistribution, type EarnDistribution } from "./distribution";
 import { fundingSourceIdentity, isFundingChain } from "@/domain/wallet/fundingNetworks";
 import type { FundingChainId } from "@/domain/wallet/storedSigner";
+import {
+  parseVaultDescriptor,
+  parseVaultRef,
+  type EarnDepositTarget,
+  type VaultDescriptorV1,
+  type VaultId,
+  type VaultRefV1,
+} from "./vaults";
 
 export type DepositPhase =
   | "draft"
@@ -36,6 +44,27 @@ export type DepositLegReview = {
   estimatedOutputAtoms: string;
   minimumOutputAtoms: string;
   providerFeeBps: number;
+  sublegs?: DepositPayoutSubleg[];
+};
+export type DepositPayoutSubleg = Omit<DepositLegReview, "sublegs"> & {
+  suballocation: {
+    purpose: "gas-reserve" | "vault-underlying";
+    distributionBudgetAtoms: string;
+    slotGasInputUsdcAtoms: string;
+  };
+};
+export type DepositGasReserve = {
+  slotGasInputUsdcAtoms: string;
+  gasAsset: {
+    chainId: number;
+    address: string;
+    assetId: string;
+    symbol: string;
+    decimals: number;
+    kind: "native" | "erc20";
+    delivery: "direct-native" | "erc20-transfer";
+    feeRoute: string;
+  };
 };
 export type DepositSourceReview = {
   kind?: "public" | "private";
@@ -60,8 +89,10 @@ export type DepositWalletReview = {
   shareDecimals: number;
   maximumFeeAtoms: string;
   withdrawalReserveAtoms: string;
+  assetCostAtoms?: string;
 };
 export type DepositReview = {
+  gasReserve?: DepositGasReserve;
   version?: 2;
   combinedSourceId?: string;
   fundedBudgetMinimumAtoms?: string;
@@ -80,6 +111,7 @@ export type DepositReview = {
     shareDecimals: number;
     maximumFeeAtoms: string;
     withdrawalReserveAtoms: string;
+    assetCostAtoms?: string;
   };
 };
 export type DepositIndicativeReview = {
@@ -90,12 +122,15 @@ export type DepositIndicativeReview = {
   sourceMaximumFeeAtoms: string;
 };
 export type DepositSnapshot = {
-  version: 1;
+  version: 1 | 3;
   journeyId: string;
   revision: number;
   walletId: string;
   intentId: string;
-  profileId: EarnProfileId;
+  profileId: EarnProfileId | VaultId;
+  vault?: VaultRefV1;
+  descriptor?: VaultDescriptorV1;
+  gasAsset?: { symbol: string; decimals: number };
   phase: DepositPhase;
   destinations: [EarnDestination, ...EarnDestination[]];
   distribution?: EarnDistribution;
@@ -129,14 +164,16 @@ export type DepositFundingBalance = {
   checkedAtMs: number;
 };
 export interface EarnDepositService {
-  available(): Promise<boolean>;
+  available(target?: EarnDepositTarget): Promise<boolean>;
+  /** Saved journal reads do not require current new-start admission. */
+  readable?(target: EarnDepositTarget): Promise<boolean>;
   /** Local native journal lookup; null is verified absence, not a failed read. */
-  pending(owner: EarnOwner, profileId: EarnProfileId): Promise<DepositSnapshot | null>;
+  pending(owner: EarnOwner, target: EarnDepositTarget): Promise<DepositSnapshot | null>;
   /** Null means this native build supports public funding only. */
   fundingBalance?(owner: EarnOwner): Promise<DepositFundingBalance | null>;
   prepare(
     owner: EarnOwner,
-    profileId: EarnProfileId,
+    target: EarnDepositTarget,
     budgetAtoms: string,
     draftId?: string,
   ): Promise<DepositSnapshot>;
@@ -245,13 +282,18 @@ function sourceCostsInvalid(source: DepositSourceReview): boolean {
       BigInt(source.budgetAtoms)
   );
 }
-function leg(value: unknown, recipient: string, expectedInput: bigint): DepositLegReview {
+function leg(
+  value: unknown,
+  recipient: string,
+  expectedInput: bigint,
+  zeroOutput = false,
+): DepositLegReview {
   const row = object(value),
     result = {
       recipient: address(row.recipient),
       inputAtoms: atoms(row.inputAtoms, true),
-      estimatedOutputAtoms: atoms(row.estimatedOutputAtoms, true),
-      minimumOutputAtoms: atoms(row.minimumOutputAtoms, true),
+      estimatedOutputAtoms: atoms(row.estimatedOutputAtoms, !zeroOutput),
+      minimumOutputAtoms: atoms(row.minimumOutputAtoms, !zeroOutput),
       providerFeeBps: integer(row.providerFeeBps, 0, 100),
     };
   if (
@@ -343,6 +385,93 @@ function review(value: unknown, snapshot: DepositSnapshot): DepositReview {
   return result;
 }
 
+function gasReserve(value: unknown, snapshot: DepositSnapshot): DepositGasReserve | undefined {
+  if (value === undefined) return undefined;
+  if (snapshot.version !== 3) fail();
+  const r = object(value),
+    g = object(r.gasAsset);
+  const kind = g.kind,
+    delivery = g.delivery;
+  if (
+    (kind !== "native" && kind !== "erc20") ||
+    (delivery !== "direct-native" && delivery !== "erc20-transfer") ||
+    delivery !== (kind === "native" ? "direct-native" : "erc20-transfer")
+  )
+    fail();
+  const chainId = integer(g.chainId),
+    decimals = integer(g.decimals, 0, 36),
+    symbol = text(g.symbol);
+  const assetId = text(g.assetId, /^nep(141|245):[!-~]{1,250}$/),
+    feeRoute = text(g.feeRoute);
+  if (
+    chainId !== snapshot.descriptor!.chainId ||
+    decimals !== snapshot.gasAsset!.decimals ||
+    symbol !== snapshot.gasAsset!.symbol ||
+    !/^[A-Za-z0-9]{1,12}$/.test(symbol) ||
+    !/^nep(141|245):[!-~]{1,250}$/.test(assetId) ||
+    feeRoute !== `gasReserve${chainId}`
+  )
+    fail();
+  const token = kind === "native" ? String(g.address) : address(g.address);
+  if (kind === "native" && (token !== `0x${"0".repeat(40)}` || decimals !== 18)) fail();
+  return {
+    slotGasInputUsdcAtoms: atoms(r.slotGasInputUsdcAtoms, true),
+    gasAsset: { chainId, address: token, assetId, symbol, decimals, kind, delivery, feeRoute },
+  };
+}
+function splitLeg(
+  value: unknown,
+  snapshot: DepositSnapshot,
+  slot: number,
+  input: bigint,
+  offset: bigint,
+  reserve: DepositGasReserve,
+): DepositLegReview {
+  const raw = object(value),
+    recipient = snapshot.destinations[slot]!.address;
+  const parent = leg(raw, recipient, input, true);
+  if (!Array.isArray(raw.sublegs) || raw.sublegs.length < 1 || raw.sublegs.length > 2) fail();
+  const children = raw.sublegs;
+  const cap = BigInt(reserve.slotGasInputUsdcAtoms);
+  const total = distributionAmounts(BigInt(snapshot.budgetAtoms), snapshot.distribution!)[slot]!;
+  if (cap >= total) fail();
+  const before = distributionAmounts(offset, snapshot.distribution!)[slot]!;
+  const gas = (before + input < cap ? before + input : cap) - (before < cap ? before : cap);
+  const expected = [
+    ["gas-reserve", gas],
+    ["vault-underlying", input - gas],
+  ] as const;
+  const nonzero = expected.filter(([, amount]) => amount > 0n);
+  if (nonzero.length !== raw.sublegs.length) fail();
+  const sublegs = nonzero.map(([purpose, amount], i): DepositPayoutSubleg => {
+    const child = object(children[i]),
+      binding = object(child.suballocation);
+    if (
+      binding.purpose !== purpose ||
+      binding.distributionBudgetAtoms !== snapshot.budgetAtoms ||
+      binding.slotGasInputUsdcAtoms !== reserve.slotGasInputUsdcAtoms ||
+      child.sublegs !== undefined
+    )
+      fail();
+    return {
+      ...leg(child, recipient, amount),
+      suballocation: {
+        purpose,
+        distributionBudgetAtoms: snapshot.budgetAtoms,
+        slotGasInputUsdcAtoms: reserve.slotGasInputUsdcAtoms,
+      },
+    };
+  });
+  const underlying = sublegs.find((c) => c.suballocation.purpose === "vault-underlying");
+  if (
+    parent.minimumOutputAtoms !== (underlying?.minimumOutputAtoms ?? "0") ||
+    parent.estimatedOutputAtoms !== (underlying?.estimatedOutputAtoms ?? "0") ||
+    parent.providerFeeBps !== Math.max(...sublegs.map((c) => c.providerFeeBps))
+  )
+    fail();
+  return { ...parent, sublegs };
+}
+
 function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositReview {
   const r = object(value),
     plan = snapshot.distribution!;
@@ -350,6 +479,7 @@ function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositR
     deposits = r.deposits;
   if (r.version !== undefined && r.version !== 2) fail();
   const combined = r.version === 2;
+  const reserve = gasReserve(r.gasReserve, snapshot);
   if (
     !Array.isArray(sources) ||
     sources.length < 1 ||
@@ -384,9 +514,11 @@ function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositR
     )
       fail();
     const inputs = distributionAmounts(credit, plan, offset);
-    const allocations = s.allocations.map((raw, slot) =>
-      leg(raw, snapshot.destinations[slot]!.address, inputs[slot]!),
-    );
+    const allocations = s.allocations.map((raw, slot) => {
+      if (reserve) return splitLeg(raw, snapshot, slot, inputs[slot]!, offset, reserve);
+      if (object(raw).sublegs !== undefined) fail();
+      return leg(raw, snapshot.destinations[slot]!.address, inputs[slot]!);
+    });
     const source: DepositSourceReview = {
       operationId: text(s.operationId),
       ...sourceIdentity(s),
@@ -427,14 +559,19 @@ function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositR
       estimatedAssetsAtoms: atoms(d.estimatedAssetsAtoms, true),
       minimumAssetsAtoms: atoms(d.minimumAssetsAtoms, true),
       minimumSharesAtoms: atoms(d.minimumSharesAtoms, true),
-      shareDecimals: integer(d.shareDecimals, 0, 18),
-      maximumFeeAtoms: atoms(d.maximumFeeAtoms, true),
-      withdrawalReserveAtoms: atoms(d.withdrawalReserveAtoms, true),
+      shareDecimals: integer(d.shareDecimals, 0, snapshot.version === 3 ? 36 : 18),
+      maximumFeeAtoms: atoms(d.maximumFeeAtoms, snapshot.version !== 3),
+      withdrawalReserveAtoms: atoms(d.withdrawalReserveAtoms, snapshot.version !== 3),
+      ...(snapshot.version === 3 ? { assetCostAtoms: atoms(d.assetCostAtoms) } : {}),
     };
-    const costs = BigInt(result.maximumFeeAtoms) + BigInt(result.withdrawalReserveAtoms);
+    const costs =
+      snapshot.version === 3
+        ? BigInt(result.assetCostAtoms!)
+        : BigInt(result.maximumFeeAtoms) + BigInt(result.withdrawalReserveAtoms);
     if (
       result.slot !== slot ||
       result.recipient.toLowerCase() !== snapshot.destinations[slot]!.address.toLowerCase() ||
+      (snapshot.version === 3 && result.shareDecimals !== snapshot.descriptor!.shareDecimals) ||
       BigInt(result.minimumAssetsAtoms) > BigInt(result.estimatedAssetsAtoms) ||
       BigInt(result.minimumAssetsAtoms) + costs > minimum[slot]! ||
       BigInt(result.estimatedAssetsAtoms) > estimated[slot]!
@@ -458,6 +595,13 @@ function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositR
     shareDecimals: checkedDeposits[0]!.shareDecimals,
     maximumFeeAtoms: sum("maximumFeeAtoms"),
     withdrawalReserveAtoms: sum("withdrawalReserveAtoms"),
+    ...(snapshot.version === 3
+      ? {
+          assetCostAtoms: checkedDeposits
+            .reduce((n, d) => n + BigInt(d.assetCostAtoms!), 0n)
+            .toString(),
+        }
+      : {}),
   };
   let funding: Partial<DepositReview> = {};
   if (combined) {
@@ -542,6 +686,7 @@ function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositR
     fail();
   return {
     ...funding,
+    ...(reserve ? { gasReserve: reserve } : {}),
     policyVersion: text(r.policyVersion),
     quotedAtMs,
     expiresAtMs,
@@ -553,14 +698,35 @@ function distributionReview(value: unknown, snapshot: DepositSnapshot): DepositR
 }
 /** Public results are decoded by allowlist; native-private payloads never enter screen state. */
 export function parseDepositSnapshot(value: unknown, owner: EarnOwner): DepositSnapshot {
-  const row = object(value),
-    profileId = row.profileId;
+  const row = object(value);
+  const v3 = row.version === 3;
+  const vault = v3 ? parseVaultRef(row.vault) : undefined;
+  const descriptor = v3 ? parseVaultDescriptor(row.descriptor) : undefined;
+  const gas = v3 ? object(row.gasAsset) : undefined;
+  if (
+    v3 &&
+    (!descriptor ||
+      descriptor.vaultId !== vault!.vaultId ||
+      descriptor.descriptorHash !== vault!.descriptorHash ||
+      typeof gas!.symbol !== "string" ||
+      !/^[A-Z0-9]{1,12}$/.test(gas!.symbol))
+  )
+    fail();
+  const profileId = v3 ? vault!.vaultId : row.profileId;
+  const legacyProfile =
+    profileId === "robinhood-usdg" || profileId === "ethereum-usdc" ? profileId : null;
+  const chainId = v3
+    ? descriptor!.chainId
+    : legacyProfile
+      ? earnProfiles[legacyProfile].chainId
+      : null;
   const distribution =
     row.distribution === undefined ? undefined : parseEarnDistribution(row.distribution);
   if (
-    row.version !== 1 ||
+    (row.version !== 1 && !v3) ||
     row.walletId !== owner.walletId ||
-    (profileId !== "robinhood-usdg" && profileId !== "ethereum-usdc") ||
+    (!v3 && !legacyProfile) ||
+    (v3 && !distribution) ||
     !phases.includes(row.phase as DepositPhase) ||
     !Array.isArray(row.destinations) ||
     row.destinations.length !== (distribution?.weightsBps.length ?? 2)
@@ -570,7 +736,7 @@ export function parseDepositSnapshot(value: unknown, owner: EarnOwner): DepositS
     const d = object(value);
     if (
       d.role !== (distribution ? "invest" : i === 0 ? "hold" : "invest") ||
-      d.chainId !== earnProfiles[profileId].chainId ||
+      d.chainId !== chainId ||
       (distribution && d.slot !== i)
     )
       fail();
@@ -590,12 +756,19 @@ export function parseDepositSnapshot(value: unknown, owner: EarnOwner): DepositS
   )
     fail();
   const result: DepositSnapshot = {
-    version: 1,
+    version: v3 ? 3 : 1,
     journeyId: text(row.journeyId),
     revision: integer(row.revision, 1),
     walletId: owner.walletId,
     intentId: text(row.intentId),
-    profileId,
+    profileId: profileId as EarnProfileId | VaultId,
+    ...(v3
+      ? {
+          vault,
+          descriptor,
+          gasAsset: { symbol: gas!.symbol as string, decimals: integer(gas!.decimals, 0, 36) },
+        }
+      : {}),
     phase: row.phase as DepositPhase,
     destinations,
     ...(distribution ? { distribution } : {}),

@@ -817,3 +817,62 @@ test("a canonical fork switch during grouped receipt reads rejects sampled ances
     "no membership, event or frozen-proof claims survive a mid-request reorg",
   );
 });
+test("v3 mixed private/funded groups from six destinations reconcile only their original vault", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  for (const chain of [1, 143, 4663, 8453, 42161, 43114] as const) {
+    const f = await fixture(),
+      route = providerAsset(chain),
+      row = vault("erc4626", chain);
+    const ref = {
+      vaultId: row.vaultId,
+      descriptorHash: row.descriptorHash,
+      registryRevision: "1",
+    };
+    for (let i = 0; i < f.input.children.length; i++) {
+      const child = f.input.children[i]!,
+        kind = f.input.group.members[i]!.kind;
+      const purpose =
+        kind === "private" ? "confidential-private-funding" : "private-payout";
+      const saved = f.envelope.open(purpose, child.recoveryEnvelope) as any;
+      const q = kind === "private" ? saved : saved.prepared.quote;
+      Object.assign(q, {
+        destinationToken: route.token,
+        destinationAssetId: route.assetId,
+        destinationChainId: chain,
+        profileChainId: chain,
+        quoteRequest: { destinationAsset: route.assetId },
+      });
+      if (kind === "private")
+        Object.assign(q, {
+          version: 3,
+          vaultBinding: ref,
+          allocation: {
+            journeyId: f.input.group.journeyId,
+            cycleIndex: 0,
+            distribution: f.input.group.distribution,
+            leg: "invest:0",
+          },
+        });
+      else
+        Object.assign(saved.request, {
+          earnContractVersion: 3,
+          sourceAccountIndex: 1,
+          profileChainId: chain,
+          vault: ref,
+          journeyId: f.input.group.journeyId,
+        });
+      child.recoveryEnvelope = f.envelope.seal(purpose, saved);
+    }
+    const service = f.create();
+    const result = await service.vaultStatus(f.input, ref, chain);
+    assert.equal(result.status, "paid");
+    assert.equal(result.slots?.[0]?.receivedAtoms, "1980000");
+    assert.deepEqual(result.vault, ref);
+    await assert.rejects(
+      service.vaultStatus(f.input, { ...ref, registryRevision: "2" }, chain),
+    );
+    await assert.rejects(service.status(f.input));
+  }
+});

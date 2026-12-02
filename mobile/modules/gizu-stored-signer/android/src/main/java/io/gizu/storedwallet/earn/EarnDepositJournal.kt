@@ -5,6 +5,7 @@ import java.util.UUID
 import javax.crypto.SecretKey
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.gizu_stored_signer_core.resolveSealedEarnVault
 
 internal fun earnDepositJournal(context: Context, record: WalletRecord) =
   EarnDepositJournal(
@@ -49,7 +50,7 @@ internal class EarnDepositJournal(
           rows.forEach {
             check(
               it.getString("walletId") == walletId &&
-                it.getString("generation") == generation &&
+                (it.getString("generation") == generation || historicalVaultJourney(it)) &&
                 it.getInt("revision") > 0
             )
           }
@@ -89,7 +90,7 @@ internal class EarnDepositJournal(
       )
       val row =
         activeDepositDrafts(record, all())
-          .filter { it.getString("profileId") == profile }
+          .filter { it.optString("profileId") == profile }
           .maxByOrNull { it.getInt("cycleIndex") } ?: return@synchronized null
       val snapshot = publicSnapshot(row.getString("journeyId")).toMutableMap()
       if (row.getString("budgetAtoms") == "0") {
@@ -113,6 +114,7 @@ internal class EarnDepositJournal(
   fun recoverMissingReview(id: String): JSONObject =
     synchronized(lock) {
       val row = get(id)
+      if (row.has("vaultRef") || row.optInt("earnContractVersion", 1) == 3) return@synchronized row
       if (row.has("review") || row.getString("phase") == "invested") return@synchronized row
       if (row.getJSONObject("children").length() > 0) {
         if (row.optString("pauseReason") == "recoveryRequired") return@synchronized row
@@ -144,16 +146,69 @@ internal class EarnDepositJournal(
       }
     }
 
+  fun pendingVaultSnapshot(record: WalletRecord, vaultId: String): Map<String, Any>? =
+    synchronized(lock) {
+      check(record.verified && record.id == walletId && record.journalId == generation)
+      val cycles =
+        JSONArray(record.earnCycles).objects().filter {
+          it.optJSONObject("vaultRef")?.optString("vaultId") == vaultId &&
+            !it.optBoolean("depositFinished") &&
+            !it.optBoolean("depositAbandoned")
+        }
+      val cycle = cycles.maxByOrNull { it.getInt("cycleIndex") } ?: return@synchronized null
+      val id = cycle.getString("depositJourneyId")
+      val row = get(id)
+      check(
+        row.getInt("earnContractVersion") == 3 &&
+          row.getInt("cycleIndex") == cycle.getInt("cycleIndex")
+      )
+      check(nativeJsonEqual(row.getJSONObject("vaultRef"), cycle.getJSONObject("vaultRef")))
+      check(nativeJsonEqual(row.getJSONObject("descriptor"), cycle.getJSONObject("descriptor")))
+      check(row.getString("registryBodyHash") == cycle.getString("registryBodyHash"))
+      if (row.getString("phase") == "invested") return@synchronized null
+      publicSnapshot(id)
+    }
+
+  /** Seal the authenticated catalogue in the same encrypted journal as the allocated weights. */
+  fun loadVaultDraft(
+    record: WalletRecord,
+    registry: String,
+    resolve: (String, String) -> String = ::resolveSealedEarnVault,
+  ): JSONObject {
+    val cycle = checkNotNull(savedEarnCycle(record))
+    check(
+      cycle.getInt("earnContractVersion") == 3 && cycle.getString("walletGeneration") == generation
+    )
+    val verified = JSONObject(resolve(registry, cycle.getJSONObject("vaultRef").toString()))
+    check(nativeJsonEqual(verified.get("descriptor"), cycle.get("descriptor")))
+    check(nativeJsonEqual(verified.get("policy"), cycle.get("executionPolicy")))
+    check(verified.getString("bodyHash") == cycle.getString("registryBodyHash"))
+    return loadDraft(record, record.earnChain, cycle.getString("depositJourneyId"), registry)
+  }
+
   fun loadOrCreate(record: WalletRecord, profile: Int, draftId: String?): JSONObject =
+    loadDraft(record, profile, draftId, null)
+
+  private fun loadDraft(
+    record: WalletRecord,
+    profile: Int,
+    draftId: String?,
+    sealedRegistry: String?,
+  ): JSONObject =
     synchronized(lock) {
       check(
         record.id == walletId &&
           record.journalId == generation &&
           record.verified &&
           !record.earnRecoveryRequired &&
-          profile == 4663 &&
           record.earnChain == profile
       )
+      val allocated = savedEarnCycle(record)
+      if (sealedRegistry == null) check(profile == 4663 && allocated?.has("vaultRef") != true)
+      else
+        check(
+          allocated?.getInt("earnContractVersion") == 3 && allocated.getInt("chainId") == profile
+        )
       val rows = all()
       val distribution = savedCycleDistribution(record)
       val existing =
@@ -162,16 +217,18 @@ internal class EarnDepositJournal(
       if (existing != null) {
         check(
           existing.getInt("cycleIndex") == record.earnCycleIndex &&
-            existing.getInt("profileChainId") == profile
+            (if (sealedRegistry == null) existing.getInt("profileChainId")
+            else existing.getInt("chainId")) == profile
         )
+        if (sealedRegistry != null) {
+          check(existing.getString("sealedRegistry") == sealedRegistry)
+          check(nativeJsonEqual(existing.get("vaultRef"), allocated!!.get("vaultRef")))
+          check(existing.getString("budgetAtoms") == allocated.getString("distributionBudgetAtoms"))
+        }
         check(nativeJsonEqual(existing.opt("distribution"), distribution))
         return@synchronized existing
       }
       check(rows.count(::journalEntryPending) < 256)
-      val allocated =
-        JSONArray(record.earnCycles).objects().singleOrNull {
-          it.getInt("cycleIndex") == record.earnCycleIndex
-        }
       if (draftId != null) check(allocated?.optString("depositJourneyId") == draftId)
       check(rows.none { it.getInt("cycleIndex") == record.earnCycleIndex })
       val id =
@@ -238,8 +295,105 @@ internal class EarnDepositJournal(
           ),
         )
       }
+      if (sealedRegistry != null) {
+        checkNotNull(allocated)
+        row.remove("profileId")
+        row.remove("profileChainId")
+        for (field in
+          listOf(
+            "earnContractVersion",
+            "chainId",
+            "vaultRef",
+            "descriptor",
+            "executionPolicy",
+            "registryBodyHash",
+            "intentId",
+          )) row.put(field, allocated.get(field))
+        val gasSymbol =
+          when (profile) {
+            1,
+            4663,
+            8453,
+            42161 -> "ETH"
+            143 -> "MON"
+            43114 -> "AVAX"
+            else -> error("Unsupported Earn chain")
+          }
+        row
+          .put("version", 3)
+          .put("sealedRegistry", sealedRegistry)
+          .put("budgetAtoms", allocated.getString("distributionBudgetAtoms"))
+          .put("gasAsset", JSONObject().put("symbol", gasSymbol).put("decimals", 18))
+      }
       write(rows + row)
       row
+    }
+
+  /**
+   * Child identities are fixed at native review time. Status comes only from the child journals.
+   */
+  fun sealVaultManifest(
+    id: String,
+    revision: Int,
+    children: JSONArray,
+    review: JSONObject,
+  ): JSONObject =
+    update(id, revision) { row ->
+      check(
+        row.getInt("earnContractVersion") == 3 &&
+          row.getString("phase") == "draft" &&
+          !row.has("vaultChildren")
+      )
+      requireVaultReviewBounds(row, review)
+      val stages =
+        listOf(
+          "source-funding",
+          "private-credit",
+          "private-payout",
+          "gas-bootstrap",
+          "vault-deposit",
+          "verify-shares",
+        )
+      val rows = children.objects()
+      val order = rows.map { stages.indexOf(it.getString("engine")) }
+      check(
+        order == order.sorted() &&
+          (order.distinct() == stages.indices.toList() ||
+            order.distinct() == stages.indices.drop(1))
+      )
+      val slots = distributionWeights(row.getJSONObject("distribution")).size
+      for (stage in listOf("gas-bootstrap", "vault-deposit", "verify-shares")) check(
+        rows.count { it.getString("engine") == stage } == slots
+      )
+      fun ids(stage: String) =
+        rows.filter { it.getString("engine") == stage }.map { it.getString("childId") }
+      val funding = depositFundingSources(review).filter { it.optString("kind") != "private" }
+      check(ids("source-funding") == funding.map { it.getString("operationId") })
+      check(ids("vault-deposit") == (0 until slots).map { depositChildId(id, it) })
+      if (review.has("gasReserve"))
+        check(ids("private-payout") == guardedPayoutLegs(review).map { it.id })
+      else check(ids("private-payout").size == review.getJSONArray("sources").length() * slots)
+      check(rows.all { it.getString("status") == "prepared" })
+      uniffi.gizu_stored_signer_core.nextEarnAction(
+        JSONObject().put("earnContractVersion", 3).put("children", children).toString()
+      )
+      if (review.has("transportKind")) {
+        check(
+          row.getInt("chainId") == 8453 &&
+            review.getString("transportKind") == "entrypoint-v0.8" &&
+            review.getString("gasToken").equals(fundingNetwork(8453).token, true) &&
+            review.getJSONObject("gasAsset").getString("symbol") == "USDC" &&
+            review.getJSONObject("gasAsset").getInt("decimals") == 6
+        )
+        for (field in listOf("transportKind", "gasToken", "gasAsset")) row.put(
+          field,
+          review.get(field),
+        )
+      }
+      row
+        .put("vaultChildren", JSONArray(children.toString()))
+        .put("review", JSONObject(review.toString()))
+        .put("phase", "review")
     }
 
   /** Profile 1 funding provenance shares the existing encrypted parent journal. */
@@ -689,6 +843,7 @@ internal class EarnDepositJournal(
     synchronized(lock) {
       val rows = all()
       val row = rows.single { it.getString("journeyId") == id }
+      check(row.getString("generation") == generation) { "Historical vault journeys are read-only" }
       check(row.getInt("revision") == revision) { "Stale deposit journey" }
       val distribution = row.optJSONObject("distribution")?.toString()
       val fundingOnly = row.optString("kind") == "fundingOnly"
@@ -709,6 +864,30 @@ internal class EarnDepositJournal(
               if (row.has("privateHandoff")) listOf("privateHandoff", "creditedAtoms")
               else emptyList())
             .associateWith { depositCanonical(row.opt(it)) }
+        else if (row.optInt("earnContractVersion") == 3)
+          listOf(
+              "earnContractVersion",
+              "version",
+              "walletId",
+              "journeyId",
+              "intentId",
+              "cycleIndex",
+              "generation",
+              "chainId",
+              "vaultRef",
+              "descriptor",
+              "executionPolicy",
+              "registryBodyHash",
+              "sealedRegistry",
+              "budgetAtoms",
+              "distributionBudgetAtoms",
+              "gasAsset",
+              "destinations",
+              "vaultChildren",
+              "review",
+            )
+            .filter(row::has)
+            .associateWith { depositCanonical(row.get(it)) }
         else emptyMap()
       val payouts =
         if (fundingOnly)
@@ -754,7 +933,12 @@ internal class EarnDepositJournal(
   /** Persist the batch owner before any leg becomes a sticky operation reservation. */
   fun bindPreparationReservation(id: String, revision: Int, batchId: String): JSONObject =
     update(id, revision) { row ->
-      check(row.getString("phase") == "preparing" && row.getJSONObject("children").length() == 0)
+      check(
+        (row.getString("phase") == "preparing" ||
+          row.optInt("earnContractVersion") == 3 &&
+            row.getString("phase") == "draft" &&
+            !row.has("vaultChildren")) && row.getJSONObject("children").length() == 0
+      )
       check(!row.has("preparationBatchId") || row.getString("preparationBatchId") == batchId)
       check(batchId.matches(Regex("[-a-zA-Z0-9_]{1,128}")))
       row.put("preparationBatchId", batchId)
@@ -765,6 +949,7 @@ internal class EarnDepositJournal(
     synchronized(lock) {
       val rows = all()
       val row = rows.single { it.getString("journeyId") == id }
+      requireLegacyDeposit(row)
       if (
         row.getJSONObject("children").length() > 0 ||
           row.getString("phase") == "invested" ||
@@ -963,6 +1148,11 @@ internal class EarnDepositJournal(
           row.optJSONObject("distribution")?.let { distributionWeights(it).size > 1 } == true)
     )
       public.put(field, row.get(field))
+    if (row.optInt("earnContractVersion") == 3) {
+      public.put("vault", row.getJSONObject("vaultRef"))
+      public.put("descriptor", row.getJSONObject("descriptor"))
+      public.put("gasAsset", row.getJSONObject("gasAsset"))
+    }
     row.optJSONObject("distribution")?.let { distribution ->
       distributionWeights(distribution)
       public.put("distribution", JSONObject(distribution.toString()))
@@ -986,7 +1176,9 @@ internal class EarnDepositJournal(
         ),
       )
     }
-    row.optJSONObject("review")?.let { public.put("review", depositPublicReview(it)) }
+    row.optJSONObject("review")?.let {
+      public.put("review", depositPublicReview(it, row.optInt("earnContractVersion") == 3))
+    }
     row.optJSONObject("indicativeReview")?.let { summary ->
       public.put(
         "indicativeReview",
@@ -1016,6 +1208,7 @@ private val depositPauseReasons =
     "uneconomicAmount",
     "termsChanged",
     "approvalExpired",
+    "approvalRequired",
     "settlementPending",
     "submissionUnknown",
     "recoveryRequired",
@@ -1024,7 +1217,7 @@ private val depositPauseReasons =
     "cancelled",
   )
 
-internal fun depositPublicReview(review: JSONObject): JSONObject {
+internal fun depositPublicReview(review: JSONObject, vault: Boolean = false): JSONObject {
   fun pick(row: JSONObject, fields: List<String>) =
     JSONObject().also { out -> fields.forEach { out.put(it, row.get(it)) } }
   val out = pick(review, listOf("policyVersion", "quotedAtMs", "expiresAtMs", "sourceBudgetAtoms"))
@@ -1062,6 +1255,7 @@ internal fun depositPublicReview(review: JSONObject): JSONObject {
   }
   review.optJSONObject("distribution")?.let {
     distributionWeights(it)
+    review.optJSONObject("gasReserve")?.let { reserve -> out.put("gasReserve", reserve) }
     out.put("distribution", JSONObject(it.toString()))
   }
   val legFields =
@@ -1080,7 +1274,7 @@ internal fun depositPublicReview(review: JSONObject): JSONObject {
       "shareDecimals",
       "maximumFeeAtoms",
       "withdrawalReserveAtoms",
-    )
+    ) + if (vault) listOf("assetCostAtoms") else emptyList()
   out.put(
     "sources",
     JSONArray(
@@ -1105,7 +1299,9 @@ internal fun depositPublicReview(review: JSONObject): JSONObject {
                 "allocations",
                 JSONArray(
                   s.getJSONArray("allocations").objects().map { allocation ->
-                    pick(allocation, legFields)
+                    pick(allocation, legFields).also {
+                      allocation.optJSONArray("sublegs")?.let { sub -> it.put("sublegs", sub) }
+                    }
                   }
                 ),
               )
@@ -1127,20 +1323,7 @@ internal fun depositPublicReview(review: JSONObject): JSONObject {
       }
     ),
   )
-  out.put(
-    "deposit",
-    pick(
-      review.getJSONObject("deposit"),
-      listOf(
-        "estimatedAssetsAtoms",
-        "minimumAssetsAtoms",
-        "minimumSharesAtoms",
-        "shareDecimals",
-        "maximumFeeAtoms",
-        "withdrawalReserveAtoms",
-      ),
-    ),
-  )
+  out.put("deposit", pick(review.getJSONObject("deposit"), depositFields))
   if (review.has("distribution"))
     out.put(
       "deposits",
@@ -1162,3 +1345,14 @@ private fun depositJsonValue(value: Any): Any =
     is JSONArray -> (0 until value.length()).map { depositJsonValue(value.get(it)) }
     else -> value
   }
+
+/**
+ * A restored journal can display an older authenticated generation without granting it a new one.
+ */
+internal fun historicalVaultJourney(row: JSONObject): Boolean {
+  if (row.optInt("earnContractVersion") != 3 || row.optInt("version") != 3) return false
+  val generation = row.getString("generation")
+  java.util.UUID.fromString(generation)
+  val vault = row.getJSONObject("vaultRef").getString("vaultId")
+  return row.getString("intentId") == "earn-v3:$generation:$vault:${row.getInt("cycleIndex")}"
+}

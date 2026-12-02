@@ -50,7 +50,11 @@ internal final class ProtectedFiles: WalletFiles {
 
   func write(_ name: String, bytes: Data) throws {
     let limit: Int
-    if name.hasPrefix("gizu-swap-") && name.hasSuffix(".enc") {
+    if name == "wallet.enc" {
+      limit = WalletLimits.vaultWalletRecordBytes
+    } else if name.hasPrefix("backup-") && name.hasSuffix(".json") {
+      limit = WalletLimits.vaultBackupBytes
+    } else if name.hasPrefix("gizu-swap-") && name.hasSuffix(".enc") {
       limit = WalletLimits.swapFileBytes
     } else if name.hasPrefix("gizu-catalogue-") && name.hasSuffix(".enc") {
       limit = WalletCatalogue.maxSize + 36  // Revision prefix and GSW1 envelope

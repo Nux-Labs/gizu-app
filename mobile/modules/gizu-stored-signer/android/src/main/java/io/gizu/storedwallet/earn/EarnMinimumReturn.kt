@@ -20,14 +20,77 @@ internal fun validateMinimumReturnObservation(
   now: Long = System.currentTimeMillis(),
 ): JSONObject {
   check(kind in minimumReturnKinds)
-  check(expected.getString("baselineEnvelope").isNotEmpty())
-  check(expected.getString("quoteEnvelope").isNotEmpty())
   val origin =
     when (kind) {
       "hoodTokenReturn" -> EARN_HOOD_ASSET
       "returnEth" -> ETH_NATIVE_ORIGIN_ASSET
       else -> ETH_USDC_ORIGIN_ASSET
     }
+  return validateBoundMinimumObservation(text, expected, origin, now)
+}
+
+/**
+ * The backend authenticates the minimum settlement envelope against the saved exit binding. This
+ * proof never authorizes spending the private collateral.
+ */
+internal fun validateVaultMinimumReturn(
+  text: String,
+  expected: JSONObject,
+  portion: JSONObject,
+  canonicalExitHash: String,
+  now: Long,
+): JSONObject {
+  val ref = portion.getJSONObject("vault")
+  val proof = JSONObject(text)
+  check(nativeJsonEqual(expected.get("vault"), ref) && nativeJsonEqual(proof.get("vault"), ref))
+  val hash = earnHash(canonicalExitHash)
+  check(
+    earnHash(expected.getString("exitTransactionHash")) == hash &&
+      earnHash(proof.getString("exitTransactionHash")) == hash
+  )
+  check(expected.getString("sourceOwner").equals(portion.getString("recipient"), true))
+  check(
+    expected.getString("confidentialAccount").equals(portion.getString("privateRecipient"), true)
+  )
+  check(
+    depositAtoms(expected.getString("minimumCreditAtoms"), true) >=
+      depositAtoms(portion.getString("minimumPrivateCreditAtoms"), true)
+  )
+  val origin = portion.getJSONObject("descriptor").getJSONObject("asset").getString("assetId")
+  val scope =
+    JSONObject()
+      .put("version", 3)
+      .put("vault", ref)
+      .put("exitTransactionHash", hash)
+      .put("operationId", expected.getString("operationId"))
+      .put("revision", expected.getInt("revision"))
+      .put("sourceOwner", portion.getString("recipient").lowercase())
+      .put("confidentialAccount", portion.getString("privateRecipient").lowercase())
+      .put("depositAddress", expected.getString("depositAddress").lowercase())
+      .put("originAsset", origin)
+      .put("privateAssetId", EARN_PRIVATE_ASSET)
+      .put("amountAtoms", expected.getString("amountAtoms"))
+      .put("minimumCreditAtoms", expected.getString("minimumCreditAtoms"))
+      .put("returnTransactionHash", earnHash(expected.getString("transactionHash")))
+  for (k in listOf("exitUserOperationHash", "returnUserOperationHash")) if (expected.has(k))
+    scope.put(k, earnHash(expected.getString(k)))
+  return validateBoundMinimumObservation(text, expected, origin, now).also {
+    val minimum =
+      uniffi.gizu_stored_signer_core.validateEarnVaultReturnScope(scope.toString(), text)
+    check(minimum == it.getString("verifiedMinimumAtoms"))
+  }
+}
+
+private fun validateBoundMinimumObservation(
+  text: String,
+  expected: JSONObject,
+  origin: String,
+  now: Long,
+): JSONObject {
+  check(
+    expected.getString("baselineEnvelope").isNotEmpty() &&
+      expected.getString("quoteEnvelope").isNotEmpty()
+  )
   check(expected.getString("originAsset") == origin)
   val row = JSONObject(text)
   check(row.get("authenticated") == true && row.get("operationScoped") == true)

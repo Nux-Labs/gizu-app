@@ -106,6 +106,7 @@ internal final class StoredSwapEngine {
       _ = try adoptSavedSourceOwnership(old, record: record, state: previous["state"] as! String)
       if old.terminal == nil { activeParents.insert(old.operationId) }
     }
+    activeParents.formUnion(try EarnFlowJournal(store:storage,record:record).activeRows().flatMap { ($0.sourceBlobs ?? [:]).keys })
     try admissionLedger.pruneOrphanUnsigned(activeParentIds: activeParents)
     if let previous {
       if previous["version"] as? Int == 2 {
@@ -121,6 +122,7 @@ internal final class StoredSwapEngine {
       }
     }
     try assertCashoutInactive(store: storage, record: record)
+    try assertNoReservedEarnPayout(store: storage, record: record)
     let api = services ?? .native(gateway: gateway)
     let privateAddress = try deriveAccountAddressRange(entropy: record.entropy, start: 2, count: 1)[
       0]
@@ -404,7 +406,7 @@ internal final class StoredSwapEngine {
       defer { record.close() }
       batch = try adoptSavedSourceOwnership(batch!, record: record, state: state)
       try FundingReservations(store: storage, record: record).pruneOrphanUnsigned(
-        activeParentIds: batch!.terminal == nil ? [batch!.operationId] : [])
+        activeParentIds: Set(try EarnFlowJournal(store:storage,record:record).activeRows().flatMap { ($0.sourceBlobs ?? [:]).keys }).union(batch!.terminal == nil ? [batch!.operationId] : []))
     }
   }
 

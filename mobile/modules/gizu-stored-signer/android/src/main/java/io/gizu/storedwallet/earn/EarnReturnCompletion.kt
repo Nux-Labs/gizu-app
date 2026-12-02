@@ -92,3 +92,19 @@ internal fun completedReturnLifecycle(
     (op.optJSONObject("settlement")?.optString("status") == "credited" ||
       savedMinimumReturnReceipt(op, walletId, generation) != null ||
       ownerReportedReturnCompleted(op, walletId, generation))
+
+/**
+ * The caller supplies a finalized, independently verified vault Withdraw log and exact underlying
+ * Transfer to the derived recipient, both from the saved signed child transaction.
+ */
+internal fun vaultReceiptReturnBudget(portion: JSONObject, verifiedReceipt: JSONObject): String {
+  for (field in listOf("chainId", "vaultAddress", "recipient", "assetAddress")) check(
+    nativeJsonEqual(portion.get(field), verifiedReceipt.get(field))
+  ) {
+    "Withdrawal receipt changed"
+  }
+  check(verifiedReceipt.getString("burnedSharesAtoms") == portion.getString("selectedSharesAtoms"))
+  val received = depositAtoms(verifiedReceipt.getString("receivedAssetsAtoms"), true)
+  check(received >= depositAtoms(portion.getString("minimumAssetsAtoms"), true))
+  return received.toString()
+}

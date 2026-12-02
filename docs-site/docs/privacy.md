@@ -29,20 +29,21 @@ From the private balance, each investment is paid out to **one to five new walle
 
 Gizu makes your investments much harder to trace. It doesn't make them invisible.
 
-| | Publicly visible? |
-|---|---|
-| USDC arriving at your funding address | Yes |
-| The transfer from your funding address into the private layer | Yes |
-| Your private balance and transfers inside it | No, not as ordinary balances |
-| Payouts to your fresh wallets | Yes, but not directly linked to your funding address |
-| What each fresh wallet holds | Yes, per wallet |
-| Withdrawals to fresh receiving wallets | Yes, per wallet |
+|                                                               | Publicly visible?                                    |
+| ------------------------------------------------------------- | ---------------------------------------------------- |
+| USDC arriving at your funding address                         | Yes                                                  |
+| The transfer from your funding address into the private layer | Yes                                                  |
+| Your private balance and transfers inside it                  | No, not as ordinary balances                         |
+| Payouts to your fresh wallets                                 | Yes, but not directly linked to your funding address |
+| What each fresh wallet holds                                  | Yes, per wallet                                      |
+| Withdrawals to fresh receiving wallets                        | Yes, per wallet                                      |
 
 :::warning The limits of privacy
+
 - **Providers see parts of the flow.** The services that run the private balance and execute trades can observe parts of an operation.
 - **Patterns can link wallets.** Timing, matching amounts or repeated habits can let an observer guess that two wallets belong together.
 - **No promise of anonymity.** Gizu reduces the public link between your funds and your holdings. It doesn't guarantee complete anonymity or unlinkability.
-:::
+  :::
 
 ## Tips for stronger privacy
 

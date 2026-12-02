@@ -1,3 +1,8 @@
+import type {
+  EarnVaultRegistry,
+  EarnChainId,
+  VaultDescriptorV1,
+} from "../../domain/earn-vaults.ts";
 import type { CatalogChain, CatalogEntry } from "../../domain/catalog.ts";
 import { DomainError } from "../../domain/errors/domain-error.ts";
 import { NotFoundError } from "../../domain/errors/not-found-error.ts";
@@ -34,12 +39,24 @@ async function mapConcurrent<T, U>(
   );
   return result;
 }
-const configuredId = (vault: CatalogEntry) =>
+type ListedEntry = CatalogEntry &
+  Pick<Opportunity, "earnVault" | "earnVaultAdmittedUntilMs"> & {
+    displayDescriptor?: VaultDescriptorV1;
+  };
+const chainNames: Record<EarnChainId, string> = {
+  1: "Ethereum",
+  143: "Monad",
+  4663: "Robinhood",
+  8453: "Base",
+  42161: "Arbitrum",
+  43114: "Avalanche",
+};
+const configuredId = (vault: Pick<CatalogEntry, "chainId" | "address">) =>
   `configured:${vault.chainId}:${vault.address.toLowerCase()}`;
 
 /**
- * The catalog is the configured vault list: built-in native deposit profiles plus explicit
- * promotions. Morpho supplies names, rates, TVL and the underlying asset.
+ * Combine historical profiles and explicit promotions with current signed registry admission.
+ * Cache public metrics separately from the authorization to open new registered deposits.
  */
 export class ConfiguredOpportunities implements Opportunities {
   private readonly metadata = new Map<
@@ -54,10 +71,74 @@ export class ConfiguredOpportunities implements Opportunities {
     private readonly chains: CatalogChain[],
     private readonly vaults: CatalogEntry[],
     private readonly morpho: VaultMetadataSource,
+    private readonly registry?: EarnVaultRegistry,
   ) {}
 
-  private chain(id: number): CatalogChain {
-    const chain = this.chains.find((chain) => chain.id === id);
+  private async entries(): Promise<ListedEntry[]> {
+    await this.registry?.refreshAdmission();
+    const caps = this.registry?.capabilities();
+    const rows = new Map<string, ListedEntry>(
+      this.vaults
+        .filter((row) => this.chains.some((c) => c.id === row.chainId))
+        .map((row) => [configuredId(row), row]),
+    );
+    if (!caps?.registry) return [...rows.values()];
+    // Signed descriptive identity can outlive admission for an explicitly promoted vault.
+    for (const { descriptor } of caps.registry.body.entries) {
+      const key = configuredId(descriptor),
+        configured = rows.get(key);
+      if (configured?.featured)
+        rows.set(key, { ...configured, displayDescriptor: descriptor });
+    }
+    for (const { descriptor } of caps.entries) {
+      const policy = caps.executionPolicies.find(
+        (p) => p.executionPolicyId === descriptor.executionPolicyId,
+      );
+      if (
+        !policy?.actions.includes("withdraw") ||
+        !policy.actions.includes("redeem")
+      )
+        continue;
+      const key = configuredId(descriptor),
+        configured = this.vaults.find((row) => configuredId(row) === key);
+      const name =
+        configured?.name ??
+        `${descriptor.asset.symbol} vault · ${descriptor.address.slice(0, 6)}…${descriptor.address.slice(-4)}`;
+      rows.set(key, {
+        ...configured,
+        address: descriptor.address,
+        chainId: descriptor.chainId,
+        name,
+        earnVault: {
+          name,
+          descriptor,
+          vault: {
+            vaultId: descriptor.vaultId,
+            descriptorHash: descriptor.descriptorHash,
+            registryRevision: caps.registry.body.revision,
+          },
+        },
+        earnVaultAdmittedUntilMs: caps.registry.body.validUntilMs,
+      });
+    }
+    return [...rows.values()];
+  }
+
+  async catalogChains() {
+    const chains = new Map(this.chains.map((chain) => [chain.id, chain]));
+    for (const row of await this.entries())
+      if (row.earnVault && !chains.has(row.chainId))
+        chains.set(row.chainId, {
+          id: row.chainId,
+          name: chainNames[row.earnVault.descriptor.chainId],
+        });
+    return [...chains.values()];
+  }
+
+  private chain(id: number, registered = false): CatalogChain {
+    const chain =
+      this.chains.find((chain) => chain.id === id) ??
+      (registered ? { id, name: chainNames[id as EarnChainId] } : undefined);
     if (!chain)
       throw new DomainError(
         "CATALOG_CHAIN_DISABLED",
@@ -67,17 +148,28 @@ export class ConfiguredOpportunities implements Opportunities {
   }
 
   async list(query: ListOpportunitiesQuery): Promise<OpportunityPage> {
-    this.chain(query.chainId);
-    const configured = this.vaults.filter(
+    const entries = await this.entries();
+    this.chain(
+      query.chainId,
+      entries.some((row) => row.chainId === query.chainId && row.earnVault),
+    );
+    const configured = entries.filter(
       (vault) =>
         vault.chainId === query.chainId &&
         (vault.featured === true ||
+          vault.earnVault ||
           nativeCatalogProfile(vault.chainId, vault.address)),
     );
     const metadataSignal = AbortSignal.timeout(5_000);
-    const details = await mapConcurrent(configured, (vault) =>
+    let details = await mapConcurrent(configured, (vault) =>
       this.configuredDetail(vault, metadataSignal),
     );
+    if (details.some((row) => row.earnVault)) {
+      const fresh = new Set(
+        (await this.entries()).filter((row) => row.earnVault).map(configuredId),
+      );
+      details = details.filter((row) => !row.earnVault || fresh.has(row.id));
+    }
     // Featured vaults lead each chain so clients can show them first.
     const listed = [
       ...details.filter((row) => row.featured === true),
@@ -130,35 +222,59 @@ export class ConfiguredOpportunities implements Opportunities {
   }
 
   private configuredDetail(
-    vault: CatalogEntry,
+    vault: ListedEntry,
     signal?: AbortSignal,
   ): Promise<OpportunityDetail> {
     const id = configuredId(vault);
-    const cached = this.details.get(id);
+    const cached = !vault.earnVault && this.details.get(id);
     if (cached && cached.expires > Date.now()) return cached.promise;
     const promise = (async (): Promise<OpportunityDetail> => {
-      const metadata = await this.lookup(vault.chainId, vault.address, signal);
-      const chain = this.chain(vault.chainId);
+      const registered = vault.earnVault,
+        descriptor = registered?.descriptor ?? vault.displayDescriptor;
+      const metadata =
+        descriptor?.family === "erc4626"
+          ? null
+          : await this.lookup(vault.chainId, vault.address, signal);
+      const chain = this.chain(vault.chainId, !!registered);
       const underlying = metadata?.asset ?? vault.asset;
-      const asset =
-        vault.featured === true
+      const asset = descriptor
+        ? {
+            address: descriptor.asset.address,
+            symbol: descriptor.asset.symbol,
+            decimals: descriptor.asset.decimals,
+            name:
+              underlying?.address.toLowerCase() === descriptor.asset.address
+                ? underlying.name
+                : descriptor.asset.symbol,
+          }
+        : vault.featured === true
           ? underlying
           : nativeCatalogAsset(vault.chainId, vault.address, underlying);
       const rate =
         metadata?.netApy === undefined ? null : metadata.netApy * 100;
+      const name =
+        metadata?.name ??
+        vault.name ??
+        metadata?.symbol ??
+        vault.symbol ??
+        `${chain.name} vault ${vault.address.slice(0, 6)}…${vault.address.slice(-4)}`;
       return {
         id,
-        name:
-          metadata?.name ??
-          vault.name ??
-          metadata?.symbol ??
-          vault.symbol ??
-          `${chain.name} vault ${vault.address.slice(0, 6)}…${vault.address.slice(-4)}`,
+        name,
+        ...(registered
+          ? {
+              earnVault: { ...registered, name },
+              earnVaultAdmittedUntilMs: vault.earnVaultAdmittedUntilMs,
+            }
+          : {}),
         status: "LISTED",
         symbol: metadata?.symbol ?? vault.symbol,
         chainId: chain.id,
         chain,
-        protocol: { id: "morpho", name: "Morpho" },
+        protocol:
+          descriptor?.family === "erc4626"
+            ? { id: "erc4626", name: "ERC-4626" }
+            : { id: "morpho", name: "Morpho" },
         vaultAddress: vault.address,
         ...(vault.featured === true ? { featured: true } : {}),
         asset,
@@ -181,21 +297,36 @@ export class ConfiguredOpportunities implements Opportunities {
         campaigns: [],
       };
     })();
-    this.details.set(id, { expires: Date.now() + TTL_MS, promise });
+    if (!vault.earnVault)
+      this.details.set(id, { expires: Date.now() + TTL_MS, promise });
     return promise;
   }
 
   async getById(id: string): Promise<OpportunityDetail> {
     if (id.startsWith("configured:")) {
-      const vault = this.vaults.find((vault) => configuredId(vault) === id);
-      if (!vault) throw new NotFoundError({ name: "opportunity" }, id);
-      this.chain(vault.chainId);
+      const vault = (await this.entries()).find(
+        (vault) => configuredId(vault) === id,
+      );
+      if (!vault) {
+        const configured = this.vaults.find((row) => configuredId(row) === id);
+        if (configured) this.chain(configured.chainId);
+        throw new NotFoundError({ name: "opportunity" }, id);
+      }
+      this.chain(vault.chainId, !!vault.earnVault);
       if (
         vault.featured !== true &&
+        !vault.earnVault &&
         !nativeCatalogProfile(vault.chainId, vault.address)
       )
         throw new NotFoundError({ name: "opportunity" }, id);
       const detail = await this.configuredDetail(vault);
+      if (
+        vault.earnVault &&
+        !(await this.entries()).some(
+          (row) => row.earnVault && configuredId(row) === id,
+        )
+      )
+        throw new NotFoundError({ name: "opportunity" }, id);
       if (vault.featured !== true && !detail.asset)
         throw new NotFoundError({ name: "opportunity" }, id);
       return detail;

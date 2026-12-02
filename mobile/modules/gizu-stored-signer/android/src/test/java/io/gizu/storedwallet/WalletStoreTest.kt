@@ -45,6 +45,83 @@ class WalletStoreTest {
     )
 
   @Test
+  fun vaultGasReservationIsDurableImmutableAndBackupCovered() {
+    val row =
+      org.json.JSONObject(
+        checkNotNull(javaClass.getResourceAsStream("/vault-cycle-v3.json")).bufferedReader().use {
+          it.readText()
+        }
+      )
+    val file = File()
+    val keys = Keys()
+    val store = WalletStore(file, keys)
+    wallet().use { base ->
+      row
+        .put("walletGeneration", base.journalId)
+        .put(
+          "intentId",
+          "earn-v3:${base.journalId}:eip155:8453:0x1111111111111111111111111111111111111111:5",
+        )
+      WalletRecord(
+          base.id,
+          base.credential,
+          base.entropy.copyOf(),
+          verified = true,
+          journalId = base.journalId,
+          earnChain = 8453,
+          earnCycleIndex = 5,
+          earnCycles = org.json.JSONArray().put(row).toString(),
+        )
+        .use { store.create(it) }
+    }
+    val reserve =
+      """{"slotGasInputUsdcAtoms":"100","gasAsset":{"chainId":8453,"address":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","assetId":"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near","symbol":"USDC","decimals":6,"kind":"erc20","delivery":"erc20-transfer","feeRoute":"gasReserve8453"}}"""
+    val original = store.load()
+    original.use { wallet ->
+      val frozen = store.freezeEarnGasReserve(wallet, row.getString("intentId"), reserve)
+      assertEquals(frozen, store.freezeEarnGasReserve(wallet, row.getString("intentId"), reserve))
+      assertThrows(IllegalStateException::class.java) {
+        store.freezeEarnGasReserve(
+          wallet,
+          row.getString("intentId"),
+          reserve.replace("\"100\"", "\"101\""),
+        )
+      }
+      assertThrows(IllegalStateException::class.java) {
+        store.freezeEarnGasReserve(wallet, "other", reserve)
+      }
+      WalletStore(file, keys).load().use { reopened ->
+        assertNotEquals(wallet.earnCycles, reopened.earnCycles)
+        assertEquals(wallet.earnCycleIndex, reopened.earnCycleIndex)
+        val prf = ByteArray(32) { 7 }
+        BackupCodec.decrypt(BackupCodec.encrypt(reopened, prf), prf).use { restored ->
+          assertEquals(reopened.earnCycles, restored.earnCycles)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun stale_restore_cannot_reuse_cycle() {
+    val store = WalletStore(File(), Keys())
+    wallet().use { base ->
+      WalletRecord(
+          base.id,
+          base.credential,
+          base.entropy.copyOf(),
+          verified = true,
+          earnChain = 1,
+          earnCycleIndex = 78,
+          earnCycles = """[{"cycleIndex":2,"chainId":1}]""",
+          discoveryHighWater = 63,
+        )
+        .use { store.create(it) }
+    }
+    store.load().use { store.allocateEarnCycle(it, 1) }
+    store.load().use { assertEquals(79, it.earnCycleIndex) }
+  }
+
+  @Test
   fun distributionAllocationHonorsDiscoveryHighWaterAndDraftRetriesKeepPlan() {
     val store = WalletStore(File(), Keys())
     wallet().use {

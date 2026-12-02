@@ -1,4 +1,20 @@
 import {
+  providerAssetById,
+  type ConfiguredAsset,
+} from "./vault-provider-assets.ts";
+import { qualifiedGasAsset, type GasAsset } from "./vault-gas-asset.ts";
+import {
+  bindVaultSlotBudget,
+  payoutChildSuffix,
+  type PayoutSuballocation,
+} from "./distribution.ts";
+import { providerAsset } from "./vault-provider-assets.ts";
+import {
+  type EarnChainId,
+  type VaultRefV1,
+  canonicalJson,
+} from "../../domain/earn-vaults.ts";
+import {
   fundingChain,
   type FundingChainId,
 } from "../pimlico/funding-chains.ts";
@@ -41,6 +57,7 @@ import { ROBINHOOD_PROFILE } from "./robinhood-vault.ts";
 import { EarnRecoveryEnvelope } from "./recovery-envelope.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
+  requireVaultFeeRoute,
   qualifyAuroraFees,
   type AuroraFeeQualification,
 } from "./fee-policy.ts";
@@ -99,6 +116,8 @@ export interface CashoutProviders {
   confirm(quote: any, tx: string, amount: string): Promise<any>;
 }
 interface ConfidentialPayoutConfiguration {
+  gasAssets?: readonly GasAsset[];
+  providerAssets?: readonly ConfiguredAsset[];
   auroraApiKey?: string;
   fundingChainIds?: readonly FundingChainId[];
   baseRpcUrl?: string;
@@ -111,6 +130,8 @@ interface ConfidentialPayoutConfiguration {
   auroraFeeQualification?: AuroraFeeQualification;
 }
 interface PayoutDestination {
+  gas?: GasAsset;
+  payoutFeeRoute?: GasAsset["feeRoute"];
   purpose: "confidential-cashout" | "confidential-private-funding";
   chainId: 1 | FundingChainId | 4663;
   token: Address;
@@ -302,14 +323,18 @@ class ConfidentialPayoutGateway {
         return {
           referenceBlock: b.number.toString(),
           referenceHash: b.hash,
-          initialDestinationAtoms: (
-            await client.readContract({
-              address: destination.token,
-              abi: erc20Abi,
-              functionName: "balanceOf",
-              args: [recipient as Address],
-              blockNumber: b.number,
-            })
+          initialDestinationAtoms: (destination.gas?.kind === "native"
+            ? await client.getBalance({
+                address: recipient as Address,
+                blockNumber: b.number,
+              })
+            : await client.readContract({
+                address: destination.token,
+                abi: erc20Abi,
+                functionName: "balanceOf",
+                args: [recipient as Address],
+                blockNumber: b.number,
+              })
           ).toString(),
         };
       },
@@ -352,6 +377,65 @@ class ConfidentialPayoutGateway {
       throw Error("Changed balance");
     if (atoms(balance.available) < amount)
       throw Error("Insufficient authenticated private balance");
+    if (this.destination.purpose === "confidential-private-funding") {
+      const split = input.vaultBinding
+        ? input.allocation?.suballocation
+        : undefined;
+      const suffix = payoutChildSuffix(split);
+      const parent = suffix
+        ? String(input.operationId).slice(0, -suffix.length)
+        : input.operationId;
+      if (suffix && !String(input.operationId).endsWith(suffix))
+        throw Error("Changed private child operation");
+      await this.coordination.bind(
+        "earn-private-slot-mode",
+        [C.toLowerCase(), parent],
+        split
+          ? {
+              budget: split.distributionBudgetAtoms,
+              gas: split.slotGasInputUsdcAtoms,
+            }
+          : "unsplit",
+        253402300799000,
+      );
+    }
+    if (input.vaultBinding && input.allocation) {
+      await bindVaultSlotBudget(
+        this.coordination,
+        {
+          ...input.allocation,
+          confidentialAccount: C,
+          recipient: input.recipient,
+          vault: input.vaultBinding,
+        },
+        input.allocation.suballocation,
+      );
+      const suffix = payoutChildSuffix(input.allocation.suballocation);
+      const childId = String(input.operationId);
+      const root = suffix ? childId.slice(0, -suffix.length) : childId;
+      if (suffix && !childId.endsWith(suffix))
+        throw Error("Changed gas suballocation operation");
+      const split = input.allocation.suballocation;
+      await this.coordination.bind(
+        "earn-v3-private-slot",
+        { source: C.toLowerCase(), child: root },
+        {
+          vault: input.vaultBinding,
+          recipient: input.recipient.toLowerCase(),
+          journeyId: input.allocation.journeyId,
+          cycleIndex: input.allocation.cycleIndex,
+          leg: input.allocation.leg,
+          distribution: input.allocation.distribution,
+          mode: split
+            ? {
+                budget: split.distributionBudgetAtoms,
+                gas: split.slotGasInputUsdcAtoms,
+              }
+            : "unsplit",
+        },
+        253402300799000,
+      );
+    }
     const request = {
       dry: false,
       swapType: "EXACT_INPUT",
@@ -374,9 +458,9 @@ class ConfidentialPayoutGateway {
       this.config.auroraFeeQualification
         ? qualifyAuroraFees(
             this.config.auroraFeeQualification,
-            this.destination.chainId === 1
-              ? "payoutEthereum"
-              : "payoutRobinhood",
+            this.destination.gas?.feeRoute ??
+              this.destination.payoutFeeRoute ??
+              providerAsset(this.destination.chainId).payoutFeeRoute,
             echo,
           )
         : undefined;
@@ -439,7 +523,7 @@ class ConfidentialPayoutGateway {
       !response.signature ||
       q.amountIn !== input.amountAtoms ||
       atoms(q.minAmountOut) <= 0n ||
-      atoms(q.minAmountOut) > amount ||
+      (!input.vaultBinding && atoms(q.minAmountOut) > amount) ||
       atoms(q.amountOut) < atoms(q.minAmountOut) ||
       !Number.isFinite(Date.parse(q.deadline)) ||
       Date.parse(q.deadline) <= this.now()
@@ -484,6 +568,14 @@ class ConfidentialPayoutGateway {
       );
     }
     const prepared = {
+      ...(input.vaultBinding
+        ? {
+            vaultBinding: input.vaultBinding,
+            version: 3,
+            profileChainId: this.destination.chainId,
+            allocation: input.allocation,
+          }
+        : {}),
       ...(input.version === 2
         ? { version: 2, profileChainId: this.destination.chainId }
         : {}),
@@ -665,7 +757,8 @@ class ConfidentialPayoutGateway {
           anchor.operationId === `${group.plan.proposal.operationId}_${i}`,
       );
       this.groupMember(group, anchor, oldIndex);
-      if (anchor.initialDestinationAtoms !== "0") throw Error("Changed receiving anchor");
+      if (anchor.initialDestinationAtoms !== "0")
+        throw Error("Changed receiving anchor");
     }
     if (!admitted && !anchor?.cashoutGroup)
       throw Error("Saved v2 group anchor required");
@@ -684,7 +777,11 @@ class ConfidentialPayoutGateway {
         group,
         // Any sealed member proves prior group admission. Only this receiver's
         // own seal can reuse its zero/reference; a new slot reads its own chain state.
-        anchor: anchor && same(anchor.destinationRecipient, group.recipients[child.slot]) ? anchor : undefined,
+        anchor:
+          anchor &&
+          same(anchor.destinationRecipient, group.recipients[child.slot])
+            ? anchor
+            : undefined,
       },
     );
   }
@@ -1030,8 +1127,14 @@ class ConfidentialPayoutGateway {
   }
   /** Open the existing private-funding seal and validate the saved signed bytes only. */
   async restoreEarnGroupMember(
-    member: { operationId: string; leg: string; recipient: string },
+    member: {
+      operationId: string;
+      leg: string;
+      recipient: string;
+      suballocation?: PayoutSuballocation;
+    },
     saved: { recoveryEnvelope: string; revision: number; submittedIntent: any },
+    version3 = false,
   ) {
     if (
       this.destination.purpose !== "confidential-private-funding" ||
@@ -1042,7 +1145,9 @@ class ConfidentialPayoutGateway {
       this.envelope.open(this.destination.purpose, saved.recoveryEnvelope),
     );
     if (
-      q.operationId !== `${member.operationId}_${member.leg.slice(7)}` ||
+      (q.version === 3) !== version3 ||
+      q.operationId !==
+        `${member.operationId}_${member.leg.slice(7)}${payoutChildSuffix(member.suballocation)}` ||
       q.destinationChainId !== this.destination.chainId ||
       !same(q.destinationToken, this.destination.token) ||
       !same(q.destinationRecipient, member.recipient) ||
@@ -1257,37 +1362,165 @@ export class ConfidentialCashoutGateway extends ConfidentialPayoutGateway {
 /** Private Earn funding pays the exact native-selected recipient on a pinned Earn profile. */
 export class ConfidentialPrivateFundingGateway extends ConfidentialPayoutGateway {
   private readonly ethereum: ConfidentialPayoutGateway;
+  private readonly vaultDomains = new Map<string, ConfidentialPayoutGateway>();
+  private vaultDomain(
+    chain: EarnChainId,
+    gas?: GasAsset,
+    registeredAssetId?: string,
+  ): ConfidentialPayoutGateway {
+    const key =
+      chain + ":" + (gas?.assetId ?? registeredAssetId ?? "underlying");
+    const existing = this.vaultDomains.get(key);
+    if (existing) return existing;
+    if (
+      chain === 1 &&
+      !gas &&
+      (!registeredAssetId || registeredAssetId === providerAsset(1).assetId)
+    )
+      return this.ethereum;
+    const route = registeredAssetId
+      ? providerAssetById(registeredAssetId, this.vaultConfig.providerAssets)
+      : providerAsset(chain);
+    if (!route || route.chainId !== chain)
+      throw Error("Unqualified payout destination");
+    const urls: Record<number, string | undefined> = {
+      4663: this.vaultConfig.robinhoodRpcUrl,
+      8453: this.vaultConfig.baseRpcUrl,
+      42161: this.vaultConfig.arbitrumRpcUrl,
+      43114: this.vaultConfig.avalancheRpcUrl,
+    };
+    const fixed =
+      chain === 4663
+        ? "https://rpc.mainnet.chain.robinhood.com"
+        : chain === 1
+          ? (this.vaultConfig.ethereumRpcUrl ??
+            "https://ethereum-rpc.publicnode.com")
+          : fundingChain(chain).rpcUrl;
+    const domain = new ConfidentialPayoutGateway(
+      this.vaultConfig,
+      {
+        purpose: "confidential-private-funding",
+        chainId: chain,
+        token: gas?.address ?? route.token,
+        assetId: gas?.assetId ?? route.assetId,
+        gas,
+        payoutFeeRoute: route.payoutFeeRoute,
+        rpcUrl: urls[chain] ?? fixed,
+      },
+      this.vaultProviders,
+      this.vaultNow,
+    );
+    this.vaultDomains.set(key, domain);
+    return domain;
+  }
+  async prepareVault(
+    chain: EarnChainId,
+    vaultBinding: VaultRefV1,
+    input: {
+      operationId: string;
+      registeredAssetId?: string;
+      amountAtoms: string;
+      recipient: string;
+      signedData: unknown;
+      allocation: {
+        cycleIndex: number;
+        journeyId: string;
+        distribution: unknown;
+        leg: string;
+        suballocation?: PayoutSuballocation;
+      };
+    },
+  ) {
+    const gas =
+      input.allocation.suballocation?.purpose === "gas-reserve"
+        ? qualifiedGasAsset(this.vaultConfig.gasAssets, chain)
+        : undefined;
+    requireVaultFeeRoute(
+      this.vaultConfig.auroraFeeQualification,
+      gas?.feeRoute ??
+        (input.registeredAssetId
+          ? providerAssetById(
+              input.registeredAssetId,
+              this.vaultConfig.providerAssets,
+            )!.payoutFeeRoute
+          : providerAsset(chain).payoutFeeRoute),
+    );
+    return this.vaultDomain(chain, gas, input.registeredAssetId).prepare({
+      ...input,
+      vaultBinding,
+    });
+  }
+  async restoreVaultMember(
+    chain: EarnChainId,
+    vault: VaultRefV1,
+    member: Parameters<ConfidentialPayoutGateway["restoreEarnGroupMember"]>[0],
+    saved: Parameters<ConfidentialPayoutGateway["restoreEarnGroupMember"]>[1],
+    group: {
+      journeyId: string;
+      cycleIndex: number;
+      distribution: unknown;
+      registeredAssetId?: string;
+    },
+  ) {
+    const gas =
+      member.suballocation?.purpose === "gas-reserve"
+        ? qualifiedGasAsset(this.vaultConfig.gasAssets, chain)
+        : undefined;
+    const child = await this.vaultDomain(
+      chain,
+      gas,
+      group.registeredAssetId,
+    ).restoreEarnGroupMember(member, saved, true);
+    if (
+      child.version !== 3 ||
+      canonicalJson(child.vaultBinding) !== canonicalJson(vault) ||
+      canonicalJson(child.allocation) !==
+        canonicalJson({
+          journeyId: group.journeyId,
+          cycleIndex: group.cycleIndex,
+          leg: member.leg,
+          ...(member.suballocation
+            ? { suballocation: member.suballocation }
+            : {}),
+          distribution: group.distribution,
+        })
+    )
+      throw Error("Changed private vault group");
+    return child;
+  }
   private readonly profileEnvelope: EarnRecoveryEnvelope;
   constructor(
-    config: ConfidentialPayoutConfiguration,
-    providers?: CashoutProviders,
-    now = Date.now,
+    private readonly vaultConfig: ConfidentialPayoutConfiguration,
+    private readonly vaultProviders?: CashoutProviders,
+    private readonly vaultNow = Date.now,
   ) {
     super(
-      config,
+      vaultConfig,
       {
         purpose: "confidential-private-funding",
         chainId: 4663,
         token: ROBINHOOD_PROFILE.token,
         assetId: robinhoodUsdgAssetId,
         rpcUrl:
-          config.robinhoodRpcUrl ?? "https://rpc.mainnet.chain.robinhood.com",
+          vaultConfig.robinhoodRpcUrl ??
+          "https://rpc.mainnet.chain.robinhood.com",
       },
-      providers,
-      now,
+      vaultProviders,
+      vaultNow,
     );
-    this.profileEnvelope = new EarnRecoveryEnvelope(config.recoveryKey);
+    this.profileEnvelope = new EarnRecoveryEnvelope(vaultConfig.recoveryKey);
     this.ethereum = new ConfidentialPayoutGateway(
-      config,
+      vaultConfig,
       {
         purpose: "confidential-private-funding",
         chainId: 1,
         token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
         assetId: ethereumUsdcAssetId,
-        rpcUrl: config.ethereumRpcUrl ?? "https://ethereum-rpc.publicnode.com",
+        rpcUrl:
+          vaultConfig.ethereumRpcUrl ?? "https://ethereum-rpc.publicnode.com",
       },
-      providers,
-      now,
+      vaultProviders,
+      vaultNow,
     );
   }
   override async prepare(input: any, receiptOnly = false): Promise<any> {

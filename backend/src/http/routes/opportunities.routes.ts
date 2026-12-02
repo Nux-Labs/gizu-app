@@ -2,7 +2,10 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import { z } from "zod";
 import { supportedProtocolIds } from "../../domain/protocol.ts";
-import { defaultCatalogChains, type CatalogChain } from "../../domain/catalog.ts";
+import {
+  defaultCatalogChains,
+  type CatalogChain,
+} from "../../domain/catalog.ts";
 import type { OpportunitiesController } from "../controllers/opportunities.controller.ts";
 
 export const ListOpportunitiesQuerySchema = z.object({
@@ -17,7 +20,9 @@ export const ListOpportunitiesQuerySchema = z.object({
     .optional(),
 });
 
-export type ListOpportunitiesQuery = z.infer<typeof ListOpportunitiesQuerySchema>;
+export type ListOpportunitiesQuery = z.infer<
+  typeof ListOpportunitiesQuerySchema
+>;
 
 export const ProtocolParamsSchema = z.object({
   protocolId: z.enum(supportedProtocolIds),
@@ -43,10 +48,13 @@ export type TvlRecordsQuery = z.infer<typeof TvlRecordsQuerySchema>;
 export function registerOpportunityRoutes(
   app: FastifyInstance,
   controller: OpportunitiesController,
-  chains: CatalogChain[] = defaultCatalogChains,
+  chains:
+    CatalogChain[] | (() => Promise<CatalogChain[]>) = defaultCatalogChains,
 ) {
   const server = app.withTypeProvider<ZodTypeProvider>();
-  server.get("/v1/chains", async () => ({ list: chains }));
+  server.get("/v1/chains", async () => ({
+    list: typeof chains === "function" ? await chains() : chains,
+  }));
   server.get("/v1/protocols", controller.protocols);
   server.get(
     "/v1/opportunities",

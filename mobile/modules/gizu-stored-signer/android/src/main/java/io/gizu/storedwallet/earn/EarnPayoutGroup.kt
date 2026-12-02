@@ -62,19 +62,26 @@ internal fun earnPayoutGroup(review: JSONObject): JSONObject {
     .put("members", JSONArray(members))
 }
 
-internal fun earnPayoutGroupChildren(group: JSONObject, rows: List<JSONObject>): List<JSONObject?> =
+internal fun earnPayoutGroupChildren(
+  group: JSONObject,
+  rows: List<JSONObject>,
+  chainId: Int = 4663,
+  vault: JSONObject? = null,
+): List<JSONObject?> =
   group.getJSONArray("members").objects().map { member ->
     rows
       .singleOrNull { row ->
         val p = row.getJSONObject("proposal")
-        p.getString("operationId") == member.getString("operationId") &&
+        (if (vault != null) nativeJsonEqual(row.optJSONObject("vaultScope")?.opt("vaultRef"), vault)
+        else !row.has("vaultScope")) &&
+          p.getString("operationId") == member.getString("operationId") &&
           p.getString("leg") == member.getString("leg") &&
           p.optInt("cycleIndex", 0) == group.getInt("cycleIndex")
       }
       ?.also { row ->
         val p = row.getJSONObject("proposal")
         check(
-          p.getInt("profileChainId") == 4663 &&
+          p.getInt("profileChainId") == chainId &&
             p.getString("expectedRecipient").equals(member.getString("recipient"), true)
         )
         check(nativeJsonEqual(p.getJSONObject("distribution"), group.getJSONObject("distribution")))
@@ -137,6 +144,7 @@ internal class EarnPayoutGroupGateway(
   private val now: () -> Long = System::currentTimeMillis,
   private val persistCandidates: suspend (JSONObject) -> Unit = {},
   private val beforeCandidatePost: suspend () -> Unit = {},
+  private val chainPolicy: GroupReceiptChainPolicy = GroupReceiptChainPolicy.ROBINHOOD_CANONICAL,
 ) {
   suspend fun status(
     group: JSONObject,
@@ -240,16 +248,15 @@ internal class EarnPayoutGroupGateway(
             val q = prepared.optJSONObject("quote") ?: prepared
             val p = row.getJSONObject("proposal")
             check(
-              q.getInt("destinationChainId") == 4663 &&
-                q.getString("destinationToken").equals(HOOD_EARN_USDG, true) &&
+              q.getInt("destinationChainId") == chainPolicy.chainId &&
+                q.getString("destinationToken").equals(chainPolicy.token, true) &&
                 q.getString("destinationRecipient")
                   .equals(p.getString("expectedRecipient"), true) &&
                 q.getString("minimumDestinationAtoms") == p.getString("minimumDestinationAtoms")
             )
             val anchor =
               q.getString("referenceBlock") + ":" + earnHash(q.getString("referenceHash"))
-            if (anchors.putIfAbsent(anchor, q) == null)
-              groupReceiptReference(rpc, q, GroupReceiptChainPolicy.ROBINHOOD_CANONICAL)
+            if (anchors.putIfAbsent(anchor, q) == null) groupReceiptReference(rpc, q, chainPolicy)
             q
           }
           .let { quotes ->
@@ -323,14 +330,7 @@ internal class EarnPayoutGroupGateway(
                 .toString(),
             )
             .put("complete", true)
-        } else
-          scanCashoutGroupReceipts(
-            rpc,
-            references[slot],
-            previous,
-            topic,
-            GroupReceiptChainPolicy.ROBINHOOD_CANONICAL,
-          )
+        } else scanCashoutGroupReceipts(rpc, references[slot], previous, topic, chainPolicy)
       )
     }
     // A saved route may be old: sufficient canonical delivery can occur in the first page.
@@ -352,7 +352,7 @@ internal class EarnPayoutGroupGateway(
             references[slot],
             hashes.getString(it),
             topic,
-            GroupReceiptChainPolicy.ROBINHOOD_CANONICAL,
+            chainPolicy,
           )
         }
       for (event in confirmed) check(
@@ -457,7 +457,7 @@ internal class EarnPayoutGroupGateway(
               references[slot],
               hashes.getString(it),
               topic,
-              GroupReceiptChainPolicy.ROBINHOOD_CANONICAL,
+              chainPolicy,
             )
           }
         val reported = proof.getJSONArray("receipts").objects()
@@ -483,11 +483,7 @@ internal class EarnPayoutGroupGateway(
     if (result.getString("status") == "paid") {
       requireEarnGroupFixedReceipts(rows, result)
       // Later saved source anchors must remain canonical too, including during the backend POST.
-      for (anchor in anchors.values) groupReceiptReference(
-        rpc,
-        anchor,
-        GroupReceiptChainPolicy.ROBINHOOD_CANONICAL,
-      )
+      for (anchor in anchors.values) groupReceiptReference(rpc, anchor, chainPolicy)
     }
     return carry(result.put("groupScan", scans).put("candidateFrozen", true))
   }

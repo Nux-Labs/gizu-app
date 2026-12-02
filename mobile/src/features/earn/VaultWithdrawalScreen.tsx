@@ -7,7 +7,7 @@ import { Button } from "@/components/atoms/Button";
 import { Surface } from "@/components/molecules/Surface";
 import { BackAction } from "@/navigation/BackAction";
 import type { RootStackParamList } from "@/navigation/types";
-import { earnProfiles } from "@/domain/earn/types";
+import { earnProfiles, type EarnProfileId } from "@/domain/earn/types";
 import { portfolioVaultPosition } from "@/domain/wallet/portfolioValue";
 import { formatUsdc } from "@/domain/wallet/amounts";
 import { PrivateBalanceRefresh } from "@/features/wallet/PrivateBalanceRefresh";
@@ -22,25 +22,36 @@ export function VaultWithdrawalScreen(
   props: NativeStackScreenProps<RootStackParamList, "VaultWithdrawal">,
 ) {
   const earn = useEarn();
-  return props.route.params.profileId === "robinhood-usdg" &&
+  if (props.route.params.vault)
+    return (
+      <RequestedVaultWithdrawalScreen
+        key={props.route.params.vault.vault.vaultId}
+        {...props}
+        renderSavedWithdrawal={() => null}
+      />
+    );
+  const { profileId, historyOnly } = props.route.params;
+  const saved = () => (
+    <SavedVaultWithdrawalScreen profileId={profileId} historyOnly={historyOnly} />
+  );
+  return profileId === "robinhood-usdg" &&
     !props.route.params.historyOnly &&
     earn.robinhood.withdrawalBalances ? (
-    <RequestedVaultWithdrawalScreen
-      {...props}
-      renderSavedWithdrawal={() => <SavedVaultWithdrawalScreen {...props} />}
-    />
+    <RequestedVaultWithdrawalScreen {...props} renderSavedWithdrawal={saved} />
   ) : (
-    <SavedVaultWithdrawalScreen {...props} />
+    saved()
   );
 }
 function SavedVaultWithdrawalScreen({
-  route,
-}: NativeStackScreenProps<RootStackParamList, "VaultWithdrawal">) {
-  const profileId = route.params.profileId;
+  profileId,
+  historyOnly = false,
+}: {
+  profileId: EarnProfileId;
+  historyOnly?: boolean;
+}) {
   const profile = earnProfiles[profileId];
   const portfolio = useMainnetWallet();
   const earn = useEarn();
-  const historyOnly = route.params.historyOnly === true;
   const v = useVaultPosition(profileId, historyOnly);
   const refreshAfterAction = portfolio.refreshAfterAction;
   useEffect(() => {

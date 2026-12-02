@@ -19,6 +19,8 @@ import { parseDepositSnapshot } from "@/domain/earn/depositJourney";
 import { hoodIntent } from "../../support/robinhoodEarn";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
 import { deferred } from "../../support/renderApp";
+import { gasVaultDepositSnapshot, vaultDepositSnapshot } from "../../support/vaultDeposit";
+import type { RegisteredEarnVault, EarnChainId } from "@/domain/earn/vaults";
 type TestRoutes = RootStackParamList & { Deposit: undefined; Other: undefined };
 const Stack = createNativeStackNavigator<TestRoutes>();
 function SharedBalance() {
@@ -31,6 +33,165 @@ function ready(): DepositSnapshot {
   raw.review.expiresAtMs = Date.now() + 45000;
   return raw as DepositSnapshot;
 }
+
+test.each([1, 143, 4663, 8453, 42161, 43114] as EarnChainId[])(
+  "registered USDT on %s reuses deposit review with separate gas units",
+  async (chain) => {
+    const raw = vaultDepositSnapshot(chain);
+    raw.review.quotedAtMs = Date.now();
+    raw.review.expiresAtMs = Date.now() + 45000;
+    const target = { vault: raw.vault, descriptor: raw.descriptor, name: "Configured USDT" };
+    const saved = parseDepositSnapshot(raw, { walletId: raw.walletId });
+    const h = setup(
+      { prepare: jest.fn().mockResolvedValue(saved) },
+      undefined,
+      "19990574",
+      "0",
+      undefined,
+      target,
+    );
+    expect(await screen.findByText("Configured USDT")).toBeVisible();
+    await userEvent.type(await screen.findByPlaceholderText("0.00"), "3");
+    await userEvent.press(screen.getByRole("button", { name: "Review deposit" }));
+    expect(await screen.findByRole("button", { name: "Confirm deposit" })).toBeVisible();
+    expect(screen.getByText("At least 2.73 USDT invested")).toBeVisible();
+    expect(screen.getByText(`Vault gas cap: 0.002 ${raw.gasAsset.symbol}`)).toBeVisible();
+    expect(h.service.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ walletId: raw.walletId }),
+      target,
+      "3000000",
+      undefined,
+    );
+  },
+);
+
+test("automatic gas is included in the existing review without a separate funding step", async () => {
+  const raw = gasVaultDepositSnapshot();
+  raw.review.quotedAtMs = Date.now();
+  raw.review.expiresAtMs = Date.now() + 45000;
+  const target = { vault: raw.vault, descriptor: raw.descriptor, name: "Configured USDT" };
+  const saved = parseDepositSnapshot(raw, { walletId: raw.walletId });
+  const h = setup(
+    { prepare: jest.fn().mockResolvedValue(saved) },
+    undefined,
+    "19990574",
+    "0",
+    undefined,
+    target,
+  );
+  await userEvent.type(await screen.findByPlaceholderText("0.00"), "3");
+  await userEvent.press(screen.getByRole("button", { name: "Review deposit" }));
+  expect(
+    await screen.findByText("Automatic gas funding: 0.02 USDC for at least 0.004 ETH"),
+  ).toBeVisible();
+  expect(screen.getAllByRole("button", { name: "Confirm deposit" })).toHaveLength(1);
+  expect(h.service.confirm).not.toHaveBeenCalled();
+});
+
+test("descriptor refresh preserves the same reviewed deposit without another approval step", async () => {
+  const raw = vaultDepositSnapshot();
+  raw.review.quotedAtMs = Date.now();
+  raw.review.expiresAtMs = Date.now() + 45000;
+  const target = { vault: raw.vault, descriptor: raw.descriptor, name: "Configured USDT" };
+  const h = setup(
+    { prepare: jest.fn().mockResolvedValue(parseDepositSnapshot(raw, { walletId: raw.walletId })) },
+    undefined,
+    "19990574",
+    "0",
+    undefined,
+    target,
+  );
+  await userEvent.type(await screen.findByPlaceholderText("0.00"), "3");
+  await userEvent.press(screen.getByRole("button", { name: "Review deposit" }));
+  await screen.findByRole("button", { name: "Confirm deposit" });
+  h.refreshRegistered();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Confirm deposit" })).toBeVisible(),
+  );
+  expect(h.service.cancel).not.toHaveBeenCalled();
+});
+
+test("a saved registered deposit can be read after new-start admission is disabled", async () => {
+  const raw = vaultDepositSnapshot();
+  const saved = parseDepositSnapshot(
+    { ...raw, phase: "paused", pauseReason: "providerUnavailable" },
+    { walletId: raw.walletId },
+  );
+  const target = { vault: raw.vault, descriptor: raw.descriptor, name: "Saved USDT" };
+  const h = setup(
+    {
+      available: jest.fn().mockResolvedValue(false),
+      readable: jest.fn().mockResolvedValue(true),
+      status: jest.fn().mockResolvedValue(saved),
+    },
+    saved.journeyId,
+    "19990574",
+    "0",
+    undefined,
+    target,
+  );
+  expect(await screen.findByText("Deposit paused")).toBeVisible();
+  expect(h.service.status).toHaveBeenCalledWith(
+    expect.objectContaining({ walletId: raw.walletId }),
+    saved.journeyId,
+  );
+  expect(h.service.prepare).not.toHaveBeenCalled();
+});
+
+test("a saved position opens its pending deposit without looking up the current catalog", async () => {
+  const raw = vaultDepositSnapshot();
+  const saved = parseDepositSnapshot(
+    { ...raw, phase: "paused", pauseReason: "providerUnavailable" },
+    { walletId: raw.walletId },
+  );
+  const target = { vault: raw.vault, descriptor: raw.descriptor, name: "Saved USDT" };
+  const h = setup(
+    {
+      available: jest.fn().mockResolvedValue(false),
+      readable: jest.fn().mockResolvedValue(true),
+      status: jest.fn().mockResolvedValue(saved),
+    },
+    undefined,
+    "19990574",
+    "0",
+    undefined,
+    target,
+    [
+      {
+        earnContractVersion: 3,
+        profileId: raw.vault.vaultId,
+        vault: raw.vault,
+        descriptor: raw.descriptor,
+        walletGeneration: "generation",
+        intentId: raw.intentId,
+        cycleIndex: 1,
+        activity: "pending",
+        recoveryRequired: false,
+      },
+    ],
+  );
+  act(() => h.navigation.navigate("VaultPosition", { vault: target }));
+  await userEvent.press(await screen.findByRole("button", { name: "Continue saved deposit" }));
+  expect(await screen.findByText("Deposit paused")).toBeVisible();
+  expect(h.service.status).toHaveBeenCalledWith(expect.anything(), "intent:" + raw.intentId);
+  expect(h.service.prepare).not.toHaveBeenCalled();
+});
+
+test("an older status reply cannot lower the revision used to revoke the current deposit", async () => {
+  const newer = { ...ready(), phase: "funding" as const, revision: 5 };
+  const h = setup({
+    pending: jest.fn().mockResolvedValue(newer),
+    status: jest.fn().mockResolvedValue({ ...newer, revision: 4 }),
+  });
+  await waitFor(() => expect(h.service.status).toHaveBeenCalled(), { timeout: 4500 });
+  const callbacks = jest
+    .mocked(AppState.addEventListener)
+    .mock.calls.map(([, callback]) => callback);
+  act(() => callbacks.forEach((callback) => callback("background")));
+  await waitFor(() =>
+    expect(h.service.cancel).toHaveBeenCalledWith(expect.anything(), newer.journeyId, 5),
+  );
+});
 
 test("pooled Earn review shows its funding networks and one combined private amount", async () => {
   const raw = pooledDistributionDepositSnapshot();
@@ -68,6 +229,8 @@ function setup(
   publicAtoms = "19990574",
   privateAtoms = "0",
   portfolioOverride?: import("@/features/wallet/MainnetWalletProvider").MainnetPortfolioService,
+  registered?: RegisteredEarnVault,
+  registeredRows: import("@/domain/earn/investmentPositions").RegisteredEarnInvestmentPosition[] = [],
 ) {
   const snapshot = ready();
   const service = {
@@ -116,6 +279,7 @@ function setup(
       service={portfolio}
     >
       <EarnProvider
+        investmentPositions={{ list: async () => [], listRegistered: async () => registeredRows }}
         depositJourney={service}
         service={{
           load: jest.fn().mockResolvedValue({ status: "absent" }),
@@ -126,7 +290,13 @@ function setup(
         <NavigationContainer ref={navigation}>
           <Stack.Navigator screenOptions={{ headerShown: false }}>
             <Stack.Screen name="Deposit">
-              {() => <DepositJourneyScreen profileId="robinhood-usdg" savedJourneyId={id} />}
+              {() =>
+                registered ? (
+                  <DepositJourneyScreen vault={registered} savedJourneyId={id} />
+                ) : (
+                  <DepositJourneyScreen profileId="robinhood-usdg" savedJourneyId={id} />
+                )
+              }
             </Stack.Screen>
             <Stack.Screen name="Other" component={SharedBalance} />
             <Stack.Screen name="VaultPosition" component={VaultPositionScreen} />
@@ -143,6 +313,15 @@ function setup(
     navigation,
     portfolio,
     switchWallet: (walletId: string) => result.rerender(app(walletId)),
+    refreshRegistered: () => {
+      if (registered)
+        registered = {
+          ...registered,
+          vault: { ...registered.vault },
+          descriptor: { ...registered.descriptor },
+        };
+      result.rerender(app(hoodIntent.walletId));
+    },
     ...result,
   };
 }

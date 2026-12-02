@@ -41,7 +41,7 @@ export function useOpportunityDetail(id: string) {
             cache = new Map();
             caches.set(service, cache);
           }
-          if (!hit) {
+          if (!hit && !opportunity.earnVault) {
             if (cache.size >= 128) cache.delete(cache.keys().next().value!);
             cache.set(id, { expires: Date.now() + 60_000, vault: opportunity });
           }

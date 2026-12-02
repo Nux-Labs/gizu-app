@@ -143,6 +143,23 @@ internal class NativeEarnQuoteGateway(
     )
   private val routeAddresses = setOf("token", "confidentialAccount", "refundOwner", "recipient")
 
+  private suspend fun scopedSource(
+    scope: JSONObject,
+    request: JSONObject,
+    profile: Int,
+  ): Pair<String, JSONObject> {
+    val body = JSONObject(scope.toString()).put("quote", request)
+    val text =
+      NativeRpcTransport(EARN_NATIVE_BACKEND.removeSuffix("/native") + "/v3/source-quote")
+        .post(body.toString())
+    val envelope = JSONObject(text)
+    for (field in scope.keys()) check(nativeJsonEqual(envelope.get(field), scope.get(field)))
+    check(envelope.getInt("profileChainId") == profile)
+    val quote = envelope.getJSONObject("quote")
+    check(quote.getString("settlementQuoteEnvelope").isNotBlank())
+    return text to quote
+  }
+
   suspend fun create(
     chain: Int,
     operationId: String,
@@ -153,11 +170,12 @@ internal class NativeEarnQuoteGateway(
     returning: Boolean,
     returnAsset: String = "usdc",
     sourceChainId: Int = 143,
+    sourceScope: JSONObject? = null,
   ): Map<String, Any> {
     val funding = fundingNetwork(sourceChainId)
     check(!returning || sourceChainId == 143)
     check(
-      chain in setOf(1, 4663) &&
+      (chain in setOf(1, 4663) || sourceScope != null && !returning) &&
         returnAsset in setOf("usdc", "native") &&
         (chain == 1 || returnAsset == "usdc")
     )
@@ -177,7 +195,13 @@ internal class NativeEarnQuoteGateway(
     if (!returning && sourceChainId != 143) body.put("sourceChainId", sourceChainId)
     val saved = quotes?.get(operationId, revision)
     val response =
-      if (saved != null) {
+      if (sourceScope != null) {
+        check(!returning && sourceScope.getInt("sourceAccountIndex") == 1)
+        body.remove("profileChainId")
+        body.put("sourceChainId", sourceChainId)
+        saved?.let { body.put("recoveryEnvelope", it.getString("recoveryEnvelope")) }
+        scopedSource(sourceScope, body, chain).second
+      } else if (saved != null) {
         val expectedChain = if (returning) chain else sourceChainId
         val expectedToken =
           if (!returning) funding.token
@@ -235,7 +259,8 @@ internal class NativeEarnQuoteGateway(
         else if (chain == 4663) EARN_HOOD_ASSET
         else if (returnAsset == "native") ETH_NATIVE_ORIGIN_ASSET else ETH_USDC_ORIGIN_ASSET
     )
-    quotes?.save(response) // A failed durable commit must never release a public quote.
+    if (sourceScope == null || saved == null)
+      quotes?.save(response) // A failed durable commit must never release a public quote.
     val result =
       mutableMapOf<String, Any>(
         "operationId" to operationId,
@@ -258,7 +283,10 @@ internal class NativeEarnQuoteGateway(
     return result
   }
 
-  suspend fun binding(proposal: JSONObject): NativeEarnRouteProof? {
+  suspend fun binding(
+    proposal: JSONObject,
+    sourceScope: JSONObject? = null,
+  ): NativeEarnRouteProof? {
     val proposal = JSONObject(proposal.toString())
     val kind = proposal.getString("kind")
     if (kind !in setOf("sourceFunding", "hoodTokenReturn", "returnUsdc", "returnEth")) return null
@@ -278,8 +306,27 @@ internal class NativeEarnQuoteGateway(
       }
       request.put("recoveryEnvelope", saved.getString("recoveryEnvelope"))
     }
-    val text = post("quote-binding", request.toString())
-    val response = JSONObject(text)
+    val text: String
+    val response: JSONObject
+    if (sourceScope == null) {
+      text = post("quote-binding", request.toString())
+      response = JSONObject(text)
+    } else {
+      check(kind == "sourceFunding" && proposal.getInt("sourceAccountIndex") == 1)
+      val source =
+        JSONObject()
+          .put("operationId", proposal.get("operationId"))
+          .put("revision", proposal.get("revision"))
+          .put("sourceChainId", proposal.get("chainId"))
+          .put("sourceOwner", proposal.get("refundOwner"))
+          .put("confidentialAccount", proposal.get("confidentialAccount"))
+          .put("amountAtoms", proposal.get("amountAtoms"))
+          .put("settlementMode", "balance-delta-v1")
+      saved?.let { source.put("recoveryEnvelope", it.getString("recoveryEnvelope")) }
+      val recovered = scopedSource(sourceScope, source, proposal.getInt("profileChainId"))
+      text = recovered.first
+      response = recovered.second
+    }
     val feePolicy =
       nativeEarnFeePolicy(
         response,
@@ -330,12 +377,14 @@ internal class NativeEarnQuoteGateway(
         hashBody(text),
         feePolicy,
       )
-    quotes?.save(response)
+    if (sourceScope == null || saved == null) quotes?.save(response)
     return NativeEarnRouteProof(
       binding,
       minimum,
       origin,
-      response.optString("recoveryEnvelope").takeIf { it.isNotEmpty() },
+      response
+        .optString(if (sourceScope == null) "recoveryEnvelope" else "settlementQuoteEnvelope")
+        .takeIf { it.isNotEmpty() },
       response.optString("maximumCreditAtoms").takeIf { it.isNotEmpty() },
     )
   }
@@ -452,7 +501,9 @@ internal class EarnSponsoredStateLoader(
     return result
   }
 
-  suspend fun load(p: JSONObject): NativeSponsoredState {
+  suspend fun load(p: JSONObject): NativeSponsoredState = loadAt(p, null)
+
+  suspend fun loadAt(p: JSONObject, canonicalHash: String?): NativeSponsoredState {
     val chain = p.getLong("chainId")
     if (chain == 43114L) return permitSponsoredState(loadPermit(p))
     check(
@@ -462,7 +513,13 @@ internal class EarnSponsoredStateLoader(
     val owner = p.getString("expectedFrom")
     val token = if (chain == 4663L) HOOD_EARN_USDG else fundingNetwork(chain.toInt()).token
     check(p.getString("token").equals(token, true))
-    val block = rpc.call("eth_getBlockByNumber", JSONArray().put("latest").put(false)) as JSONObject
+    val block =
+      if (canonicalHash == null)
+        rpc.call("eth_getBlockByNumber", JSONArray().put("latest").put(false)) as JSONObject
+      else
+        (rpc.call("eth_getBlockByHash", JSONArray().put(earnHash(canonicalHash)).put(false))
+            as JSONObject)
+          .also { check(earnHash(it.getString("hash")) == earnHash(canonicalHash)) }
     requireFreshEarnBlock(block)
     val blockHash = earnHash(block.getString("hash"))
     val pinned = earnPinnedBlock(blockHash)

@@ -4,7 +4,9 @@ import type { EarnIntent, EarnProfileId } from "@/domain/earn/types";
 import type {
   EarnInvestmentPosition,
   EarnInvestmentExitProof,
+  RegisteredEarnInvestmentPosition,
 } from "@/domain/earn/investmentPositions";
+import type { VaultRefV1 } from "@/domain/earn/vaults";
 import {
   investmentPositionKey,
   openWithdrawalAttention,
@@ -460,6 +462,38 @@ export function useSharedWithdrawalState() {
   const [positions, setPositions] = useState<EarnInvestmentPosition[]>([]);
   const [journals, setJournals] = useState<Record<string, SponsoredOperation[]>>({});
   const [checked, setChecked] = useState(false);
+  const [registered, setRegistered] = useState<RegisteredEarnInvestmentPosition[]>([]);
+  const [registeredChecked, setRegisteredChecked] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      setRegisteredChecked(false);
+      setRegistered([]);
+      if (positionsService?.listRegistered)
+        void positionsService
+          .listRegistered({ walletId, address })
+          .then((rows) => {
+            if (alive) {
+              setRegistered(rows);
+              setRegisteredChecked(true);
+            }
+          })
+          .catch(() => {
+            if (alive) setRegisteredChecked(false);
+          });
+      return () => {
+        alive = false;
+      };
+    }, [positionsService, walletId, address]),
+  );
+  const registeredAttention = (vault: VaultRefV1) =>
+    openWithdrawalAttention(
+      registered.filter(
+        (row) =>
+          row.vault.vaultId === vault.vaultId && row.vault.descriptorHash === vault.descriptorHash,
+      ),
+      {},
+    );
   const covered = useMemo(() => {
     const next: Record<string, true> = {};
     for (const [key, journal] of Object.entries(journals)) {
@@ -524,6 +558,27 @@ export function useSharedWithdrawalState() {
     }, [positionsService, robinhood, cycles, walletId, address]),
   );
   return {
+    registeredAttention,
+    registeredPendingDeposit: (vault: VaultRefV1) =>
+      registered.find(
+        (row) =>
+          row.vault.vaultId === vault.vaultId &&
+          row.vault.descriptorHash === vault.descriptorHash &&
+          row.activity === "pending",
+      ),
+    registeredCanWithdraw: (vault: VaultRefV1, amount: string | null) =>
+      amount === null ||
+      BigInt(amount) > 0n ||
+      !registeredChecked ||
+      registered.some(
+        (row) =>
+          row.vault.vaultId === vault.vaultId &&
+          row.vault.descriptorHash === vault.descriptorHash &&
+          (row.recoveryRequired ||
+            (!row.withdrawalComplete &&
+              row.withdrawalAttention !== undefined &&
+              row.withdrawalAttention !== "checking")),
+      ),
     attention: checked ? openWithdrawalAttention(positions, covered) : null,
     attentionFor: (profileId: EarnProfileId) =>
       checked

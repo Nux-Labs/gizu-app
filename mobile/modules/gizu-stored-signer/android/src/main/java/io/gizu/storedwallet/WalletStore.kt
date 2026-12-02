@@ -6,6 +6,8 @@ import javax.crypto.SecretKey
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal val earnDerivationChains = setOf(1, 143, 4663, 8453, 42161, 43114)
+
 internal const val INITIAL_ROLE_REGISTRY = """{"version":1,"nextRecipient":3}"""
 
 internal fun requireRoleRegistry(value: String) {
@@ -29,21 +31,31 @@ internal class WalletRecord(
   val discoveryHighWater: Int = -1,
   val discoveryRecoveryRequired: Boolean = false,
 ) : AutoCloseable {
+  val hasVaultCycles: Boolean
+
   init {
     UUID.fromString(id)
     UUID.fromString(journalId)
     require(entropy.size == 32 && credential.credentialId.size in 1..1024)
     require(credential.publicKeyX.size == 32 && credential.publicKeyY.size == 32)
     requireRoleRegistry(roleRegistry)
-    require(earnChain in listOf(0, 1, 4663) && earnCycleIndex in 0..1_000_000)
+    require((earnChain == 0 || earnChain in earnDerivationChains) && earnCycleIndex in 0..1_000_000)
     require(discoveryHighWater in -1..1_000_000)
     val rows = JSONArray(earnCycles)
     require(earnCycles.toByteArray().size <= 8 * 1024 * 1024)
+    var descriptorRows = false
     val seen = mutableSetOf<Int>()
     for (i in 0 until rows.length()) {
       val row = rows.getJSONObject(i)
       require(row.getInt("cycleIndex") in 0..1_000_000 && seen.add(row.getInt("cycleIndex")))
-      require(row.getInt("chainId") in listOf(1, 4663))
+      require(row.getInt("chainId") in earnDerivationChains)
+      if (
+        listOf("vaultRef", "descriptor", "executionPolicy").any(row::has) ||
+          row.optInt("earnContractVersion") == 3
+      ) {
+        uniffi.gizu_stored_signer_core.validateSavedEarnVault(row.toString())
+        descriptorRows = true
+      } else require(row.getInt("chainId") in setOf(1, 4663))
       if (row.has("privateAccount")) require(row.getString("privateAccount") == "shared")
       if (row.has("distribution")) {
         val weights = distributionWeights(row.getJSONObject("distribution"))
@@ -67,6 +79,19 @@ internal class WalletRecord(
           row.getInt("withdrawalIndex") in 3 until JSONObject(roleRegistry).getInt("nextRecipient")
         )
     }
+    rows
+      .objects()
+      .firstOrNull { it.optInt("cycleIndex") == earnCycleIndex && it.has("vaultRef") }
+      ?.let { require(it.getInt("chainId") == earnChain) }
+    require(
+      earnChain in setOf(0, 1, 4663) ||
+        rows.objects().any {
+          it.optInt("cycleIndex") == earnCycleIndex &&
+            it.optInt("chainId") == earnChain &&
+            it.has("vaultRef")
+        }
+    )
+    hasVaultCycles = descriptorRows
   }
 
   override fun close() {
@@ -117,7 +142,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
     val clear = CryptoEnvelope.decrypt(key, encrypted, aad)
     try {
       val version = DataInputStream(ByteArrayInputStream(clear)).readInt()
-      require(version in 1..6)
+      require(version in 1..7)
       // Two released development branches used version 4 for different layouts.
       // Validate the entire record before accepting either historical encoding.
       if (version == 4) {
@@ -166,19 +191,20 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
         val discoveryRecovery = if (v >= 6) input.readBoolean() else false
         require(input.available() == 0)
         WalletRecord(
-          id,
-          credential,
-          entropy,
-          verified,
-          generation,
-          registry,
-          chain,
-          recovery,
-          cycle,
-          cycles,
-          highWater,
-          discoveryRecovery,
-        )
+            id,
+            credential,
+            entropy,
+            verified,
+            generation,
+            registry,
+            chain,
+            recovery,
+            cycle,
+            cycles,
+            highWater,
+            discoveryRecovery,
+          )
+          .also { require(it.hasVaultCycles == (v == 7)) }
       } catch (e: Exception) {
         entropy.fill(0)
         throw e
@@ -234,6 +260,106 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
       }
     }
 
+  private fun nextEarnCycle(current: WalletRecord, rows: JSONArray): Int {
+    check(!current.earnRecoveryRequired && !current.discoveryRecoveryRequired)
+    val greatest =
+      maxOf(
+        current.earnCycleIndex,
+        current.discoveryHighWater,
+        (0 until rows.length()).maxOfOrNull { rows.getJSONObject(it).getInt("cycleIndex") } ?: 0,
+      )
+    check(greatest < 1_000_000)
+    return greatest + 1
+  }
+
+  /** Native-only reservation. The returned cycle is durable before child signing. */
+  fun reserveEarnVaultCycle(
+    expected: WalletRecord,
+    registry: String,
+    vaultRef: String,
+    draftId: String,
+    grossAtoms: String,
+  ): String =
+    synchronized(lock) {
+      load().use { current ->
+        checkIdentity(current, expected)
+        check(
+          current.verified && !current.earnRecoveryRequired && !current.discoveryRecoveryRequired
+        )
+        val history = JSONArray(current.earnCycles)
+        if (history.length() == 0 && current.earnChain != 0)
+          history.put(cycleRow(current.id, 0, current.earnChain))
+        val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val row =
+          try {
+            JSONObject(
+              uniffi.gizu_stored_signer_core.prepareEarnVaultCycle(
+                registry,
+                vaultRef,
+                history.toString(),
+                current.earnCycleIndex.toUInt(),
+                current.discoveryHighWater,
+                current.journalId,
+                draftId,
+                grossAtoms,
+                random,
+              )
+            )
+          } finally {
+            random.fill(0)
+          }
+        if (history.objects().none { it.getInt("cycleIndex") == row.getInt("cycleIndex") })
+          history.put(row)
+        replacement(
+            current,
+            chain = row.getInt("chainId"),
+            cycle = row.getInt("cycleIndex"),
+            cycles = history.toString(),
+          )
+          .use { save(it) }
+        row.toString()
+      }
+    }
+
+  /** Freeze gas suballocation before payout; retries cannot change the saved value. */
+  fun freezeEarnGasReserve(
+    expected: WalletRecord,
+    intentId: String,
+    gasReserveJson: String,
+  ): String =
+    synchronized(lock) {
+      load().use { current ->
+        checkIdentity(current, expected)
+        check(
+          current.verified &&
+            expected.verified &&
+            !current.earnRecoveryRequired &&
+            !current.discoveryRecoveryRequired
+        )
+        require(gasReserveJson.toByteArray().size <= 2048)
+        val reserve = JSONObject(gasReserveJson)
+        val rows = JSONArray(current.earnCycles)
+        val index =
+          (0 until rows.length()).singleOrNull {
+            rows.getJSONObject(it).optString("intentId") == intentId
+          }
+        check(index != null)
+        val row = rows.getJSONObject(index)
+        check(
+          row.getInt("earnContractVersion") == 3 &&
+            row.getString("walletGeneration") == current.journalId
+        )
+        if (row.has("gasReserve")) check(nativeJsonEqual(row.getJSONObject("gasReserve"), reserve))
+        else {
+          check(!row.getBoolean("depositFinished") && !row.optBoolean("depositAbandoned"))
+          row.put("gasReserve", reserve)
+        }
+        uniffi.gizu_stored_signer_core.validateSavedEarnVault(row.toString())
+        replacement(current, cycles = rows.toString()).use { save(it) }
+        row.toString()
+      }
+    }
+
   /** Legacy intent 0 is recovered unchanged; allocating another investment is explicit. */
   fun bindEarnChain(expected: WalletRecord, chain: Int) =
     synchronized(lock) {
@@ -241,6 +367,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
       load().use { current ->
         checkIdentity(current, expected)
         check(current.verified && expected.verified)
+        check(savedEarnCycle(current)?.has("vaultRef") != true)
         check(current.earnChain == 0 || current.earnChain == chain || current.earnRecoveryRequired)
         if (current.earnChain == chain) return@synchronized
         val rows = JSONArray(current.earnCycles)
@@ -270,11 +397,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
         check(current.earnCycleIndex < 1_000_000)
         if (rows.length() == 0 && current.earnChain > 0)
           rows.put(cycleRow(current.id, 0, current.earnChain))
-        val next =
-          (0 until rows.length())
-            .maxOfOrNull { rows.getJSONObject(it).getInt("cycleIndex") }
-            ?.let { Math.addExact(maxOf(it, current.discoveryHighWater), 1) }
-            ?: maxOf(1, current.discoveryHighWater + 1)
+        val next = nextEarnCycle(current, rows)
         rows.put(
           cycleRow(current.id, next, chain).put("privateAccount", "shared").also { row ->
             if (budgetAtoms != null)
@@ -328,10 +451,17 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
         val rows = JSONArray(current.earnCycles)
         val cycles = (0 until rows.length()).map(rows::getJSONObject)
         val existing =
-          if (draftId != null) cycles.singleOrNull { it.optString("depositJourneyId") == draftId }
+          if (draftId != null)
+            cycles.singleOrNull {
+              !it.has("vaultRef") && it.optString("depositJourneyId") == draftId
+            }
           else
             cycles
-              .filter { it.has("depositJourneyId") && !it.optBoolean("depositFinished") }
+              .filter {
+                !it.has("vaultRef") &&
+                  it.has("depositJourneyId") &&
+                  !it.optBoolean("depositFinished")
+              }
               .maxByOrNull { it.getInt("cycleIndex") }
         if (draftId != null)
           check(existing != null) { "Deposit draft was not allocated by this device" }
@@ -352,11 +482,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
         check(current.earnCycleIndex < 1_000_000)
         if (rows.length() == 0 && current.earnChain > 0)
           rows.put(cycleRow(current.id, 0, current.earnChain))
-        val next =
-          (0 until rows.length())
-            .maxOfOrNull { rows.getJSONObject(it).getInt("cycleIndex") }
-            ?.let { Math.addExact(maxOf(it, current.discoveryHighWater), 1) }
-            ?: maxOf(1, current.discoveryHighWater + 1)
+        val next = nextEarnCycle(current, rows)
         val id = "deposit_" + UUID.randomUUID().toString().replace("-", "")
         rows.put(
           cycleRow(current.id, next, chain)
@@ -482,6 +608,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
           if (existing == null) merged[index] = JSONObject(row.toString())
           else {
             // A cycle's derivation and plan are immutable, including legacy absence.
+            check(existing.has("vaultRef") == row.has("vaultRef")) { "RECOVERY_METADATA_CONFLICT" }
             check(existing.has("distribution") == row.has("distribution")) {
               "RECOVERY_METADATA_CONFLICT"
             }
@@ -582,6 +709,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
     }
 
   private fun cycleRow(id: String, index: Int, chain: Int): JSONObject {
+    require(chain in setOf(1, 4663))
     val profile = if (chain == 1) "ethereum-usdc" else "robinhood-usdg"
     return JSONObject()
       .put("cycleIndex", index)
@@ -598,7 +726,7 @@ internal class WalletStore(private val file: WalletFile, private val keys: Walle
       ByteArrayOutputStream()
         .apply {
           DataOutputStream(this).use { out ->
-            out.writeInt(6)
+            out.writeInt(if (record.hasVaultCycles) 7 else 6)
             out.writeBoolean(record.verified)
             out.writeUTF(record.id)
             out.writeUTF(record.journalId)

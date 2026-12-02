@@ -10,6 +10,7 @@ import {
 import { earnProfiles } from "@/domain/earn/types";
 import type { OwnedPortfolioAsset, OwnedPortfolioPosition } from "@/domain/wallet/storedSigner";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
+import type { VaultRefV1 } from "@/domain/earn/vaults";
 
 const checkedAt = 1000000;
 function asset(overrides: Partial<OwnedPortfolioAsset> = {}): OwnedPortfolioAsset {
@@ -42,6 +43,49 @@ function position(overrides: Partial<OwnedPortfolioPosition> = {}): OwnedPortfol
 function snapshot() {
   return { ...mainnetPortfolio("wallet", "0x" + "1".repeat(40), "1000000"), checkedAt };
 }
+
+test("registered vault lookup aggregates its slots without merging another USDC vault", () => {
+  const vault: VaultRefV1 = {
+    vaultId: `eip155:8453:0x${"11".repeat(20)}`,
+    descriptorHash: `0x${"22".repeat(32)}`,
+    registryRevision: "1",
+  };
+  const native = {
+    ...snapshot(),
+    positions: [
+      position({
+        chainId: 8453,
+        token: `0x${"11".repeat(20)}`,
+        owner: `0x${"33".repeat(20)}`,
+        vault,
+        shareAtoms: "100",
+        underlyingAtoms: "200",
+        valueUsdcAtoms: "200",
+      }),
+      position({
+        chainId: 8453,
+        token: `0x${"11".repeat(20)}`,
+        owner: `0x${"44".repeat(20)}`,
+        vault,
+        shareAtoms: "300",
+        underlyingAtoms: "600",
+        valueUsdcAtoms: "600",
+      }),
+      position({
+        chainId: 8453,
+        token: `0x${"55".repeat(20)}`,
+        vault: { ...vault, vaultId: `eip155:8453:0x${"55".repeat(20)}` },
+        shareAtoms: "900",
+        underlyingAtoms: "1800",
+      }),
+    ],
+  };
+  expect(portfolioVaultPosition(native, vault)?.underlyingAtoms).toBe("800");
+  expect(portfolioVaultPosition(native, vault)?.shareAtoms).toBe("400");
+  expect(
+    portfolioVaultPosition(native, { ...vault, descriptorHash: `0x${"66".repeat(32)}` }),
+  ).toBeNull();
+});
 
 test("display total adds owned tokens and vault underlying without changing spendable total", () => {
   const native = { ...snapshot(), ownedAssets: [asset()], positions: [position()] };

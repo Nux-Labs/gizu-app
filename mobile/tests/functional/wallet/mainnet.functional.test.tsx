@@ -8,6 +8,7 @@ import { validateMainnetPortfolio } from "@/features/wallet/MainnetWalletProvide
 import portfolioFixtures from "../../../modules/gizu-stored-signer/ios/Tests/Fixtures/public-portfolio.json";
 import { deferred } from "../../support/renderApp";
 import { earnProfiles } from "@/domain/earn/types";
+import { vaultDepositSnapshot } from "../../support/vaultDeposit";
 
 const funding = "0x" + "1".repeat(40);
 const returned = "0x" + "2".repeat(40);
@@ -69,6 +70,42 @@ async function open(value: MainnetPortfolioSnapshot = snapshot) {
   return { read, transfers };
 }
 afterEach(() => jest.restoreAllMocks());
+
+test("a saved registered vault stays accessible on Home when it is absent from the deposit catalog", async () => {
+  const raw = vaultDepositSnapshot();
+  await open({
+    ...snapshot,
+    ownedAssets: [],
+    positions: [
+      {
+        assetId: "registered-vault",
+        chainId: 8453,
+        token: raw.descriptor.address,
+        symbol: "USDT",
+        decimals: 6,
+        balanceAtoms: "1000000",
+        observedAtoms: "1000000",
+        shareAtoms: "1000000",
+        shareDecimals: 6,
+        underlyingAtoms: "1000000",
+        observedUnderlyingAtoms: "1000000",
+        complete: true,
+        stale: false,
+        checkedAt: snapshot.checkedAt,
+        valueUsdcAtoms: null,
+        valuationUnavailable: true,
+        vault: raw.vault,
+        descriptor: raw.descriptor,
+        walletGeneration: "generation",
+      },
+    ],
+  });
+  fireEvent.press(
+    await screen.findByRole("button", { name: "View USDT vault 0x1111…1111 position" }),
+  );
+  expect(await screen.findByText("Your vault position")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Withdraw" })).toBeEnabled();
+});
 
 test("an asset is one logo/value row and tapping it reveals the holding details", async () => {
   await open({

@@ -210,7 +210,7 @@ internal fun nativePayoutAmount(
   return (if (leg == "hold") hold else credit - hold).also { check(it.signum() > 0) }.toString()
 }
 
-private fun payoutSignedData(s: NativeSignedEarnPayout): String =
+internal fun payoutSignedData(s: NativeSignedEarnPayout): String =
   "{\"standard\":\"erc191\",\"payload\":${JSONObject.quote(s.payload)},\"signature\":${JSONObject.quote(s.signature)}}"
 
 internal class EarnPayoutEngine(
@@ -425,7 +425,7 @@ internal class EarnPayoutEngine(
   }
 
   suspend fun prepare(id: String, revision: Int): EarnPayoutReview {
-    var op = journal.get(id)
+    var op = journal.legacyPayout(id)
     var p = op.getJSONObject("proposal")
     check(op.getInt("revision") == revision)
     store.load().use { walletCheck(it, p) }
@@ -477,7 +477,7 @@ internal class EarnPayoutEngine(
   }
 
   suspend fun refreshUnsigned(id: String, revision: Int): JSONObject {
-    val op = journal.get(id)
+    val op = journal.legacyPayout(id)
     val p = op.getJSONObject("proposal")
     check(
       op.getInt("revision") == revision &&
@@ -555,7 +555,7 @@ internal class EarnPayoutEngine(
 
   suspend fun execute(review: EarnPayoutReview, authority: () -> Unit): JSONObject {
     check(displayed == review)
-    var op = journal.get(review.id)
+    var op = journal.legacyPayout(review.id)
     val p = op.getJSONObject("proposal")
     val leg = op.getString("leg")
     check(op.getInt("revision") == review.revision && p.getLong("deadlineMs") > now())
@@ -643,7 +643,7 @@ internal class EarnPayoutEngine(
   }
 
   suspend fun reconcile(id: String, revision: Int): JSONObject {
-    val op = journal.get(id)
+    val op = journal.legacyPayout(id)
     check(op.getInt("revision") == revision && op.has("signedData"))
     val p = op.getJSONObject("proposal")
     // Distribution delivery is recipient-wide; only the journey group may reconcile it.

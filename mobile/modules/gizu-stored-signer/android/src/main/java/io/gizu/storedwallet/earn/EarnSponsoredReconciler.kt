@@ -19,6 +19,104 @@ private fun sponsoredLogWords(log: JSONObject, count: Int): List<java.math.BigIn
 private fun sponsoredLogAddress(log: JSONObject, index: Int, address: String) =
   log.getJSONArray("topics").getString(index).equals("0x" + earnAddressWord(address), true)
 
+/** Canonical EntryPoint emits one boundary before execution, then one after each operation. */
+internal fun guardedUserOperationLogs(
+  logs: List<JSONObject>,
+  targetHash: String,
+  topic: (String) -> String = ::earnEventTopic,
+): List<JSONObject> {
+  var start = -1
+  var result: List<JSONObject>? = null
+  val seen = mutableSetOf<String>()
+  val before = topic("BeforeExecution()")
+  val end = topic("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)")
+  for ((index, log) in logs.withIndex()) {
+    if (!log.getString("address").equals(EARN_ENTRY_POINT, true)) continue
+    val topics = log.getJSONArray("topics")
+    when (topics.getString(0).lowercase()) {
+      before.lowercase() -> {
+        check(start == -1 && topics.length() == 1 && log.getString("data") == "0x")
+        start = index + 1
+      }
+      end.lowercase() -> {
+        check(
+          start >= 0 &&
+            topics.length() == 4 &&
+            sponsoredLogWords(log, 4)[1] in
+              setOf(java.math.BigInteger.ZERO, java.math.BigInteger.ONE)
+        )
+        val hash = earnHash(topics.getString(1))
+        check(seen.add(hash))
+        if (hash.equals(targetHash, true)) result = logs.subList(start, index)
+        start = index + 1
+      }
+    }
+  }
+  return checkNotNull(result)
+}
+
+internal fun guardedSponsoredFee(
+  logs: List<JSONObject>,
+  hash: String,
+  owner: String,
+  token: String,
+  maximum: String,
+  saved: JSONObject,
+  topic: (String) -> String = ::earnEventTopic,
+): java.math.BigInteger {
+  check(saved.getString("paymaster").equals(EARN_PAYMASTER, true))
+  val data = saved.getString("paymasterData").lowercase()
+  check(data.matches(Regex("0x[0-9a-f]+")) && data.length in setOf(366, 368))
+  fun field(first: Int, end: Int) = data.substring(2 + 2 * first, 2 + 2 * end)
+  check(
+    field(0, 1) in setOf("02", "03") &&
+      field(1, 2) == "00" &&
+      ("0x" + field(14, 34)).equals(token, true)
+  )
+  val treasury = "0x" + field(98, 118)
+  val rate = field(50, 82).toBigInteger(16)
+  check(treasury != "0x" + "0".repeat(40) && !treasury.equals(owner, true) && rate.signum() > 0)
+  var sum = java.math.BigInteger.ZERO
+  var paid: java.math.BigInteger? = null
+  for (log in logs) {
+    val topics = log.getJSONArray("topics")
+    if (
+      log.getString("address").equals(token, true) &&
+        topics.getString(0).equals(topic("Transfer(address,address,uint256)"), true)
+    ) {
+      check(topics.length() == 3)
+      val value = sponsoredLogWords(log, 1).single()
+      if (sponsoredLogAddress(log, 1, owner) && sponsoredLogAddress(log, 2, treasury)) {
+        check(paid == null)
+        sum += value
+      }
+    }
+    if (
+      log.getString("address").equals(EARN_PAYMASTER, true) &&
+        topics
+          .getString(0)
+          .equals(
+            topic("UserOperationSponsored(bytes32,address,uint8,address,uint256,uint256)"),
+            true,
+          )
+    ) {
+      val words = sponsoredLogWords(log, 4)
+      check(
+        paid == null &&
+          topics.length() == 3 &&
+          topics.getString(1).equals(hash, true) &&
+          sponsoredLogAddress(log, 2, owner) &&
+          words[0] == java.math.BigInteger.ONE &&
+          words[1] == earnAddressWord(token).toBigInteger(16) &&
+          words[3] == rate
+      )
+      paid = words[2]
+    }
+  }
+  check(paid != null && paid.signum() > 0 && paid == sum && paid <= depositAtoms(maximum, true))
+  return paid
+}
+
 // Signed records store "0x00" yParity; bundlers return "0x0" or JSON numbers for the same value.
 private fun authorizationQuantity(value: Any): java.math.BigInteger =
   when (value) {
@@ -202,25 +300,51 @@ internal suspend fun reconcileEarnSponsoredOperations(
             quantity(reported.getString("actualGasUsed")) == words[3]
         )
         // A single operation per protected owner prevents ambiguous fees in a multi-UserOp bundle.
-        check(
-          logs.count { log ->
-            val topics = log.getJSONArray("topics")
-            log.getString("address").equals(EARN_ENTRY_POINT, true) &&
-              topics.length() == 4 &&
-              topics
-                .getString(0)
-                .equals(
-                  topic("UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"),
-                  true,
-                ) &&
-              sponsoredLogAddress(log, 2, owner)
-          } == 1
-        )
-        if (succeeded) requireSponsoredReceiptSemantics(op, logs, topic)
+        if (!op.has("vaultScope"))
+          check(
+            logs.count { log ->
+              val topics = log.getJSONArray("topics")
+              log.getString("address").equals(EARN_ENTRY_POINT, true) &&
+                topics.length() == 4 &&
+                topics
+                  .getString(0)
+                  .equals(
+                    topic(
+                      "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
+                    ),
+                    true,
+                  ) &&
+                sponsoredLogAddress(log, 2, owner)
+            } == 1
+          )
+        val scopedLogs =
+          if (op.has("vaultScope")) {
+            var previous = java.math.BigInteger.valueOf(-1)
+            for (log in logs) {
+              val index = quantity(log.getString("logIndex"))
+              check(
+                index > previous &&
+                  !log.optBoolean("removed") &&
+                  earnHash(log.getString("transactionHash")) == txHash &&
+                  earnHash(log.getString("blockHash")) == blockHash &&
+                  quantity(log.getString("blockNumber")) == quantity(number)
+              )
+              previous = index
+            }
+            check(
+              canonical
+                .getJSONArray("transactions")
+                .getString(quantity(receipt.getString("transactionIndex")).intValueExact())
+                .equals(txHash, true)
+            )
+            guardedUserOperationLogs(logs, hash, topic)
+          } else logs
+        val guarded = p.optString("transportKind") == "entrypoint-v0.8"
+        if (succeeded && !guarded) requireSponsoredReceiptSemantics(op, scopedLogs, topic)
         val token = p.getString("token")
         val transferTopic = topic("Transfer(address,address,uint256)")
         val tokenTransfers =
-          logs.filter {
+          scopedLogs.filter {
             it.getString("address").equals(token, true) &&
               it.getJSONArray("topics").length() == 3 &&
               it.getJSONArray("topics").getString(0).equals(transferTopic, true)
@@ -241,9 +365,51 @@ internal suspend fun reconcileEarnSponsoredOperations(
             .fold(java.math.BigInteger.ZERO) { total, log ->
               total + sponsoredLogWords(log, 1).single()
             }
-        val paid = charged - refunded
+        val paid =
+          if (op.has("vaultScope"))
+            guardedSponsoredFee(
+              scopedLogs,
+              hash,
+              owner,
+              token,
+              p.getString("maximumTokenFeeAtoms"),
+              saved,
+              topic,
+            )
+          else charged - refunded
         check(paid.signum() >= 0 && paid <= p.getString("maximumTokenFeeAtoms").toBigInteger())
         op.put("actualTokenFeeAtoms", paid.toString()).put("transactionHash", txHash)
+        if (guarded && succeeded) {
+          check(op.has("vaultScope") && p.getInt("chainId") == 8453)
+          val treasury = "0x" + saved.getString("paymasterData").substring(198, 238)
+          val economic =
+            scopedLogs.filterNot { l ->
+              l.getString("address").equals(token, true) &&
+                l.getJSONArray("topics").length() == 3 &&
+                l.getJSONArray("topics").getString(0).equals(transferTopic, true) &&
+                sponsoredLogAddress(l, 1, owner) &&
+                sponsoredLogAddress(l, 2, treasury)
+            }
+          val scope = p.getJSONObject("guardedPortion")
+          val isolated = JSONObject(receipt.toString()).put("logs", JSONArray(economic))
+          val call = p.getJSONObject("finalEconomicCall")
+          val investment = requireGuardedReceiptSemantics(scope, call, isolated)
+          val evidence =
+            if (scope.getString("kind") == "vault-withdraw")
+              guardedWithdrawalLogEvidence(scope, isolated)
+            else JSONObject()
+          if (investment != null)
+            evidence.put("sharesAtoms", investment.shares).put("assetsAtoms", investment.assets)
+          op.put(
+            "guardedReceipt",
+            evidence
+              .put("transactionHash", txHash)
+              .put("blockHash", blockHash)
+              .put("blockNumber", number)
+              .put("userOperationHash", hash)
+              .put("actualGasFeeTokenAtoms", paid.toString()),
+          )
+        }
         // Robinhood's public RPC serves no historical state, so post-receipt reads use the latest
         // block there. These values change only through a later operation signed by this owner.
         val stateBlock: Any =
@@ -318,6 +484,7 @@ internal suspend fun reconcileEarnSponsoredOperations(
             "actualTokenFeeAtoms",
             "transactionHash",
             "settledShares",
+            "guardedReceipt",
             "residualShares",
             "redeemedUsdgAtoms",
           )) if (op.has(field)) target.put(field, op.get(field))

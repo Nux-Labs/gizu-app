@@ -26,7 +26,7 @@ export type EarnDestination = {
   role: "hold" | "invest";
   slot?: number;
   address: string;
-  chainId: 1 | 4663;
+  chainId: import("./vaults").EarnChainId;
 };
 export type EarnIntent = {
   status: "prepared" | "recoveryRequired";

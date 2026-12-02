@@ -14,7 +14,7 @@ pub struct EarnReadAuthentication {
 }
 fn child(entropy: Vec<u8>, chain_id: u64, cycle_index: u32) -> Result<XPrv, SignerError> {
     let entropy = Zeroizing::new(entropy);
-    if entropy.len() != 32 || ![1, 4663].contains(&chain_id) {
+    if entropy.len() != 32 || !crate::earn_vault::CHAIN_IDS.contains(&chain_id) {
         return Err(SignerError::InvalidInput);
     }
     let mnemonic = Mnemonic::from_entropy_in(Language::English, &entropy)
@@ -174,7 +174,7 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_profiles_nonce_lengths_expired_and_future_auth() {
-        for chain in [0, 143, 10143] {
+        for chain in [0, 142, 10143] {
             assert!(
                 authenticate_earn_read(
                     vec![0; 32],

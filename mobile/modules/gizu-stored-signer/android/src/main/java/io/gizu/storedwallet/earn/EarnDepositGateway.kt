@@ -19,6 +19,13 @@ internal class EarnDepositGateway(
     total
   },
 ) {
+  suspend fun vaultCapabilities(): JSONObject {
+    val url = EARN_NATIVE_BACKEND.removeSuffix("/native") + "/capabilities"
+    val (status, body) = NativeRpcTransport(url).execute("GET", url, null)
+    check(status in 200..299) { "Earn vault capabilities unavailable" }
+    return JSONObject(body)
+  }
+
   private fun fresh(row: JSONObject) {
     val clock = now()
     val quoted = row.getLong("quotedAtMs")

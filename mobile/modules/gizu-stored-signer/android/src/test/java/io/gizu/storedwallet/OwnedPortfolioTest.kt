@@ -611,7 +611,8 @@ class OwnedPortfolioTest {
     assertTrue(f.rpcs.values.sumOf { it.balances } == 0)
     // MON and the other native balances are still observed within their own deadline.
     assertTrue(f.rpcs.getValue(143L).nativeReads > 0)
-    val mon = rows(result, "ownedAssets").single { it["chainId"] == 143L && it["token"] == "native" }
+    val mon =
+      rows(result, "ownedAssets").single { it["chainId"] == 143L && it["token"] == "native" }
     assertEquals(true, mon["complete"])
     assertNotNull(mon["balanceAtoms"])
   }
@@ -619,6 +620,101 @@ class OwnedPortfolioTest {
   @Suppress("UNCHECKED_CAST")
   private fun rows(value: Map<String, Any?>, key: String) =
     value.getValue(key) as List<Map<String, Any?>>
+
+  @Test
+  fun descriptorPositionsReadSixChainsAndKeepExactSharesAcrossRefreshFailures() = runBlocking {
+    val cycles =
+      checkNotNull(javaClass.getResourceAsStream("/portfolio-vault-cycles.json"))
+        .bufferedReader()
+        .use { it.readText() }
+    val fixture = Fixture()
+    val visited = mutableSetOf<Long>()
+    var held = 25L
+    var failedChain = -1L
+    val legacy = mapOf(4663L to Rpc(4663L), 143L to Rpc(143L))
+    val vaults =
+      JSONArray(cycles).objects().map { it.getJSONObject("descriptor").getString("address") }
+    val token = "0x" + "9".repeat(40)
+    val observer =
+      NativeOwnedPortfolio(
+        file = { fixture.files.getOrPut(it) { File() } },
+        key = { fixture.key },
+        rpc = { chain ->
+          object : PortfolioRpc {
+            override suspend fun call(method: String, params: JSONArray): Any {
+              fun word(value: Long) = "0x" + value.toString(16).padStart(64, '0')
+              if (method == "eth_chainId") return "0x" + chain.toString(16)
+              if (method == "eth_getBlockByNumber")
+                return JSONObject().put("number", "0x64").put("hash", "0x" + "a".repeat(64))
+              if (method == "eth_call") {
+                val req = params.getJSONObject(0)
+                val to = req.getString("to")
+                if (to in vaults || to == token) {
+                  visited += chain
+                  check(chain != failedChain)
+                  assertTrue(params.getJSONObject(1).getBoolean("requireCanonical"))
+                  val data = req.getString("data")
+                  return when (data.take(10)) {
+                    "0x38d52e0f" -> "0x" + token.drop(2).padStart(64, '0')
+                    "0x313ce567" -> word(if (to == token) 8 else 18)
+                    "0x70a08231" -> word(held)
+                    "0x4cdad506" -> {
+                      assertEquals(held, data.drop(10).toLong(16))
+                      word(held * 2)
+                    }
+                    else -> error(data)
+                  }
+                }
+              }
+              return legacy.getValue(chain).call(method, params)
+            }
+          }
+        },
+        derivePublic = { _, i -> address(i.toLong() + 100) },
+        targets = { emptyList() },
+        clock = { fixture.now },
+      )
+    WalletRecord(
+        "00000000-0000-4000-8000-000000000001",
+        StoredPasskey(byteArrayOf(1), ByteArray(32), ByteArray(32)),
+        ByteArray(32),
+        earnChain = 8453,
+        earnCycleIndex = 7,
+        earnCycles = cycles,
+      )
+      .use { record ->
+        suspend fun rows() =
+          (observer.read(record, forceRefresh = true)["positions"] as List<*>)
+            .filterIsInstance<Map<*, *>>()
+            .filter { it["vault"] != null }
+        val first = rows()
+        assertEquals(earnDerivationChains.map(Int::toLong).toSet(), visited)
+        assertEquals(7, first.map { it["assetId"] }.distinct().size)
+        assertEquals(
+          100L,
+          first
+            .filter { it["chainId"] == 8453L }
+            .sumOf { (it["underlyingAtoms"] as String).toLong() },
+        )
+        assertTrue(
+          first.all {
+            it["decimals"] == 8 && it["shareDecimals"] == 18 && it["valueUsdcAtoms"] == null
+          }
+        )
+        held = 9L
+        failedChain = 143L
+        val refreshed = rows()
+        assertTrue(
+          refreshed
+            .filter { it["chainId"] != 143L }
+            .all { it["shareAtoms"] == "9" && it["underlyingAtoms"] == "18" }
+        )
+        val unknown = refreshed.single { it["chainId"] == 143L }
+        assertEquals(false, unknown["complete"])
+        assertNull(unknown["shareAtoms"])
+        assertEquals("25", unknown["observedAtoms"])
+      }
+  }
 
   companion object {
     private fun address(n: Long) = "0x" + n.toString(16).padStart(40, '0')

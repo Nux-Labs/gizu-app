@@ -12,11 +12,17 @@ internal struct FundingPortfolioCache {
   let store: WalletStorage
   let walletId: String
   let generation: String
+  /// A digest of the immutable position identity scopes descriptor observations.
+  var positionKey: String? = nil
   private func name(_ chain: Int, receivers: Bool) -> String {
-    "gizu-public-balances-\(generation)-\(chain)\(receivers ? "-receivers" : "").enc"
+    if let positionKey { return "gizu-vault-balance-\(generation)-\(positionKey).enc" }
+    return "gizu-public-balances-\(generation)-\(chain)\(receivers ? "-receivers" : "").enc"
   }
   private func aad(_ chain: Int, receivers: Bool) -> Data {
-    Data(
+    if let positionKey {
+      return Data("gizu-vault-observation:v1:\(walletId):\(generation):\(chain):\(positionKey)".utf8)
+    }
+    return Data(
       "gizu-funding-observation:v1:\(walletId):\(generation):\(chain)\(receivers ? ":receivers" : "")"
         .utf8)
   }

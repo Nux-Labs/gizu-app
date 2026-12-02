@@ -99,6 +99,18 @@ internal final class FundingReservations {
     }
     try save(root)
   }
+  func reserveEarn(parentId: String, sourceId: String, chain: Int, owner: String, budget: String, balance: String) throws {
+    Self.lock.lock()
+    defer { Self.lock.unlock() }
+    let token = try fundingUsdc(chain)
+    if let row = try load().entries.first(where: { $0.parentId == parentId && $0.sourceId == sourceId }) {
+      try require(row.sourceChainId == chain && row.owner == owner.lowercased() && row.token == token && row.budgetAtoms == budget)
+      return
+    }
+    try reserve(parentId:parentId,sources:[["sourceId":sourceId,"sourceChainId":chain,"address":owner,"token":token,
+      "budgetAtoms":budget,"balanceAtoms":balance]])
+  }
+
   func markSigned(parentId: String, sourceId: String, operationId: String) throws {
     Self.lock.lock()
     defer { Self.lock.unlock() }

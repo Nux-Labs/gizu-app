@@ -1,6 +1,25 @@
 import { createEarnDepositService } from "@/services/earn/depositJourney";
 import { depositSnapshot } from "../../support/depositJourney";
+import { vaultDepositSnapshot } from "../../support/vaultDeposit";
 const owner = { walletId: depositSnapshot().walletId };
+
+test("a registered vault uses native v3 admission and cannot be decoded as a legacy start", async () => {
+  const raw = vaultDepositSnapshot();
+  const target = { vault: raw.vault, descriptor: raw.descriptor, name: "Configured USDT" };
+  const { native } = fixture();
+  const prepareEarnDepositV3 = jest.fn().mockResolvedValue(raw);
+  const service = createEarnDepositService(() => ({
+    ...native,
+    supportsEarnVault: async () => true,
+    prepareEarnDepositV3,
+    findEarnDepositV3: async () => null,
+  }));
+  expect(await service.available(target)).toBe(true);
+  expect((await service.prepare(owner, target, "3000000")).profileId).toBe(raw.vault.vaultId);
+  expect(prepareEarnDepositV3).toHaveBeenCalledWith(owner.walletId, raw.vault, "3000000", null);
+  expect(native.prepareEarnDeposit).not.toHaveBeenCalled();
+  expect(await createEarnDepositService(() => native).available(target)).toBe(false);
+});
 function fixture() {
   const native = {
     prepareEarnDeposit: jest.fn().mockResolvedValue(depositSnapshot()),

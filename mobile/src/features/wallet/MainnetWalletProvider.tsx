@@ -13,7 +13,12 @@ import {
   type PropsWithChildren,
 } from "react";
 import type { MainnetWalletSession } from "@/services/access";
-import type { FundingChainId, MainnetPortfolioSnapshot } from "@/domain/wallet/storedSigner";
+import type {
+  FundingChainId,
+  MainnetPortfolioSnapshot,
+  OwnedPortfolioPosition,
+} from "@/domain/wallet/storedSigner";
+import { registeredVaultFromPosition } from "@/domain/wallet/portfolioValue";
 import { getStoredSigner, getStoredSwapSigner } from "@/services/wallet/nativeBridge";
 import {
   portfolioValuationService,
@@ -69,6 +74,19 @@ export function validateMainnetPortfolio(
   const assets = [...(value.ownedAssets ?? []), ...(value.positions ?? [])];
   if (assets.length > 4096) throw new Error("Invalid owned portfolio size");
   for (const asset of assets) {
+    if ("vault" in asset || "descriptor" in asset) {
+      const position = asset as OwnedPortfolioPosition;
+      const target = registeredVaultFromPosition(position);
+      if (
+        !target ||
+        !("shareAtoms" in position) ||
+        position.shareDecimals !== target.descriptor.shareDecimals ||
+        typeof position.walletGeneration !== "string" ||
+        !position.walletGeneration ||
+        position.walletGeneration.length > 128
+      )
+        throw new Error("Invalid registered vault position");
+    }
     if (
       !asset.assetId ||
       typeof asset.symbol !== "string" ||

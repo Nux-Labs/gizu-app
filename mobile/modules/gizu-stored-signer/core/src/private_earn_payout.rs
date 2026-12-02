@@ -26,6 +26,294 @@ fn destination(
     }
 }
 
+/// Trusted platform passes the compiled policy independently of the backend and signed catalog.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PayoutRuntime {
+    execution_policy_id: String,
+    chain_id: u64,
+    family: String,
+    actions: Vec<String>,
+    maximum_provider_fee_bps: u32,
+    payout_asset: PayoutAsset,
+    gas_asset: Option<Value>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PayoutAsset {
+    chain_id: u64,
+    address: String,
+    asset_id: String,
+    symbol: String,
+    decimals: u32,
+    fee_route: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VaultTerms {
+    version: u8,
+    vault_ref: Value,
+    journey_id: String,
+    wallet_generation: String,
+    intent_id: String,
+    maximum_provider_fee_bps: u32,
+    proposal: Value,
+}
+pub(crate) struct VaultPayoutContext {
+    pub(crate) row: Value,
+    pub(crate) split: Value,
+    pub(crate) decimals: u32,
+    pub(crate) address: String,
+    pub(crate) route: String,
+    pub(crate) name: &'static str,
+    pub(crate) fee_cap: u32,
+    pub(crate) token: Address,
+    pub(crate) asset: String,
+    pub(crate) symbol: String,
+}
+impl VaultPayoutContext {
+    pub(crate) fn load(
+        registry: String,
+        saved: String,
+        runtime: String,
+        terms: String,
+    ) -> Result<(Self, String), SignerError> {
+        crate::earn_vault::validate_saved_earn_vault(saved.clone())?;
+        let row: Value = parse(&saved)?;
+        let verified: Value = parse(&crate::earn_vault::resolve_sealed_earn_vault(
+            registry,
+            row["vaultRef"].to_string(),
+        )?)?;
+        Self::from_verified(row, &verified, &runtime, &terms)
+    }
+    pub(crate) fn from_verified(
+        row: Value,
+        verified: &Value,
+        runtime: &str,
+        terms: &str,
+    ) -> Result<(Self, String), SignerError> {
+        crate::earn_vault::validate_saved_earn_vault(row.to_string())?;
+        let r: PayoutRuntime = parse(runtime)?;
+        let t: VaultTerms = parse(terms)?;
+        let d = &row["descriptor"];
+        let chain = r.chain_id;
+        let name = match chain {
+            1 => "Ethereum",
+            4663 => "Robinhood",
+            143 => "Monad",
+            8453 => "Base",
+            42161 => "Arbitrum",
+            43114 => "Avalanche",
+            _ => return invalid(),
+        };
+        let pin = r.payout_asset;
+        let token = addr(&pin.address)?;
+        if pin.chain_id != chain
+            || pin.fee_route.is_empty()
+            || pin.fee_route.len() > 128
+            || !pin
+                .fee_route
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return invalid();
+        }
+        let p = &t.proposal;
+        let budget = decimal(text(&row, "distributionBudgetAtoms")?)?;
+        let source = p["kind"] == "sourceFundingV3";
+        let allocated = if source {
+            if p["sourceAccountIndex"] != 1 || !p["investmentSlot"].is_null() {
+                return invalid();
+            }
+            decimal(text(p, "budgetAtoms")?)?
+        } else {
+            if p["distribution"] != row["distribution"]
+                || p["leg"]
+                    != format!(
+                        "invest:{}",
+                        row["investmentSlot"]
+                            .as_u64()
+                            .ok_or(SignerError::InvalidInput)?
+                    )
+            {
+                return invalid();
+            }
+            decimal(text(p, "creditedAtoms")?)?
+                .checked_add(decimal(text(p, "splitOffsetAtoms")?)?)
+                .ok_or(SignerError::InvalidInput)?
+        };
+        if verified["descriptor"] != *d
+            || verified["bodyHash"] != row["registryBodyHash"]
+            || verified["policy"] != row["executionPolicy"]
+            || row["depositFinished"] == true
+            || row["depositAbandoned"] == true
+            || d["chainId"] != chain
+            || d["family"] != r.family
+            || d["executionPolicyId"] != r.execution_policy_id
+            || r.actions.iter().all(|a| a != "private-payout")
+            || !row["executionPolicy"]["actions"]
+                .as_array()
+                .is_some_and(|xs| xs.iter().any(|v| v == "private-payout"))
+            || t.version != 3
+            || row["walletGeneration"] != t.wallet_generation
+            || row["intentId"] != t.intent_id
+            || t.vault_ref != row["vaultRef"]
+            || row["depositJourneyId"] != t.journey_id
+            || r.maximum_provider_fee_bps > 100
+            || t.maximum_provider_fee_bps > r.maximum_provider_fee_bps
+            || d["asset"]["decimals"] != pin.decimals
+            || d["asset"]["assetId"] != pin.asset_id
+            || d["asset"]["symbol"] != pin.symbol
+            || addr(text(&d["asset"], "address")?)? != token
+            || p["profileChainId"] != chain
+            || p["cycleIndex"] != row["cycleIndex"]
+            || allocated > budget
+        {
+            return invalid();
+        }
+        let mut proposal = p.clone();
+        let split = proposal
+            .as_object_mut()
+            .ok_or(SignerError::InvalidInput)?
+            .remove("suballocation")
+            .unwrap_or(Value::Null);
+        let mut selected = pin;
+        if source && !split.is_null() {
+            return invalid();
+        }
+        if !source && (!split.is_null() || !row["gasReserve"].is_null()) {
+            let reserve = &row["gasReserve"];
+            if split.as_object().is_none_or(|o| o.len() != 3)
+                || !matches!(
+                    split["purpose"].as_str(),
+                    Some("gas-reserve" | "vault-underlying")
+                )
+                || split["distributionBudgetAtoms"] != row["distributionBudgetAtoms"]
+                || split["slotGasInputUsdcAtoms"] != reserve["slotGasInputUsdcAtoms"]
+                || decimal(text(&split, "slotGasInputUsdcAtoms")?)?.is_zero()
+            {
+                return invalid();
+            }
+            let gas = r.gas_asset.ok_or(SignerError::InvalidInput)?;
+            if gas != reserve["gasAsset"] || gas["chainId"] != chain {
+                return invalid();
+            }
+            let mut asset = gas.clone();
+            let fields = asset.as_object_mut().ok_or(SignerError::InvalidInput)?;
+            let kind = fields.remove("kind");
+            let delivery = fields.remove("delivery");
+            let g: PayoutAsset =
+                serde_json::from_value(asset).map_err(|_| SignerError::InvalidInput)?;
+            let address = addr(&g.address)?;
+            let native = kind == Some(json!("native"))
+                && delivery == Some(json!("direct-native"))
+                && address.is_zero()
+                && g.decimals == 18;
+            let token = kind == Some(json!("erc20"))
+                && delivery == Some(json!("erc20-transfer"))
+                && !address.is_zero();
+            if !(native || token)
+                || g.asset_id.is_empty()
+                || g.symbol.is_empty()
+                || g.fee_route.is_empty()
+                || g.decimals > 36
+            {
+                return invalid();
+            }
+            if split["purpose"] == "gas-reserve" {
+                selected = g;
+            }
+        }
+        let token = addr(&selected.address)?;
+        Ok((
+            Self {
+                row,
+                split,
+                decimals: selected.decimals,
+                address: selected.address,
+                route: selected.fee_route,
+                name,
+                fee_cap: t.maximum_provider_fee_bps,
+                token,
+                asset: selected.asset_id,
+                symbol: selected.symbol,
+            },
+            proposal.to_string(),
+        ))
+    }
+    pub(crate) fn amount(
+        &self,
+        distribution: &EarnDistribution,
+        slot: usize,
+        credit: U256,
+        offset: U256,
+    ) -> Result<U256, SignerError> {
+        if self.split.is_null() {
+            return Ok(distribution.allocations(credit, offset)?[slot]);
+        }
+        let (gas, underlying) = distribution.gas_split(
+            slot,
+            decimal(text(&self.split, "distributionBudgetAtoms")?)?,
+            decimal(text(&self.split, "slotGasInputUsdcAtoms")?)?,
+            offset,
+            credit,
+        )?;
+        let value = if self.split["purpose"] == "gas-reserve" {
+            gas
+        } else {
+            underlying
+        };
+        if value.is_zero() {
+            return invalid();
+        }
+        Ok(value)
+    }
+    fn child_suffix(&self) -> &str {
+        match self.split["purpose"].as_str() {
+            Some("gas-reserve") => "_gas",
+            Some("vault-underlying") => "_underlying",
+            _ => "",
+        }
+    }
+    pub(crate) fn validate_journal(
+        &self,
+        j: &Value,
+        op: &str,
+        revision: u64,
+    ) -> Result<(), SignerError> {
+        if j["suballocation"] != self.split
+            || j["walletGeneration"].as_str().is_none()
+            || j["walletGeneration"] != self.row["walletGeneration"]
+            || j["intentId"].as_str().is_none()
+            || j["intentId"] != self.row["intentId"]
+            || j["vaultRef"] != self.row["vaultRef"]
+            || j["journeyId"] != self.row["depositJourneyId"]
+            || j["cycleIndex"] != self.row["cycleIndex"]
+            || j["investmentSlot"] != self.row["investmentSlot"]
+            || j["operationId"] != op
+            || j["revision"] != revision
+        {
+            return invalid();
+        }
+        Ok(())
+    }
+    pub(crate) fn review(&self) -> String {
+        format!(
+            "Wallet generation {} · intent {} · Vault {} · descriptor {} · registry {} · journey {} · cycle {} · slot {} · maximum provider fee {} bps · suballocation {}",
+            self.row["walletGeneration"],
+            self.row["intentId"],
+            self.row["vaultRef"]["vaultId"],
+            self.row["vaultRef"]["descriptorHash"],
+            self.row["vaultRef"]["registryRevision"],
+            self.row["depositJourneyId"],
+            self.row["cycleIndex"],
+            self.row["investmentSlot"],
+            self.fee_cap,
+            self.split
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Source {
@@ -130,7 +418,7 @@ fn no_application_fees(v: &Value) -> Result<(), SignerError> {
     }
     Ok(())
 }
-fn private_route_fees(prepared: &Value, profile: u64) -> Result<String, SignerError> {
+fn private_route_fees(prepared: &Value, route: &str) -> Result<String, SignerError> {
     let rows = [
         prepared,
         &prepared["quoteResponse"],
@@ -153,15 +441,7 @@ fn private_route_fees(prepared: &Value, profile: u64) -> Result<String, SignerEr
         .as_u64()
         .filter(|v| *v <= 100)
         .ok_or(SignerError::InvalidInput)? as u32;
-    let review = crate::earn_fees::review(
-        Some(&policy.to_string()),
-        if profile == 1 {
-            "payoutEthereum"
-        } else {
-            "payoutRobinhood"
-        },
-        Some(total),
-    )?;
+    let review = crate::earn_fees::review(Some(&policy.to_string()), route, Some(total))?;
     let sorted = |value: &Value| -> Result<Vec<Value>, SignerError> {
         let mut fees = value.as_array().ok_or(SignerError::InvalidInput)?.clone();
         fees.sort_by_key(|fee| fee["recipient"].as_str().unwrap_or_default().to_string());
@@ -200,6 +480,7 @@ fn private_route_fees(prepared: &Value, profile: u64) -> Result<String, SignerEr
     Ok(review)
 }
 struct State {
+    vault: Option<VaultPayoutContext>,
     proposal: Proposal,
     proposal_hash: B256,
     slot: u32,
@@ -229,90 +510,20 @@ pub struct PrivateEarnPayoutOperation {
 impl PrivateEarnPayoutOperation {
     #[uniffi::constructor]
     pub fn new(proposal: String, entropy: Vec<u8>) -> Result<Arc<Self>, SignerError> {
-        let p: Proposal = parse(&proposal)?;
-        let now = clock()?;
-        if p.kind != "privateEarnPayout"
-            || p.revision == 0
-            || !matches!(
-                (p.version, p.profile_chain_id),
-                (None, 4663) | (Some(2), 1 | 4663)
-            )
-            || p.operation_id.is_empty()
-            || p.operation_id.len() > 96
-            || !p
-                .operation_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-            || p.deadline_ms <= now
-            || p.deadline_ms > now + 60000
-        {
-            return invalid();
-        }
-        let slot = match &p.distribution {
-            Some(plan) => plan.slot(&p.leg)?,
-            None if p.version == Some(2) && p.profile_chain_id == 1 => match p.leg.as_str() {
-                "hold" => 0,
-                "invest" => 1,
-                _ => return invalid(),
-            },
-            None => return invalid(),
-        };
-        // The fixed historical 10/90 policy uses the same checked cumulative arithmetic,
-        // while its recipients retain their original role keys rather than distribution keys.
-        let legacy: EarnDistribution = parse(r#"{"version":1,"weightsBps":[1000,9000]}"#)?;
-        let allocation = p.distribution.as_ref().unwrap_or(&legacy);
-        let credit = decimal(&p.credited_atoms)?;
-        let debit = decimal(&p.amount_atoms)?;
-        if credit.is_zero()
-            || decimal(&p.minimum_destination_atoms)?.is_zero()
-            || decimal(&p.minimum_destination_atoms)? > debit
-            || decimal(&p.source.amount_atoms)? != credit
-            || allocation.allocations(credit, decimal(&p.split_offset_atoms)?)?[slot as usize]
-                != debit
-        {
-            return invalid();
-        }
-        let seed = crate::roles::seed_from_entropy(entropy)?;
-        let signer = addr(&address(
-            source_key(&seed, &p.source)?.private_key().verifying_key(),
-        ))?;
-        let recipient = addr(&address(
-            (if p.distribution.is_some() {
-                crate::earn_distribution::earn_investment_key(
-                    &seed,
-                    p.profile_chain_id,
-                    p.cycle_index,
-                    Some(slot),
-                )?
-            } else {
-                crate::earn_cycle_key(&seed, p.profile_chain_id, p.cycle_index, slot as u8)?
-            })
-            .private_key()
-            .verifying_key(),
-        ))?;
-        if addr(&p.source.address)? != signer
-            || addr(&p.expected_signer)? != signer
-            || addr(&p.expected_recipient)? != recipient
-        {
-            return invalid();
-        }
-        let expires = p.deadline_ms;
-        Ok(Arc::new(Self {
-            state: Mutex::new(State {
-                proposal: p,
-                proposal_hash: keccak256(proposal.as_bytes()),
-                slot,
-                recipient,
-                seed: Some(seed),
-                started: Instant::now(),
-                lifetime: Duration::from_millis(expires - now),
-                expires,
-                payload: None,
-                evidence: None,
-                review_hash: None,
-                approved: false,
-            }),
-        }))
+        Self::construct(proposal, entropy, None)
+    }
+    #[uniffi::constructor]
+    pub fn new_v3(
+        registry_json: String,
+        saved_row_json: String,
+        runtime_json: String,
+        terms_json: String,
+        entropy: Vec<u8>,
+    ) -> Result<Arc<Self>, SignerError> {
+        let entropy = Zeroizing::new(entropy);
+        let (vault, proposal) =
+            VaultPayoutContext::load(registry_json, saved_row_json, runtime_json, terms_json)?;
+        Self::construct(proposal, entropy.to_vec(), Some(vault))
     }
     pub fn prepare(
         &self,
@@ -333,7 +544,32 @@ impl PrivateEarnPayoutOperation {
         let debit = decimal(&s.proposal.amount_atoms)?;
         let balance_time = timestamp(&b, "timestampMs")?;
         let (destination_asset, destination_token, destination_name, destination_symbol) =
-            destination(s.proposal.profile_chain_id)?;
+            if let Some(v) = &s.vault {
+                v.validate_journal(&j, &s.proposal.operation_id, s.proposal.revision)?;
+                let mut allocation = json!({"cycleIndex":v.row["cycleIndex"],"journeyId":v.row["depositJourneyId"],"leg":s.proposal.leg,"distribution":v.row["distribution"]});
+                if !v.split.is_null() {
+                    allocation["suballocation"] = v.split.clone();
+                }
+                if p["version"] != 3
+                    || p["profileChainId"] != s.proposal.profile_chain_id
+                    || p["vaultBinding"] != v.row["vaultRef"]
+                    || p["allocation"] != allocation
+                    || p.get("feePolicy").is_none()
+                    || p["providerFeeBps"]
+                        .as_u64()
+                        .is_none_or(|bps| bps > u64::from(v.fee_cap))
+                {
+                    return invalid();
+                }
+                (
+                    v.asset.as_str(),
+                    v.address.as_str(),
+                    v.name,
+                    v.symbol.as_str(),
+                )
+            } else {
+                destination(s.proposal.profile_chain_id)?
+            };
         if addr(text(&b, "confidentialAddress")?)? != c
             || b["assetId"] != SOURCE_ASSET
             || b["authenticated"] != true
@@ -346,7 +582,13 @@ impl PrivateEarnPayoutOperation {
         }
         let observed = timestamp(&p, "observedAtMs")?;
         let expires = timestamp(&p, "expiresAtMs")?;
-        if p["operationId"] != format!("{}_{}", s.proposal.operation_id, s.slot)
+        if p["operationId"]
+            != format!(
+                "{}_{}{}",
+                s.proposal.operation_id,
+                s.slot,
+                s.vault.as_ref().map_or("", |v| v.child_suffix())
+            )
             || addr(text(&p, "confidentialAccount")?)? != c
             || addr(text(&p, "destinationRecipient")?)? != s.recipient
             || p["amountAtoms"] != s.proposal.amount_atoms
@@ -366,7 +608,14 @@ impl PrivateEarnPayoutOperation {
         {
             return invalid();
         }
-        let fee_review = private_route_fees(&p, s.proposal.profile_chain_id)?;
+        let route = s.vault.as_ref().map(|v| v.route.as_str()).unwrap_or(
+            if s.proposal.profile_chain_id == 1 {
+                "payoutEthereum"
+            } else {
+                "payoutRobinhood"
+            },
+        );
+        let fee_review = private_route_fees(&p, route)?;
         let request: crate::swap::aurora::QuoteRequest =
             serde_json::from_value(p["quoteRequest"].clone())
                 .map_err(|_| SignerError::InvalidInput)?;
@@ -386,7 +635,7 @@ impl PrivateEarnPayoutOperation {
         }
         let quote = crate::swap::aurora::check_quote(&request, &p["quoteResponse"], now)?;
         if quote.amount_in != debit
-            || quote.min_amount_out > debit
+            || (s.vault.is_none() && quote.min_amount_out > debit)
             || quote.min_amount_out < decimal(&s.proposal.minimum_destination_atoms)?
             || p["minimumDestinationAtoms"] != quote.min_amount_out.to_string()
         {
@@ -422,8 +671,20 @@ impl PrivateEarnPayoutOperation {
         {
             return invalid();
         }
+        let minimum_review = if let Some(v) = &s.vault {
+            format!(
+                "Guaranteed minimum {} {} atoms ({} decimals). Private Base USDC debit {} atoms (6 decimals).",
+                quote.min_amount_out, v.symbol, v.decimals, debit
+            )
+        } else {
+            format!(
+                "Guaranteed minimum {} atoms; maximum route deduction {} atoms, inside the private input budget.",
+                quote.min_amount_out,
+                debit - quote.min_amount_out
+            )
+        };
         let review = format!(
-            "INVEST EXISTING PRIVATE FUNDS IN EARN\nFunding operation {} · revision {}\nExisting private Monad USDC source {} · {} chain {} cycle {} · selected budget {} atoms\nTarget {} chain {} · vault investment wallets in cycle {}\n{}\nExact {} allocation {} atoms · prior source offset {} atoms\nDestination investment wallet {} · {} {}\nGuaranteed minimum {} atoms; maximum route deduction {} atoms, inside the private input budget.\n{}\nAdvanced confidentiality · exact ERC191 payload {} · local nonce reservation {}\nSigning authorizes this private investment payout; it does not confirm destination receipt or vault deposit. Uncertain submissions stay reserved.",
+            "INVEST EXISTING PRIVATE FUNDS IN EARN\nFunding operation {} · revision {}\nExisting private Monad USDC source {} · {} chain {} cycle {} · selected budget {} atoms\nTarget {} chain {} · vault investment wallets in cycle {}\n{}\nExact {} allocation {} atoms · prior source offset {} atoms\nDestination investment wallet {} · {} {}\n{}\n{}\nAdvanced confidentiality · exact ERC191 payload {} · local nonce reservation {}\nSigning authorizes this private investment payout; it does not confirm destination receipt or vault deposit. Uncertain submissions stay reserved.",
             s.proposal.operation_id,
             s.proposal.revision,
             s.proposal.source.address,
@@ -445,12 +706,20 @@ impl PrivateEarnPayoutOperation {
             s.recipient,
             destination_symbol,
             destination_token,
-            quote.min_amount_out,
-            debit - quote.min_amount_out,
+            minimum_review,
             fee_review,
             hash,
             reservation
         );
+        let review = if let Some(v) = &s.vault {
+            format!(
+                "{}\n{}",
+                review.replace("Existing private Monad USDC", "Existing private Base USDC"),
+                v.review()
+            )
+        } else {
+            review
+        };
         s.review_hash = Some(format!(
             "{:#x}",
             keccak256(
@@ -492,7 +761,14 @@ impl PrivateEarnPayoutOperation {
     pub fn sign(&self, journal_evidence: String) -> Result<String, SignerError> {
         let mut s = self.state.lock().map_err(|_| SignerError::CryptoFailed)?;
         live(&mut s)?;
-        if !s.approved || s.evidence.as_ref() != Some(&journal_evidence) {
+        if !s.approved {
+            return invalid();
+        }
+        if s.evidence.as_ref() != Some(&journal_evidence) {
+            if s.vault.is_some() {
+                s.seed = None;
+                s.approved = false;
+            }
             return invalid();
         }
         let seed = s.seed.take().ok_or(SignerError::Expired)?;
@@ -511,6 +787,112 @@ impl PrivateEarnPayoutOperation {
     }
 }
 
+impl PrivateEarnPayoutOperation {
+    fn construct(
+        proposal: String,
+        entropy: Vec<u8>,
+        vault: Option<VaultPayoutContext>,
+    ) -> Result<Arc<Self>, SignerError> {
+        let p: Proposal = parse(&proposal)?;
+        let now = clock()?;
+        if p.kind != "privateEarnPayout"
+            || p.revision == 0
+            || (if vault.is_some() {
+                p.version != Some(3)
+            } else {
+                !matches!(
+                    (p.version, p.profile_chain_id),
+                    (None, 4663) | (Some(2), 1 | 4663)
+                )
+            })
+            || p.operation_id.is_empty()
+            || p.operation_id.len() > 96
+            || !p
+                .operation_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            || p.deadline_ms <= now
+            || p.deadline_ms > now + 60000
+        {
+            return invalid();
+        }
+        let slot = match &p.distribution {
+            Some(plan) => plan.slot(&p.leg)?,
+            None if p.version == Some(2) && p.profile_chain_id == 1 => match p.leg.as_str() {
+                "hold" => 0,
+                "invest" => 1,
+                _ => return invalid(),
+            },
+            None => return invalid(),
+        };
+        // The fixed historical 10/90 policy uses the same checked cumulative arithmetic,
+        // while its recipients retain their original role keys rather than distribution keys.
+        let legacy: EarnDistribution = parse(r#"{"version":1,"weightsBps":[1000,9000]}"#)?;
+        let allocation = p.distribution.as_ref().unwrap_or(&legacy);
+        let credit = decimal(&p.credited_atoms)?;
+        let debit = decimal(&p.amount_atoms)?;
+        if credit.is_zero()
+            || decimal(&p.minimum_destination_atoms)?.is_zero()
+            || (vault.is_none() && decimal(&p.minimum_destination_atoms)? > debit)
+            || decimal(&p.source.amount_atoms)? != credit
+            || match &vault {
+                Some(v) => v.amount(
+                    allocation,
+                    slot as usize,
+                    credit,
+                    decimal(&p.split_offset_atoms)?,
+                )?,
+                None => {
+                    allocation.allocations(credit, decimal(&p.split_offset_atoms)?)?[slot as usize]
+                }
+            } != debit
+        {
+            return invalid();
+        }
+        let seed = crate::roles::seed_from_entropy(entropy)?;
+        let signer = addr(&address(
+            source_key(&seed, &p.source)?.private_key().verifying_key(),
+        ))?;
+        let recipient = addr(&address(
+            (if p.distribution.is_some() {
+                crate::earn_distribution::earn_investment_key(
+                    &seed,
+                    p.profile_chain_id,
+                    p.cycle_index,
+                    Some(slot),
+                )?
+            } else {
+                crate::earn_cycle_key(&seed, p.profile_chain_id, p.cycle_index, slot as u8)?
+            })
+            .private_key()
+            .verifying_key(),
+        ))?;
+        if addr(&p.source.address)? != signer
+            || addr(&p.expected_signer)? != signer
+            || addr(&p.expected_recipient)? != recipient
+        {
+            return invalid();
+        }
+        let expires = p.deadline_ms;
+        Ok(Arc::new(Self {
+            state: Mutex::new(State {
+                vault,
+                proposal: p,
+                proposal_hash: keccak256(proposal.as_bytes()),
+                slot,
+                recipient,
+                seed: Some(seed),
+                started: Instant::now(),
+                lifetime: Duration::from_millis(expires - now),
+                expires,
+                payload: None,
+                evidence: None,
+                review_hash: None,
+                approved: false,
+            }),
+        }))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,6 +961,180 @@ mod tests {
             request["destinationAsset"] = json!(asset);
         }
         (p, q, b, j)
+    }
+    #[test]
+    fn v3_private_payout_reconstructs_each_pinned_asset_and_rejects_switched_reservations() {
+        for (chain, alternate) in [
+            (1, false),
+            (4663, false),
+            (143, false),
+            (8453, false),
+            (42161, false),
+            (43114, false),
+            (43114, true),
+            (8453, true),
+        ] {
+            let (mut p, mut q, b, mut j) = fixture("swap", 0, 0);
+            let recipient = crate::derive_earn_distribution_addresses(vec![0; 32], chain, 7, 2)
+                .unwrap()[0]
+                .clone();
+            let (asset, token, symbol) = match chain {
+                1 => (ETHEREUM_ASSET, ETHEREUM_TOKEN.to_string(), "USDC"),
+                4663 => (DESTINATION_ASSET, DESTINATION_TOKEN.to_string(), "USDG"),
+                _ => {
+                    let pin = crate::swap::pins::funding_source(chain).unwrap();
+                    (pin.origin_asset, pin.usdc.to_checksum(None), "USDC")
+                }
+            };
+            // A synthetic second tuple exercises independent precisions without adding a provider pin.
+            let (asset, token, symbol, decimals) = if alternate {
+                q["quoteResponse"]["quote"]["minAmountOut"] = json!("350000000000000000");
+                q["quoteResponse"]["quote"]["amountOut"] = json!("360000000000000000");
+                q["minimumDestinationAtoms"] = json!("350000000000000000");
+                p["minimumDestinationAtoms"] = q["minimumDestinationAtoms"].clone();
+                (
+                    "nep141:unit-fixture.near",
+                    "0x3333333333333333333333333333333333333333".to_string(),
+                    "USDT",
+                    18,
+                )
+            } else {
+                (asset, token, symbol, 6)
+            };
+            let mut row: Value =
+                parse(include_str!("../../ios/Tests/Fixtures/vault-cycle-v3.json")).unwrap();
+            let id = format!(
+                "eip155:{chain}:{}",
+                row["descriptor"]["address"].as_str().unwrap()
+            );
+            row["descriptor"]["vaultId"] = json!(id);
+            row["descriptor"]["chainId"] = json!(chain);
+            row["descriptor"]["asset"] = json!({"assetId":asset,"address":token.to_lowercase(),"decimals":decimals,"symbol":symbol});
+            row["descriptor"]
+                .as_object_mut()
+                .unwrap()
+                .remove("descriptorHash");
+            let hash = format!("{:#x}", keccak256(row["descriptor"].to_string()));
+            row["descriptor"]["descriptorHash"] = json!(hash);
+            row["vaultRef"]["descriptorHash"] = json!(hash);
+            row["vaultRef"]["vaultId"] = json!(id);
+            row["executionPolicy"]["chainId"] = json!(chain);
+            row["chainId"] = json!(chain);
+            row["cycleIndex"] = json!(7);
+            row["intentId"] = json!(format!("earn-v3:fixture-generation:{id}:7"));
+            row["distribution"] = p["distribution"].clone();
+            p["version"] = json!(3);
+            p["profileChainId"] = json!(chain);
+            p["expectedRecipient"] = json!(recipient);
+            let verified = json!({"descriptor":row["descriptor"],"policy":row["executionPolicy"],"bodyHash":row["registryBodyHash"]});
+            let mut runtime = row["executionPolicy"].clone();
+            runtime["maximumProviderFeeBps"] = json!(4);
+            runtime["payoutAsset"] = row["descriptor"]["asset"].clone();
+            runtime["payoutAsset"]["chainId"] = json!(chain);
+            runtime["payoutAsset"]["feeRoute"] = json!(format!("fixture{chain}"));
+            let is_gas = chain == 43114 && alternate;
+            if is_gas {
+                let gas = json!({"kind":"native","delivery":"direct-native","chainId":chain,"address":"0x0000000000000000000000000000000000000000","assetId":"nep141:test-gas.near","symbol":"AVAX","decimals":18,"feeRoute":"gasReserve43114"});
+                row["gasReserve"] = json!({"gasAsset":gas,"slotGasInputUsdcAtoms":"370001"});
+                runtime["gasAsset"] = gas;
+                p["suballocation"] = json!({"purpose":"gas-reserve","slotGasInputUsdcAtoms":"370001","distributionBudgetAtoms":row["distributionBudgetAtoms"]});
+                j["suballocation"] = p["suballocation"].clone();
+                q["operationId"] = json!("private_source_1_0_gas");
+            }
+            let terms = json!({"version":3,"walletGeneration":row["walletGeneration"],"intentId":row["intentId"],"vaultRef":row["vaultRef"],"journeyId":row["depositJourneyId"],"maximumProviderFeeBps":4,"proposal":p});
+            crate::earn_vault::validate_saved_earn_vault(row.to_string())
+                .unwrap_or_else(|_| panic!("invalid saved row {chain}"));
+            let mut switched = runtime.clone();
+            switched["payoutAsset"]["address"] =
+                json!("0x9999999999999999999999999999999999999999");
+            assert!(
+                VaultPayoutContext::from_verified(
+                    row.clone(),
+                    &verified,
+                    &switched.to_string(),
+                    &terms.to_string()
+                )
+                .is_err()
+            );
+            let (ctx, proposal) = VaultPayoutContext::from_verified(
+                row.clone(),
+                &verified,
+                &runtime.to_string(),
+                &terms.to_string(),
+            )
+            .unwrap_or_else(|_| panic!("invalid terms for {chain}"));
+            let (asset, token) = if is_gas {
+                (
+                    "nep141:test-gas.near",
+                    "0x0000000000000000000000000000000000000000".to_owned(),
+                )
+            } else {
+                (asset, token)
+            };
+            q["version"] = json!(3);
+            q["profileChainId"] = json!(chain);
+            q["destinationChainId"] = json!(chain);
+            q["destinationToken"] = json!(token);
+            q["destinationAssetId"] = json!(asset);
+            q["destinationRecipient"] = json!(recipient);
+            for request in ["quoteRequest", "quoteResponse"] {
+                let req = if request == "quoteRequest" {
+                    &mut q[request]
+                } else {
+                    &mut q[request]["quoteRequest"]
+                };
+                req["recipient"] = json!(recipient);
+                req["destinationAsset"] = json!(asset);
+            }
+            q["vaultBinding"] = row["vaultRef"].clone();
+            q["allocation"] = json!({"cycleIndex":7,"journeyId":row["depositJourneyId"],"leg":p["leg"],"distribution":p["distribution"]});
+            if is_gas {
+                q["allocation"]["suballocation"] = p["suballocation"].clone();
+            }
+            q["providerFeeBps"] = json!(0);
+            q["feePolicy"] = json!({"version":"fixture","route":ctx.route,"totalBps":0,"appFees":[],"referral":null,"integratorFeeBps":0,"applicationFeeAtoms":"0"});
+            j["walletGeneration"] = row["walletGeneration"].clone();
+            j["intentId"] = row["intentId"].clone();
+            j["vaultRef"] = row["vaultRef"].clone();
+            j["journeyId"] = row["depositJourneyId"].clone();
+            j["cycleIndex"] = json!(7);
+            j["investmentSlot"] = json!(0);
+            j["operationId"] = p["operationId"].clone();
+            j["revision"] = json!(1);
+            let op =
+                PrivateEarnPayoutOperation::construct(proposal, vec![0; 32], Some(ctx)).unwrap();
+            let mut other = j.clone();
+            other["walletGeneration"] = json!("other");
+            assert!(
+                op.prepare(q.to_string(), b.to_string(), other.to_string())
+                    .is_err()
+            );
+            op.prepare(q.to_string(), b.to_string(), j.to_string())
+                .unwrap();
+            op.approve(op.review_hash().unwrap()).unwrap();
+            if chain == 1 {
+                assert!(op.sign(other.to_string()).is_err());
+                assert!(op.sign(j.to_string()).is_err());
+            } else {
+                assert!(op.sign(j.to_string()).is_ok());
+            }
+        }
+    }
+    #[test]
+    fn private_v3_rejects_unverified_manifest_and_legacy_entry_rejects_v3() {
+        let (mut p, _, _, _) = fixture("swap", 0, 0);
+        p["version"] = json!(3);
+        assert!(PrivateEarnPayoutOperation::new(p.to_string(), vec![0; 32]).is_err());
+        assert!(
+            PrivateEarnPayoutOperation::new_v3(
+                "{}".into(),
+                "{}".into(),
+                "{}".into(),
+                p.to_string(),
+                vec![0; 32]
+            )
+            .is_err()
+        );
     }
     #[test]
     fn version_two_ethereum_private_balance_signs_the_saved_distribution_once() {

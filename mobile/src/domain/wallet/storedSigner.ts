@@ -34,6 +34,8 @@ export type StoredSignerCapabilities = {
   earnDepositJourney?: boolean;
   earnDepositDistribution?: boolean;
   earnDepositPrivateFunding?: boolean;
+  earnVaultContractVersion?: 3;
+  earnVaultPolicies?: import("../earn/vaults").EarnPolicyTupleV1[];
   confidentialWithdrawals?: boolean;
   confidentialSaleProceeds?: boolean;
   fundingContractVersion?: 2 | 3;
@@ -167,6 +169,9 @@ export type FundingCashObservation = {
   syncPending: boolean;
 };
 export type OwnedPortfolioPosition = OwnedPortfolioAsset & {
+  vault?: import("../earn/vaults").VaultRefV1;
+  descriptor?: import("../earn/vaults").VaultDescriptorV1;
+  walletGeneration?: string;
   shareDecimals?: number | null;
   conversionEstimated?: boolean;
   shareAtoms: string | null;
@@ -222,6 +227,32 @@ export type MainnetPortfolioSnapshot = {
 
 /** All dialogs, file IO and authorization originate natively. No JS approve/export API. */
 export interface StoredSignerContract {
+  readVaultWithdrawalBalances?(
+    walletId: string,
+    vault: import("../earn/vaults").VaultRefV1,
+  ): Promise<unknown>;
+  prepareVaultWithdrawalV3?(
+    walletId: string,
+    request: {
+      earnContractVersion: 3;
+      vault: import("../earn/vaults").VaultRefV1;
+      amount: import("../earn/vaultWithdrawal").WithdrawalAmount;
+      requestId?: string;
+    },
+  ): Promise<unknown>;
+  findVaultWithdrawalV3?(walletId: string, vaultId: string): Promise<unknown>;
+  statusVaultWithdrawalV3?(walletId: string, id: string): Promise<unknown>;
+  confirmVaultWithdrawalV3?(walletId: string, id: string, revision: number): Promise<unknown>;
+  resumeVaultWithdrawalV3?(walletId: string, id: string, revision: number): Promise<unknown>;
+  cancelVaultWithdrawalV3?(walletId: string, id: string, revision: number): Promise<unknown>;
+
+  prepareEarnDepositV3?(
+    walletId: string,
+    vault: import("../earn/vaults").VaultRefV1,
+    budgetAtoms: string,
+    draftId: string | null,
+  ): Promise<unknown>;
+  findEarnDepositV3?(walletId: string, vaultId: string): Promise<unknown>;
   prepareNewEarnDistributionIntent?(
     walletId: string,
     profile: string,

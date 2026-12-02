@@ -5,10 +5,10 @@ Hosts `docs-site/` (Docusaurus) at **https://docs.gizu.io** with the same patter
 access control, an ACM certificate and a GitHub OIDC role for releases. DNS stays at
 Squarespace; only one CNAME for `docs` (plus the ACM validation CNAME) is added there.
 
-| Root | Resources | State key |
-|---|---|---|
-| `infra/certificate` | ACM certificate for `docs.gizu.io` in `us-east-1` | `docs-certificate/terraform.tfstate` |
-| `infra/site` | Private Frankfurt bucket `gizu-docs-<account>`, CloudFront + OAC, clean-URL function, cache/security policies, `gizu-docs-deploy` role | `docs-site/terraform.tfstate` |
+| Root                | Resources                                                                                                                              | State key                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `infra/certificate` | ACM certificate for `docs.gizu.io` in `us-east-1`                                                                                      | `docs-certificate/terraform.tfstate` |
+| `infra/site`        | Private Frankfurt bucket `gizu-docs-<account>`, CloudFront + OAC, clean-URL function, cache/security policies, `gizu-docs-deploy` role | `docs-site/terraform.tfstate`        |
 
 Both roots use the **existing landing state bucket** and its operator backend file
 (`deploy/landing/infra/operator.backend.hcl`), under their own keys.
@@ -83,14 +83,14 @@ Check `https://d….cloudfront.net` in a browser. Then route the hostname:
 Set these repository variables from the site outputs, then merges to `main` that touch
 `docs-site/**` publish automatically (`.github/workflows/docs-aws.yml`). PRs only build.
 
-| Variable | Value |
-|---|---|
-| `DOCS_AWS_ACCOUNT_ID` | AWS account ID |
-| `DOCS_DEPLOY_ROLE_ARN` | `deployment_role_arn` output |
-| `DOCS_BUCKET` | `bucket` output |
-| `DOCS_DISTRIBUTION_ID` | `distribution_id` output |
-| `DOCS_CLOUDFRONT_DOMAIN` | `cloudfront_domain` output |
-| `DOCS_DEPLOY_ENABLED` | `true` once the first manual publish is verified |
+| Variable                 | Value                                            |
+| ------------------------ | ------------------------------------------------ |
+| `DOCS_AWS_ACCOUNT_ID`    | AWS account ID                                   |
+| `DOCS_DEPLOY_ROLE_ARN`   | `deployment_role_arn` output                     |
+| `DOCS_BUCKET`            | `bucket` output                                  |
+| `DOCS_DISTRIBUTION_ID`   | `distribution_id` output                         |
+| `DOCS_CLOUDFRONT_DOMAIN` | `cloudfront_domain` output                       |
+| `DOCS_DEPLOY_ENABLED`    | `true` once the first manual publish is verified |
 
 To roll back, re-run **Docs AWS** on an earlier commit (`workflow_dispatch`) or restore
 previous object versions under `site/`.

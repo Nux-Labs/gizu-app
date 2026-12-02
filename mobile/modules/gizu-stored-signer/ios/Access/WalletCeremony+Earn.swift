@@ -27,6 +27,8 @@ extension WalletCeremony {
     if record.earnChain == 0 {
       return ["status": record.earnRecoveryRequired ? "recoveryRequired" : "absent"]
     }
+    if record.selectedVaultCycle { return ["status": "recoveryRequired"] }
+    try require([1, 4663].contains(record.earnChain))
     let profile = record.earnChain == 1 ? "ethereum-usdc" : "robinhood-usdg"
     let addresses = try deriveEarnCycleAddresses(entropy: record.entropy, chainId: UInt64(record.earnChain), cycleIndex: UInt32(record.earnCycleIndex))
     try require(addresses.count == 2 && addresses[0] != addresses[1])

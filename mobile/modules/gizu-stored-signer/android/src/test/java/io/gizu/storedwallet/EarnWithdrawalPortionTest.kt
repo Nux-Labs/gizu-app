@@ -5,6 +5,102 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EarnWithdrawalPortionTest {
+  @Test
+  fun scopedReturnRejectsOverspendingReceiptOrReviewedGasAndAssetFees() {
+    val portion = JSONObject().put("maximumGasFeeAtoms", "3").put("maximumAssetFeeAtoms", "2")
+    requireVaultReturnSpend(portion, "11", GuardedReturnSpend("9", "2", "3"))
+    for (spend in
+      listOf(
+        GuardedReturnSpend("10", "2", "3"),
+        GuardedReturnSpend("8", "3", "3"),
+        GuardedReturnSpend("9", "2", "4"),
+      )) {
+      assertThrows(IllegalStateException::class.java) {
+        requireVaultReturnSpend(portion, "11", spend)
+      }
+    }
+  }
+
+  @Test
+  fun canonicalVaultViewBoundsMaxByLiquidityAndRoundsPartialByPreview() =
+    kotlinx.coroutines.runBlocking {
+      val descriptor =
+        JSONObject()
+          .put("chainId", 8453)
+          .put("address", "0x" + "1".repeat(40))
+          .put("shareDecimals", 18)
+          .put("asset", JSONObject().put("address", "0x" + "2".repeat(40)).put("decimals", 6))
+      val hash = "0x" + "a".repeat(64)
+      val rpc =
+        object : TransferRpc {
+          override suspend fun call(method: String, params: org.json.JSONArray): Any {
+            if (method == "eth_chainId") return "0x2105"
+            if (method == "eth_getBlockByNumber")
+              return JSONObject()
+                .put("timestamp", "0x5")
+                .put("hash", hash)
+                .put("number", "0x1")
+                .put("parentHash", "0x" + "b".repeat(64))
+            assertEquals("eth_call", method)
+            assertEquals(hash, params.getJSONObject(1).getString("blockHash"))
+            val msg = params.getJSONObject(0)
+            val data = msg.getString("data")
+            val value =
+              when (data.take(10)) {
+                "0x38d52e0f" ->
+                  return "0x" +
+                    earnAddressWord(descriptor.getJSONObject("asset").getString("address"))
+                "0x313ce567" ->
+                  if (msg.getString("to") == descriptor.getString("address")) 18 else 6
+                "0x70a08231" -> 100
+                "0xd905777e" -> 80
+                "0xce96cb77" -> 60
+                "0x4cdad506" -> data.drop(10).toInt(16) * 2
+                "0xc6e6f592",
+                "0x0a28a477" -> (data.drop(10).toInt(16) + 1) / 2
+                else -> error(data)
+              }
+            return "0x" + earnNumberWord(value.toString())
+          }
+        }
+      val owner = "0x" + "3".repeat(40)
+      val max = readGuardedVaultShares(rpc, descriptor, owner, nowSeconds = { 5 })
+      assertEquals("30", max.capacityShares)
+      assertEquals("60", max.capacityAssets)
+      val partial = readGuardedVaultShares(rpc, descriptor, owner, "11", nowSeconds = { 5 })
+      assertEquals("6", partial.selectedShares)
+      assertEquals("12", partial.previewAssets)
+    }
+
+  @Test
+  fun guardedPortionPinsSharesAndReceiptBudgetAcrossSupportedChains() {
+    for (chain in listOf(1, 143, 4663, 8453, 42161, 43114)) {
+      val capacity =
+        JSONObject()
+          .put("assetsAtoms", "40")
+          .put("capacitySharesAtoms", "20")
+          .put("chainId", chain)
+          .put("vaultAddress", "v1")
+          .put("recipient", "r")
+          .put("assetAddress", "u")
+      val partial = freezeVaultWithdrawalPortion(capacity, "12", "6", "12", "1", "2")
+      val max = freezeVaultWithdrawalPortion(capacity, "40", "20", "40", "1", "2")
+      assertEquals("6", partial.getString("selectedSharesAtoms"))
+      assertEquals("20", max.getString("selectedSharesAtoms"))
+      val receipt =
+        JSONObject(partial.toString())
+          .put("burnedSharesAtoms", "6")
+          .put("receivedAssetsAtoms", "13")
+      assertEquals("13", vaultReceiptReturnBudget(partial, receipt))
+      assertThrows(IllegalStateException::class.java) {
+        vaultReceiptReturnBudget(partial, receipt.put("vaultAddress", "v2"))
+      }
+      assertThrows(IllegalStateException::class.java) {
+        freezeVaultWithdrawalPortion(capacity, "12", "21", "12", "1", "2")
+      }
+    }
+  }
+
   private fun source() =
     JSONObject()
       .put("walletId", "wallet")

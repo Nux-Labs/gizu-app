@@ -1,5 +1,7 @@
 import { getJson } from "./http";
-import { catalogEarnProfile } from "@/domain/earn/catalog";
+import type { StoredSignerCapabilities } from "@/domain/wallet/storedSigner";
+import { getSignerCapabilities } from "./wallet/nativeBridge";
+import { catalogEarnProfile, catalogEarnVault, catalogRegistration } from "@/domain/earn/catalog";
 import { earnProfiles } from "@/domain/earn/types";
 import type {
   Opportunity,
@@ -139,7 +141,10 @@ function isTvlRecord(value: unknown): value is TvlRecord {
   return isRecord(value) && isFiniteNumber(value.total) && value.total >= 0;
 }
 
-export function createOpportunityService(baseUrl: string): OpportunityService {
+export function createOpportunityService(
+  baseUrl: string,
+  nativeCapabilities = getSignerCapabilities,
+): OpportunityService {
   const root = baseUrl.replace(/\/$/, "");
   let enabledChains = new Set<number>([
     143,
@@ -183,40 +188,54 @@ export function createOpportunityService(baseUrl: string): OpportunityService {
       if (hasChainCatalog && !enabledChains.has(chainId))
         throw new Error("Chain is not available in the vault catalog.");
       const protocol = query.protocol ? `&protocol=${encodeURIComponent(query.protocol)}` : "";
-      const params = `chainId=${chainId}&page=${query.page}&items=8&search=${encodeURIComponent(query.search)}${protocol}`;
-      const body = await getJson(
-        `${root}/v1/opportunities?${params}`,
-        signal,
-        "Vault catalog unavailable.",
-      );
-      if (
-        !isRecord(body) ||
-        !Array.isArray(body.list) ||
-        !body.list.every(isOpportunity) ||
-        body.list.some((row) => row.chainId !== chainId) ||
-        (body.partial !== undefined && typeof body.partial !== "boolean") ||
-        (body.facets !== undefined && !isFacets(body.facets)) ||
-        body.page !== query.page ||
-        body.items !== 8 ||
-        typeof body.total !== "number" ||
-        !Number.isSafeInteger(body.total) ||
-        body.total < 0 ||
-        body.list.length > 8 ||
-        new Set(body.list.map((row) => row.id)).size !== body.list.length
-      ) {
-        throw new Error("Invalid vault catalog response.");
+      let caps: StoredSignerCapabilities | null | undefined;
+      // Registry (256), historical profiles (2) and configured promotions (64) bound the scan.
+      for (let offset = 0; offset <= 40; offset++) {
+        const page = query.page + offset;
+        const params = `chainId=${chainId}&page=${page}&items=8&search=${encodeURIComponent(query.search)}${protocol}`;
+        const body = await getJson(
+          `${root}/v1/opportunities?${params}`,
+          signal,
+          "Vault catalog unavailable.",
+        );
+        if (
+          !isRecord(body) ||
+          !Array.isArray(body.list) ||
+          !body.list.every(isOpportunity) ||
+          body.list.some((row) => row.chainId !== chainId) ||
+          (body.partial !== undefined && typeof body.partial !== "boolean") ||
+          (body.facets !== undefined && !isFacets(body.facets)) ||
+          body.page !== page ||
+          body.items !== 8 ||
+          typeof body.total !== "number" ||
+          !Number.isSafeInteger(body.total) ||
+          body.total < 0 ||
+          body.list.length > 8 ||
+          new Set(body.list.map((row) => row.id)).size !== body.list.length
+        ) {
+          throw new Error("Invalid vault catalog response.");
+        }
+        enabledChains.add(chainId);
+        const hasRegistrations = body.list.some((row) => row.earnVault);
+        if (hasRegistrations && caps === undefined)
+          caps = await nativeCapabilities().catch(() => null);
+        const list = body.list.filter(
+          (row) =>
+            row.featured === true ||
+            catalogEarnProfile(row) !== null ||
+            catalogEarnVault(row, caps ?? null) !== null,
+        );
+        // Featured entries can span multiple pages. Older broad investment catalogs
+        // still omit unsupported rows and their unusable pagination cursor.
+        const total =
+          hasRegistrations ||
+          (list.some((row) => row.featured === true) && list.length === body.list.length)
+            ? body.total
+            : page * 8 + list.length;
+        if (list.length === 0 && hasRegistrations && (page + 1) * 8 < total) continue;
+        return { ...body, list, total } as OpportunityPage;
       }
-      enabledChains.add(chainId);
-      const list = body.list.filter(
-        (row) => row.featured === true || catalogEarnProfile(row) !== null,
-      );
-      // Featured entries can span multiple pages. Older broad investment catalogs
-      // still omit unsupported rows and their unusable pagination cursor.
-      const total =
-        list.some((row) => row.featured === true) && list.length === body.list.length
-          ? body.total
-          : query.page * 8 + list.length;
-      return { ...body, list, total } as OpportunityPage;
+      throw new Error("Invalid vault catalog response.");
     },
     async detail(id, signal) {
       configured();
@@ -229,11 +248,17 @@ export function createOpportunityService(baseUrl: string): OpportunityService {
         !isRecord(body) ||
         !isDetail(body.opportunity) ||
         body.opportunity.id !== id ||
-        !enabledChains.has(body.opportunity.chainId)
+        (!enabledChains.has(body.opportunity.chainId) &&
+          (hasChainCatalog || !catalogRegistration(body.opportunity)))
       ) {
         throw new Error("Invalid vault response.");
       }
-      if (body.opportunity.featured !== true && catalogEarnProfile(body.opportunity) === null)
+      const caps = body.opportunity.earnVault ? await nativeCapabilities().catch(() => null) : null;
+      if (
+        body.opportunity.featured !== true &&
+        catalogEarnProfile(body.opportunity) === null &&
+        !catalogEarnVault(body.opportunity, caps)
+      )
         throw new Error("Deposits to this vault are not available in Gizu yet.");
       return body.opportunity;
     },

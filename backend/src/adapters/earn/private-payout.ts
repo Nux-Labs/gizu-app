@@ -1,11 +1,35 @@
+import { qualifiedGasAsset, type GasAsset } from "./vault-gas-asset.ts";
+import {
+  earnChainSchema,
+  type EarnChainId,
+  type VaultRefV1,
+  canonicalJson,
+  vaultRefSchema,
+} from "../../domain/earn-vaults.ts";
+import { providerAsset, providerAssetById } from "./vault-provider-assets.ts";
+import { earnExecutionChain } from "./execution-policy.ts";
+import { receiptPermitFundingSchema } from "../../ports/source-funding.port.ts";
+import {
+  baseUsdcAssetId,
+  arbitrumUsdcAssetId,
+  avalancheUsdcAssetId,
+} from "../aurora/assets.ts";
 import { CoordinationError } from "./operation-coordinator.ts";
-import { qualifyAuroraFees, type AuroraFeeProof } from "./fee-policy.ts";
+import {
+  requireVaultFeeRoute,
+  qualifyAuroraFees,
+  type AuroraFeeProof,
+} from "./fee-policy.ts";
 import { z } from "zod";
 import {
   distributionSchema,
   payoutLegSchema,
   validDistributionLeg,
-  distributionAmount,
+  bindVaultSlotBudget,
+  selectedVaultAllocation,
+  payoutSuballocationSchema,
+  payoutChildSuffix,
+  type PayoutSuballocation,
   type Distribution,
   type PayoutLeg,
 } from "./distribution.ts";
@@ -14,7 +38,6 @@ import { evmReadTransport } from "../evm/read-transport.ts";
 import { base58 } from "@scure/base";
 import {
   createPublicClient,
-  defineChain,
   erc20Abi,
   getAddress,
   keccak256,
@@ -24,7 +47,6 @@ import {
   parseEventLogs,
 } from "viem";
 import type { Address, Hex } from "viem";
-import { mainnet } from "viem/chains";
 import { ConfidentialSettlement } from "../aurora/settlement.ts";
 import { authenticateEarnRead } from "../aurora/confidential-balance.ts";
 import { auroraApi } from "../aurora/http.ts";
@@ -34,8 +56,7 @@ import {
   ethereumUsdcAssetId,
   robinhoodUsdgAssetId,
 } from "../aurora/assets.ts";
-import { monadUsdc } from "../pimlico/source-funding.ts";
-import { ROBINHOOD_PROFILE, robinhoodChain } from "./robinhood-vault.ts";
+import { ROBINHOOD_PROFILE } from "./robinhood-vault.ts";
 import {
   NativeGatewayError,
   parseAuroraFeeQualification,
@@ -103,6 +124,31 @@ const payoutPrepareBase = z
     replaceExpiredUnsigned: z.boolean().optional(),
   })
   .strict();
+const vaultPayoutBase = payoutPrepareBase.extend({
+  registeredAssetId: z.string().min(8).max(256).optional(),
+  suballocation: payoutSuballocationSchema.optional(),
+  earnContractVersion: z.literal(3),
+  vault: vaultRefSchema,
+  journeyId: id,
+  profileChainId: earnChainSchema,
+  sourceAccountIndex: z.literal(1),
+  distribution: distributionSchema,
+  leg: z
+    .string()
+    .regex(/^invest:[0-4]$/)
+    .pipe(payoutLegSchema),
+  source: source.extend({
+    originAsset: z.enum([
+      monadUsdcAssetId,
+      baseUsdcAssetId,
+      arbitrumUsdcAssetId,
+      avalancheUsdcAssetId,
+    ]),
+    sourceProof: receiptPermitFundingSchema.optional(),
+  }),
+});
+export const vaultPayoutPrepareInput =
+  vaultPayoutBase.refine(validDistributionLeg);
 const payoutSubmitBase = z
   .object({
     operationId: id,
@@ -155,6 +201,7 @@ const internalWithdrawalPrepare = withdrawalPrepareInput.extend({
 });
 const internalPrepareInput = z.union([
   payoutPrepareInput,
+  vaultPayoutPrepareInput,
   internalWithdrawalPrepare,
 ]);
 export const withdrawalSubmitInput = payoutSubmitBase.extend({
@@ -180,8 +227,10 @@ export type PayoutPrepareInput = z.input<typeof payoutPrepareInput>;
 export type PayoutSubmitInput = z.input<typeof payoutSubmitInput>;
 export type PayoutSettlementInput = z.input<typeof payoutSettlementInput>;
 export interface PrivatePayoutConfiguration extends NativeGatewayConfiguration {
+  gasAssets?: readonly GasAsset[];
   ethereumRpcUrl?: string;
   monadRpcUrl?: string;
+  vaultRpcUrls?: Record<number, string | undefined>;
   robinhoodRpcUrl?: string;
   recoveryKey?: string;
 }
@@ -380,7 +429,7 @@ export function boundUnsignedPayoutDeadline(
 export interface PayoutCreditProof {
   operationId: string;
   revision: number;
-  profileChainId: 1 | 4663;
+  profileChainId: EarnChainId;
   sourceQuoteId: string;
   sourceTransactionHash: string;
   sourceHistoryId: Hex;
@@ -388,7 +437,7 @@ export interface PayoutCreditProof {
   sourceOwner: Address;
   sourceAssetId: string;
   sourceToken: Address;
-  sourceChainId: 143 | 1 | 4663;
+  sourceChainId: EarnChainId;
   sourceDecimals: 6 | 18;
   creditedAtoms: string;
   privateTokenId: string;
@@ -397,9 +446,16 @@ export interface PayoutCreditProof {
   authenticatedBodyHash: Hex;
 }
 export interface PayoutQuoteBinding {
+  earnContractVersion?: 3;
+  vaultBinding?: VaultRefV1;
+  suballocation?: PayoutSuballocation;
+  journeyId?: string;
+  cycleIndex?: number;
+  sourceAccountIndex?: number;
+  splitOffsetAtoms?: string;
   operationId: string;
   revision: number;
-  profileChainId: 1 | 4663;
+  profileChainId: EarnChainId;
   leg: PayoutLeg | "withdrawal";
   distribution?: Distribution;
   quoteId: Hex;
@@ -413,7 +469,7 @@ export interface PayoutQuoteBinding {
   sourceAssetId: string;
   privateTokenId: string;
   amountAtoms: string;
-  destinationChainId: 1 | 143 | 4663;
+  destinationChainId: EarnChainId;
   destinationAsset: string;
   destinationToken: Address;
   destinationRecipient: Address;
@@ -456,8 +512,22 @@ const omitRead = {
 } as const;
 const sourceRequestSchema = z.union([
   payoutPrepareBase.omit(omitRead).refine(validDistributionLeg),
+  vaultPayoutBase.omit(omitRead).refine(validDistributionLeg),
   internalWithdrawalPrepare.omit(omitRead),
 ]);
+function payoutCycleFingerprint(request: PayoutSourceRequest) {
+  return JSON.stringify({
+    source: request.source,
+    ...("vault" in request
+      ? { vault: request.vault, journeyId: request.journeyId }
+      : {}),
+    profileChainId: request.profileChainId,
+    sourceAccountIndex: request.sourceAccountIndex,
+    cycleIndex: request.cycleIndex,
+    splitOffsetAtoms: request.splitOffsetAtoms,
+    distribution: request.distribution,
+  });
+}
 function sourceRequest(
   i: z.output<typeof internalPrepareInput>,
 ): PayoutSourceRequest {
@@ -602,18 +672,34 @@ export class PrivatePayoutGateway {
   private prune() {
     // Provider work is bounded; keep all associations while preparation or a
     // submission is in flight. Native envelopes and PG commitments outlive caches.
-    if(this.active>0||this.pending.size>0)return;
-    for(const [key,entry] of this.records)if(entry.retireAt<=this.now())this.records.delete(key);
-    for(const [role,row] of this.roles)if(!this.records.has(row.key))this.roles.delete(role);
-    const scopes=new Set<string>(),nonces=new Set<string>();
-    for(const entry of this.records.values()){
-      const source=entry.request.source;
-      scopes.add([source.confidentialAccount,source.depositAddress,source.transactionHash].map(v=>v.toLowerCase()).join(":"));
-      const message=messageSchema.parse(strictJson(entry.prepared.intent.payload));
-      nonces.add(source.confidentialAccount.toLowerCase()+":"+message.nonce);
+    if (this.active > 0 || this.pending.size > 0) return;
+    for (const [key, entry] of this.records)
+      if (entry.retireAt <= this.now()) this.records.delete(key);
+    for (const [role, row] of this.roles)
+      if (!this.records.has(row.key)) this.roles.delete(role);
+    const scopes = new Set<string>(),
+      nonces = new Set<string>();
+    for (const entry of this.records.values()) {
+      const source = entry.request.source;
+      scopes.add(
+        [
+          source.confidentialAccount,
+          source.depositAddress,
+          source.transactionHash,
+        ]
+          .map((v) => v.toLowerCase())
+          .join(":"),
+      );
+      const message = messageSchema.parse(
+        strictJson(entry.prepared.intent.payload),
+      );
+      nonces.add(
+        source.confidentialAccount.toLowerCase() + ":" + message.nonce,
+      );
     }
-    for(const scope of this.cycles.keys())if(!scopes.has(scope))this.cycles.delete(scope);
-    this.nonces=nonces;
+    for (const scope of this.cycles.keys())
+      if (!scopes.has(scope)) this.cycles.delete(scope);
+    this.nonces = nonces;
   }
   private checkRate(client: string, distribution?: Distribution) {
     this.prune();
@@ -637,17 +723,23 @@ export class PrivatePayoutGateway {
   private nonces = new Set<string>();
   constructor(
     private config: PrivatePayoutConfiguration = {},
-    deps: { fetcher?: typeof fetch; now?: () => number } = {},
+    deps: {
+      fetcher?: typeof fetch;
+      now?: () => number;
+      settlement?: ConfidentialSettlement;
+    } = {},
   ) {
     this.recovery = new EarnRecoveryEnvelope(config.recoveryKey);
     this.fetcher = deps.fetcher ?? fetch;
     this.now = deps.now ?? Date.now;
-    this.settlement = new ConfidentialSettlement(
-      config.auroraApiKey,
-      this.fetcher,
-      this.now,
-      config.recoveryKey,
-    );
+    this.settlement =
+      deps.settlement ??
+      new ConfidentialSettlement(
+        config.auroraApiKey,
+        this.fetcher,
+        this.now,
+        config.recoveryKey,
+      );
     this.fees = config.auroraFeeQualification
       ? parseAuroraFeeQualification(
           JSON.stringify(config.auroraFeeQualification),
@@ -678,6 +770,7 @@ export class PrivatePayoutGateway {
       leg: string;
       quoteId?: string;
       distribution?: Distribution;
+      suballocation?: PayoutSuballocation;
     },
   ): RecordEntry {
     try {
@@ -701,6 +794,9 @@ export class PrivatePayoutGateway {
       });
       const message = messageSchema.parse(strictJson(unsigned.intent.payload));
       if (
+        canonicalJson(
+          ("suballocation" in request ? request.suballocation : null) ?? null,
+        ) !== canonicalJson(identity.suballocation ?? null) ||
         request.operationId !== identity.operationId ||
         request.revision !== identity.revision ||
         request.leg !== identity.leg ||
@@ -754,7 +850,7 @@ export class PrivatePayoutGateway {
       ]
         .map((v) => v.toLowerCase())
         .join(":");
-      const role = `${fundingScope}:${request.leg}`,
+      const role = `${fundingScope}:${request.leg}${payoutChildSuffix("suballocation" in request ? request.suballocation : undefined)}`,
         prior = this.roles.get(role);
       if (prior && (prior.key !== key || prior.fingerprint !== fingerprint))
         throw new Error("Conflicting restored role");
@@ -765,21 +861,14 @@ export class PrivatePayoutGateway {
         retireAt: this.now() + 86400000,
         restored: true,
       };
-      const cycleFingerprint = JSON.stringify({
-          source: request.source,
-          profileChainId: request.profileChainId,
-          sourceAccountIndex: request.sourceAccountIndex,
-          cycleIndex: request.cycleIndex,
-          splitOffsetAtoms: request.splitOffsetAtoms,
-          distribution: request.distribution,
-        }),
-        cycle = this.cycles.get(fundingScope);
+      const cycleFingerprint = payoutCycleFingerprint(request);
+      const cycle = this.cycles.get(fundingScope);
       if (
         cycle &&
         (cycle.fingerprint !== cycleFingerprint ||
           cycle.creditedAtoms !== c.creditedAtoms)
       )
-        throw new Error("Conflicting recovered credit");
+        throw Error("Conflicting recovered credit");
       this.cycles.set(fundingScope, {
         fingerprint: cycleFingerprint,
         creditedAtoms: c.creditedAtoms,
@@ -794,32 +883,49 @@ export class PrivatePayoutGateway {
       throw new NativeGatewayError(409, "EARN_PAYOUT_RECOVERY_INVALID");
     }
   }
-  private key(i: { operationId: string; revision: number; leg: string }) {
-    return `${i.operationId}:${i.revision}:${i.leg}`;
+  private key(i: {
+    operationId: string;
+    revision: number;
+    leg: string;
+    suballocation?: PayoutSuballocation;
+  }) {
+    return `${i.operationId}:${i.revision}:${i.leg}${payoutChildSuffix(i.suballocation)}`;
   }
-  private client(chain: 1 | 143 | 4663) {
+  private client(chain: EarnChainId) {
+    const execution = earnExecutionChain(chain);
     const url =
-      chain === 143
-        ? (this.config.monadRpcUrl ?? "https://rpc.monad.xyz")
-        : chain === 1
-          ? this.config.ethereumRpcUrl
-          : this.config.robinhoodRpcUrl;
+      chain === 1
+        ? this.config.ethereumRpcUrl
+        : chain === 4663
+          ? this.config.robinhoodRpcUrl
+          : (this.config.vaultRpcUrls?.[chain] ??
+            (chain === 143 ? this.config.monadRpcUrl : undefined) ??
+            execution.rpcUrls.default.http[0]);
     if (!url) throw new NativeGatewayError(503, "EARN_PAYOUT_RPC_UNCONFIGURED");
     return createPublicClient({
-      chain:
-        chain === 143
-          ? defineChain({
-              id: 143,
-              name: "Monad Mainnet",
-              nativeCurrency: { name: "MON", symbol: "MON", decimals: 18 },
-              rpcUrls: { default: { http: [url] } },
-            })
-          : chain === 1
-            ? mainnet
-            : robinhoodChain,
+      chain: execution,
       transport: evmReadTransport(url, this.fetcher),
       cacheTime: 0,
     });
+  }
+  prepareVault(
+    value: z.input<typeof vaultPayoutPrepareInput>,
+    client = "vault-payout",
+  ) {
+    const request = vaultPayoutPrepareInput.parse(value);
+    requireVaultFeeRoute(
+      this.fees,
+      request.suballocation?.purpose === "gas-reserve"
+        ? qualifiedGasAsset(this.config.gasAssets, request.profileChainId)
+            .feeRoute
+        : request.registeredAssetId
+          ? providerAssetById(
+              request.registeredAssetId,
+              this.config.providerAssets,
+            )!.payoutFeeRoute
+          : providerAsset(request.profileChainId).payoutFeeRoute,
+    );
+    return this.prepareRequest(request, client);
   }
   private async bounded<T>(fn: () => Promise<T>): Promise<T> {
     if (this.active >= 4) throw new NativeGatewayError(429, "EARN_PAYOUT_BUSY");
@@ -910,19 +1016,13 @@ export class PrivatePayoutGateway {
     ]
       .map((v) => v.toLowerCase())
       .join(":");
-    const cycleFingerprint = JSON.stringify({
-      source: i.source,
-      profileChainId: i.profileChainId,
-      sourceAccountIndex: i.sourceAccountIndex,
-      cycleIndex: i.cycleIndex,
-      splitOffsetAtoms: i.splitOffsetAtoms,
-      distribution: i.distribution,
-    });
+    const cycleFingerprint = payoutCycleFingerprint(i);
     const cycle = this.cycles.get(fundingScope);
     if (cycle && cycle.fingerprint !== cycleFingerprint)
       throw new NativeGatewayError(409, "EARN_PAYOUT_CREDIT_BOUND");
+    const split = "suballocation" in i ? i.suballocation : undefined;
     const key = this.key(i),
-      role = `${fundingScope}:${i.leg}`,
+      role = `${fundingScope}:${i.leg}${payoutChildSuffix(split)}`,
       fingerprint = JSON.stringify(sourceRequest(i));
     if (i.recoveryEnvelope) this.restore(i.recoveryEnvelope, i);
     const existingRole = this.roles.get(role);
@@ -947,7 +1047,11 @@ export class PrivatePayoutGateway {
     if (existing) {
       try {
         const { quoteId, ...expectation } = i.source;
-        const fresh = await this.settlement.read(i.signedData, expectation, true);
+        const fresh = await this.settlement.read(
+          i.signedData,
+          expectation,
+          true,
+        );
         if (
           fresh.status !== "credited" ||
           fresh.creditedAtoms !== existing.prepared.sourceCredit.creditedAtoms
@@ -981,18 +1085,69 @@ export class PrivatePayoutGateway {
     }
     if (this.records.size + this.pending.size >= 512)
       throw new NativeGatewayError(503, "EARN_PAYOUT_CAPACITY");
-    this.roles.set(role, {key,fingerprint});
+    this.roles.set(role, { key, fingerprint });
     const promise = this.bounded(async () => {
       try {
         const { quoteId: sourceQuoteId, ...expectation } = i.source;
-        const verified = await this.settlement.read(i.signedData, expectation, true);
+        const verified = await this.settlement.read(
+          i.signedData,
+          expectation,
+          i.source.originAsset !== avalancheUsdcAssetId,
+        );
         if (
           verified.status !== "credited" ||
           BigInt(verified.creditedAtoms) <
             (i.leg === "withdrawal" || i.distribution ? 1n : 10n)
         )
           throw new Error("Actual source credit required");
-        await this.config.coordination?.bind("payout-role", role, {key,fingerprint}, this.now()+86400000);
+        if ("vault" in i && this.config.coordination)
+          await bindVaultSlotBudget(
+            this.config.coordination,
+            {
+              confidentialAccount: i.source.confidentialAccount,
+              recipient: i.recipient,
+              journeyId: i.journeyId,
+              cycleIndex: i.cycleIndex,
+              leg: i.leg,
+              vault: i.vault,
+              distribution: i.distribution,
+            },
+            split,
+          );
+        if (i.distribution && this.config.coordination)
+          await this.config.coordination.bind(
+            "earn-source-slot-mode",
+            [fundingScope, i.leg],
+            split
+              ? {
+                  budget: split.distributionBudgetAtoms,
+                  gas: split.slotGasInputUsdcAtoms,
+                }
+              : "unsplit",
+            253402300799000,
+          );
+        if (split) {
+          if (!this.config.coordination)
+            throw Error("Durable split reservation required");
+          await this.config.coordination.bind(
+            "payout-role",
+            fundingScope + ":" + i.leg,
+            {
+              split: 1,
+              cycle: cycleFingerprint,
+              recipient: i.recipient.toLowerCase(),
+              budget: split.distributionBudgetAtoms,
+              gas: split.slotGasInputUsdcAtoms,
+            },
+            253402300799000,
+          );
+        }
+        await this.config.coordination?.bind(
+          "payout-role",
+          role,
+          { key, fingerprint },
+          this.now() + 86400000,
+        );
         const settledCycle = this.cycles.get(fundingScope);
         if (
           settledCycle &&
@@ -1002,7 +1157,15 @@ export class PrivatePayoutGateway {
           throw new NativeGatewayError(409, "EARN_PAYOUT_CREDIT_BOUND");
         if (!settledCycle && this.cycles.size >= 512)
           throw new NativeGatewayError(503, "EARN_PAYOUT_CAPACITY");
-        await this.config.coordination?.bind("payout-credit",fundingScope,{fingerprint:cycleFingerprint,creditedAtoms:verified.creditedAtoms},this.now()+86400000);
+        await this.config.coordination?.bind(
+          "payout-credit",
+          fundingScope,
+          {
+            fingerprint: cycleFingerprint,
+            creditedAtoms: verified.creditedAtoms,
+          },
+          this.now() + 86400000,
+        );
         this.cycles.set(fundingScope, {
           fingerprint: cycleFingerprint,
           creditedAtoms: verified.creditedAtoms,
@@ -1011,27 +1174,47 @@ export class PrivatePayoutGateway {
           offset = BigInt(i.splitOffsetAtoms),
           hold = (offset + credited) / 10n - offset / 10n,
           amount = i.distribution
-            ? distributionAmount(i.distribution, i.leg, offset, credited)
+            ? selectedVaultAllocation(
+                split,
+                i.distribution,
+                i.leg,
+                offset,
+                credited,
+              )
             : i.leg === "withdrawal"
               ? credited
               : i.leg === "hold"
                 ? hold
                 : credited - hold;
-        const recipient = i.recipient,
-          token =
-            i.leg === "withdrawal"
-              ? monadUsdc
-              : i.profileChainId === 1
-                ? getAddress("0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
-                : ROBINHOOD_PROFILE.token,
-          destinationAsset =
-            i.leg === "withdrawal"
-              ? monadUsdcAssetId
-              : i.profileChainId === 1
-                ? ethereumUsdcAssetId
-                : robinhoodUsdgAssetId;
-        const destinationChainId =
-          i.leg === "withdrawal" ? 143 : i.profileChainId;
+        const recipient = i.recipient;
+        const underlying =
+          "registeredAssetId" in i && i.registeredAssetId
+            ? providerAssetById(i.registeredAssetId, this.config.providerAssets)
+            : providerAsset(i.leg === "withdrawal" ? 143 : i.profileChainId);
+        if (
+          !underlying ||
+          underlying.chainId !==
+            (i.leg === "withdrawal" ? 143 : i.profileChainId)
+        )
+          throw Error("Unqualified underlying");
+        const gas =
+          split?.purpose === "gas-reserve"
+            ? qualifiedGasAsset(this.config.gasAssets, i.profileChainId)
+            : undefined;
+        const destination = gas
+          ? {
+              ...underlying,
+              token: gas.address,
+              assetId: gas.assetId,
+              decimals: gas.decimals,
+              payoutFeeRoute: gas.feeRoute,
+            }
+          : underlying;
+        const {
+          token,
+          assetId: destinationAsset,
+          chainId: destinationChainId,
+        } = destination;
         const client = this.client(destinationChainId);
         if ((await client.getChainId()) !== destinationChainId)
           throw new Error("Wrong destination chain");
@@ -1043,24 +1226,33 @@ export class PrivatePayoutGateway {
           Number(block.timestamp) * 1000 > this.now() + 5000
         )
           throw new Error("Stale destination reference");
-        const [decimals, initial, code] = await Promise.all([
-          client.readContract({
-            address: token,
-            abi: erc20Abi,
-            functionName: "decimals",
-            blockNumber: block.number,
-          }),
-          client.readContract({
-            address: token,
-            abi: erc20Abi,
-            functionName: "balanceOf",
-            args: [recipient],
-            blockNumber: block.number,
-          }),
-          client.getCode({ address: token, blockNumber: block.number }),
-        ]);
-        if (decimals !== 6 || !code || code === "0x")
-          throw new Error("Unsupported destination token");
+        const initial =
+          gas?.kind === "native"
+            ? await client.getBalance({
+                address: recipient,
+                blockNumber: block.number,
+              })
+            : await (async () => {
+                const [decimals, balance, code] = await Promise.all([
+                  client.readContract({
+                    address: token,
+                    abi: erc20Abi,
+                    functionName: "decimals",
+                    blockNumber: block.number,
+                  }),
+                  client.readContract({
+                    address: token,
+                    abi: erc20Abi,
+                    functionName: "balanceOf",
+                    args: [recipient],
+                    blockNumber: block.number,
+                  }),
+                  client.getCode({ address: token, blockNumber: block.number }),
+                ]);
+                if (decimals !== destination.decimals || !code || code === "0x")
+                  throw new Error("Unsupported destination token");
+                return balance;
+              })();
         const observed = this.now(),
           request = {
             dry: false,
@@ -1094,11 +1286,7 @@ export class PrivatePayoutGateway {
         try {
           feePolicy = qualifyAuroraFees(
             this.fees,
-            i.leg === "withdrawal"
-              ? "withdrawal"
-              : i.profileChainId === 1
-                ? "payoutEthereum"
-                : "payoutRobinhood",
+            i.leg === "withdrawal" ? "withdrawal" : destination.payoutFeeRoute,
             qr,
           );
         } catch {
@@ -1209,7 +1397,12 @@ export class PrivatePayoutGateway {
           i.source.confidentialAccount.toLowerCase() + ":" + message.nonce;
         if (this.nonces.has(nonceKey))
           throw new Error("Repeated private nonce");
-        await this.config.coordination?.bind("payout-nonce",nonceKey,{key,payload:intent.payload},this.now()+86400000);
+        await this.config.coordination?.bind(
+          "payout-nonce",
+          nonceKey,
+          { key, payload: intent.payload },
+          this.now() + 86400000,
+        );
         const sourceHistoryId = digest({
           confidentialAccount: verified.confidentialAddress,
           depositAddress: verified.depositAddress,
@@ -1240,8 +1433,11 @@ export class PrivatePayoutGateway {
                 : i.source.routeKind === "returnUsdc"
                   ? getAddress("0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
                   : ROBINHOOD_PROFILE.token
-              : monadUsdc,
-          sourceChainId: i.leg === "withdrawal" ? i.profileChainId : 143,
+              : providerAssetById(i.source.originAsset)!.token,
+          sourceChainId:
+            i.leg === "withdrawal"
+              ? i.profileChainId
+              : providerAssetById(i.source.originAsset)!.chainId,
           sourceDecimals:
             i.leg === "withdrawal" && i.source.routeKind === "returnEth"
               ? 18
@@ -1252,7 +1448,20 @@ export class PrivatePayoutGateway {
           expiresAtMs: this.now() + 60000,
           authenticatedBodyHash: digest(verified),
         };
+        const vaultTerms =
+          "vault" in i
+            ? {
+                earnContractVersion: 3 as const,
+                vaultBinding: i.vault,
+                ...(split ? { suballocation: split } : {}),
+                journeyId: i.journeyId,
+                cycleIndex: i.cycleIndex,
+                sourceAccountIndex: i.sourceAccountIndex,
+                splitOffsetAtoms: i.splitOffsetAtoms,
+              }
+            : {};
         const quoteId = digest({
+          ...vaultTerms,
           operationId: i.operationId,
           revision: i.revision,
           leg: i.leg,
@@ -1271,6 +1480,7 @@ export class PrivatePayoutGateway {
           payload: intent.payload,
         });
         const quote: PayoutQuoteBinding = {
+          ...vaultTerms,
           operationId: i.operationId,
           revision: i.revision,
           profileChainId: i.profileChainId,
@@ -1340,7 +1550,11 @@ export class PrivatePayoutGateway {
         this.nonces.add(nonceKey);
         return prepared;
       } catch (error) {
-        if (error instanceof NativeGatewayError || error instanceof CoordinationError) throw error;
+        if (
+          error instanceof NativeGatewayError ||
+          error instanceof CoordinationError
+        )
+          throw error;
         throw new NativeGatewayError(502, "EARN_PRIVATE_PAYOUT_UNAVAILABLE");
       }
     });
@@ -1437,15 +1651,51 @@ export class PrivatePayoutGateway {
       throw new NativeGatewayError(409, "EARN_PAYOUT_EXPIRED");
     entry.signedHash = signedHash;
     entry.submission = this.bounded(async () => {
-      if(this.config.coordination){
-        const request=entry.request,key=this.key(request);
-        const fundingScope=[request.source.confidentialAccount,request.source.depositAddress,request.source.transactionHash].map(v=>v.toLowerCase()).join(":");
-        const role=`${fundingScope}:${request.leg}`,expires=q.expiresAtMs+86400000;
-        await this.config.coordination.bind("payout-role",role,{key,fingerprint:entry.fingerprint},expires);
-        const cycleFingerprint=JSON.stringify({source:request.source,profileChainId:request.profileChainId,sourceAccountIndex:request.sourceAccountIndex,cycleIndex:request.cycleIndex,splitOffsetAtoms:request.splitOffsetAtoms,distribution:request.distribution});
-        await this.config.coordination.bind("payout-credit",fundingScope,{fingerprint:cycleFingerprint,creditedAtoms:entry.prepared.sourceCredit.creditedAtoms},expires);
-        if(!await this.config.coordination.claim("payout-send",role,{signedHash},expires))
-          return freeze({operationId:i.operationId,revision:i.revision,leg:i.leg,...(q.distribution ? {distribution:q.distribution} : {}),quoteId:q.quoteId,status:"submissionUnknown" as const,signedBodyHash:signedHash});
+      if (this.config.coordination) {
+        const request = entry.request,
+          key = this.key(request);
+        const fundingScope = [
+          request.source.confidentialAccount,
+          request.source.depositAddress,
+          request.source.transactionHash,
+        ]
+          .map((v) => v.toLowerCase())
+          .join(":");
+        const role = `${fundingScope}:${request.leg}${payoutChildSuffix("suballocation" in request ? request.suballocation : undefined)}`,
+          expires = q.expiresAtMs + 86400000;
+        await this.config.coordination.bind(
+          "payout-role",
+          role,
+          { key, fingerprint: entry.fingerprint },
+          expires,
+        );
+        const cycleFingerprint = payoutCycleFingerprint(request);
+        await this.config.coordination.bind(
+          "payout-credit",
+          fundingScope,
+          {
+            fingerprint: cycleFingerprint,
+            creditedAtoms: entry.prepared.sourceCredit.creditedAtoms,
+          },
+          expires,
+        );
+        if (
+          !(await this.config.coordination.claim(
+            "payout-send",
+            role,
+            { signedHash },
+            expires,
+          ))
+        )
+          return freeze({
+            operationId: i.operationId,
+            revision: i.revision,
+            leg: i.leg,
+            ...(q.distribution ? { distribution: q.distribution } : {}),
+            quoteId: q.quoteId,
+            status: "submissionUnknown" as const,
+            signedBodyHash: signedHash,
+          });
       }
       let outcome: PayoutSubmission;
       try {
@@ -1479,8 +1729,12 @@ export class PrivatePayoutGateway {
       entry.outcome = freeze(outcome);
       return entry.outcome;
     });
-    try { return await entry.submission; }
-    catch(error) { entry.submission=undefined; throw error; }
+    try {
+      return await entry.submission;
+    } catch (error) {
+      entry.submission = undefined;
+      throw error;
+    }
   }
   async reconcile(value: PayoutSettlementInput, client = "internal") {
     let input: z.output<typeof payoutSettlementInput>;
@@ -1505,7 +1759,12 @@ export class PrivatePayoutGateway {
   }
   /** Narrow read-only restore boundary for recipient-group proofs. No submission or history. */
   async restoreEarnGroupMember(
-    member: { operationId: string; leg: string; recipient: string },
+    member: {
+      operationId: string;
+      leg: string;
+      recipient: string;
+      suballocation?: PayoutSuballocation;
+    },
     saved: {
       recoveryEnvelope: string;
       revision: number;
@@ -1513,6 +1772,12 @@ export class PrivatePayoutGateway {
     },
     distribution: Distribution,
     cycleIndex: number,
+    vaultScope?: {
+      vault: VaultRefV1;
+      chainId: EarnChainId;
+      journeyId: string;
+      registeredAssetId?: string;
+    },
   ) {
     const entry = this.restore(saved.recoveryEnvelope, {
       ...member,
@@ -1529,8 +1794,25 @@ export class PrivatePayoutGateway {
     });
     if (
       entry.request.cycleIndex !== cycleIndex ||
-      q.destinationChainId !== 4663 ||
-      !same(q.destinationToken, ROBINHOOD_PROFILE.token) ||
+      (vaultScope
+        ? !("vault" in entry.request) ||
+          canonicalJson(entry.request.vault) !==
+            canonicalJson(vaultScope.vault) ||
+          entry.request.journeyId !== vaultScope.journeyId
+        : "vault" in entry.request) ||
+      q.destinationChainId !== (vaultScope?.chainId ?? 4663) ||
+      !same(
+        q.destinationToken,
+        member.suballocation?.purpose === "gas-reserve"
+          ? qualifiedGasAsset(this.config.gasAssets, vaultScope!.chainId)
+              .address
+          : vaultScope?.registeredAssetId
+            ? providerAssetById(
+                vaultScope.registeredAssetId,
+                this.config.providerAssets,
+              )!.token
+            : providerAsset(vaultScope?.chainId ?? 4663).token,
+      ) ||
       !same(q.destinationRecipient, member.recipient)
     )
       throw new NativeGatewayError(409, "EARN_PAYOUT_RECOVERY_INVALID");
@@ -1557,13 +1839,14 @@ export class PrivatePayoutGateway {
         "destinationChainId" | "referenceBlock" | "referenceHash"
       >
     >,
+    chain: EarnChainId = 4663,
   ) {
     if (
       !references.length ||
-      references.some((q) => q.destinationChainId !== 4663)
+      references.some((q) => q.destinationChainId !== chain)
     )
       throw Error("Invalid Earn group destination");
-    const client = this.client(4663);
+    const client = this.client(chain);
     const expected = new Map<string, string>();
     for (const reference of references) {
       const number = BigInt(reference.referenceBlock).toString();
@@ -1602,7 +1885,7 @@ export class PrivatePayoutGateway {
     const verify = async (q: PayoutQuoteBinding, hash: string) => {
       const reference = observations.get(BigInt(q.referenceBlock).toString());
       if (
-        q.destinationChainId !== 4663 ||
+        q.destinationChainId !== chain ||
         !reference ||
         reference.hash !== q.referenceHash
       )
@@ -1650,7 +1933,12 @@ export class PrivatePayoutGateway {
     transactionHash: string,
     received?: bigint,
   ) {
-    return confirmPayoutDestinationReceipt(this.client(q.destinationChainId), q, transactionHash, received);
+    return confirmPayoutDestinationReceipt(
+      this.client(q.destinationChainId),
+      q,
+      transactionHash,
+      received,
+    );
   }
 
   private async reconcileWithoutHistory(
@@ -1866,7 +2154,11 @@ export class PrivatePayoutGateway {
           }),
         };
       } catch (error) {
-        if (error instanceof NativeGatewayError || error instanceof CoordinationError) throw error;
+        if (
+          error instanceof NativeGatewayError ||
+          error instanceof CoordinationError
+        )
+          throw error;
         throw new NativeGatewayError(502, "EARN_PAYOUT_SETTLEMENT_UNAVAILABLE");
       }
     });

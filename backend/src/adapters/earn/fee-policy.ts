@@ -6,7 +6,57 @@ export const auroraRoutes = [
   "returnUsdc",
   "returnEth",
   "returnRobinhood",
+  "payoutMonadUsdc",
+  "payoutBaseUsdc",
+  "payoutArbitrumUsdc",
+  "payoutAvalancheUsdc",
+  "returnMonadUsdc",
+  "returnBaseUsdc",
+  "returnArbitrumUsdc",
+  "returnAvalancheUsdc",
   "withdrawal",
+  "payout1USDC",
+  "return1USDC",
+  "payout1USDT",
+  "return1USDT",
+  "payout1USDG",
+  "return1USDG",
+  "payout143USDC",
+  "return143USDC",
+  "payout143USDT",
+  "return143USDT",
+  "payout143USDG",
+  "return143USDG",
+  "payout4663USDC",
+  "return4663USDC",
+  "payout4663USDT",
+  "return4663USDT",
+  "payout4663USDG",
+  "return4663USDG",
+  "payout8453USDC",
+  "return8453USDC",
+  "payout8453USDT",
+  "return8453USDT",
+  "payout8453USDG",
+  "return8453USDG",
+  "payout42161USDC",
+  "return42161USDC",
+  "payout42161USDT",
+  "return42161USDT",
+  "payout42161USDG",
+  "return42161USDG",
+  "payout43114USDC",
+  "return43114USDC",
+  "payout43114USDT",
+  "return43114USDT",
+  "payout43114USDG",
+  "return43114USDG",
+  "gasReserve1",
+  "gasReserve4663",
+  "gasReserve143",
+  "gasReserve8453",
+  "gasReserve42161",
+  "gasReserve43114",
 ] as const;
 export type AuroraRoute = (typeof auroraRoutes)[number];
 const identity = z
@@ -77,6 +127,23 @@ export function parseAuroraFeeQualification(
 ): AuroraFeeQualification {
   return schema.parse(JSON.parse(value));
 }
+export function requireVaultFeeRoute(
+  policy: AuroraFeeQualification | undefined,
+  route: AuroraRoute,
+) {
+  if (
+    !policy ||
+    ("routes" in policy
+      ? !policy.routes[route]
+      : ![
+          "payoutEthereum",
+          "payoutRobinhood",
+          "returnUsdc",
+          "returnRobinhood",
+        ].includes(route))
+  )
+    throw Error("Explicit vault route fee qualification required");
+}
 export function qualifyAuroraFees(
   policy: AuroraFeeQualification | undefined,
   route: string,
@@ -100,6 +167,19 @@ export function qualifyAuroraFees(
     throw new Error("Duplicate collectors");
   const totalBps = fees.reduce((sum, f) => sum + f.fee, 0);
   if ("protocolFeeBps" in policy) {
+    if (
+      [
+        "payoutMonadUsdc",
+        "payoutBaseUsdc",
+        "payoutArbitrumUsdc",
+        "payoutAvalancheUsdc",
+        "returnMonadUsdc",
+        "returnBaseUsdc",
+        "returnArbitrumUsdc",
+        "returnAvalancheUsdc",
+      ].includes(route)
+    )
+      throw Error("Explicit vault route fee qualification required");
     if (
       JSON.stringify(fees) !== JSON.stringify(policy.appFees) ||
       (q.referral ?? null) !== null

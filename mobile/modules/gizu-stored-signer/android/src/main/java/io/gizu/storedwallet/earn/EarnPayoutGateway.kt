@@ -30,7 +30,13 @@ internal class NativePayoutGateway(
   private val bodyHash: (String) -> String = ::utf8EarnHash,
   private val now: () -> Long = System::currentTimeMillis,
 ) : PayoutGateway {
-  override fun decode(text: String, fresh: Boolean): NativePreparedPayout {
+  override fun decode(text: String, fresh: Boolean): NativePreparedPayout =
+    decodeChecked(text, fresh, null)
+
+  fun decodeGuarded(text: String, route: String): NativePreparedPayout =
+    decodeChecked(text, true, route)
+
+  private fun decodeChecked(text: String, fresh: Boolean, route: String?): NativePreparedPayout {
     check(text.toByteArray().size <= 1048576)
     val root = JSONObject(text)
     check(root.getBoolean("executionAvailable") && root.getBoolean("nativeJournalRequired"))
@@ -55,6 +61,13 @@ internal class NativePayoutGateway(
       }
     val digest = earnHash(bodyHash(text))
     check(q.getString("payloadHash").equals(bodyHash(payload), true))
+    if (route != null)
+      check(
+        q.getInt("earnContractVersion") == 3 &&
+          q.getString("sourceCreditBodyHash") == c.getString("authenticatedBodyHash")
+      )
+    val creditHash = if (route != null) earnHash(c.getString("authenticatedBodyHash")) else digest
+    val quoteHash = if (route != null) earnHash(q.getString("authenticatedBodyHash")) else digest
     val credit =
       NativeEarnSourceCreditProof(
         c.getString("operationId"),
@@ -72,14 +85,14 @@ internal class NativePayoutGateway(
         c.getString("privateTokenId"),
         c.getLong("observedAtMs").toULong(),
         c.getLong("expiresAtMs").toULong(),
-        digest,
+        creditHash,
         c.getString("sourceOwner"),
       )
     val feePolicy =
       nativeEarnFeePolicy(
         q,
         "feeBps",
-        if (q.getLong("profileChainId") == 1L) "payoutEthereum" else "payoutRobinhood",
+        route ?: if (q.getLong("profileChainId") == 1L) "payoutEthereum" else "payoutRobinhood",
       )
     val quote =
       NativeEarnPayoutQuoteBinding(
@@ -94,7 +107,7 @@ internal class NativePayoutGateway(
         q.getString("sourceQuoteId"),
         q.getString("sourceTransactionHash"),
         q.getString("sourceHistoryId"),
-        digest,
+        creditHash,
         q.getString("sourceAssetId"),
         q.getString("privateTokenId"),
         q.getString("amountAtoms"),
@@ -104,7 +117,7 @@ internal class NativePayoutGateway(
         q.getLong("deadlineMs").toULong(),
         q.getLong("observedAtMs").toULong(),
         q.getLong("expiresAtMs").toULong(),
-        digest,
+        quoteHash,
         q.getString("payloadHash"),
         q.getInt("feeBps").toUInt(),
         feePolicy,

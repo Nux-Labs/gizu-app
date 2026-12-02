@@ -1,3 +1,13 @@
+import { PgVaultReturnArchive } from "../../../src/adapters/postgres/pg-vault-return-archive.ts";
+import { readFileSync } from "node:fs";
+import {
+  EarnVaultRegistry,
+  descriptorHash,
+  registryMessage,
+  type EarnRegistryBodyV1,
+} from "../../../src/domain/earn-vaults.ts";
+import { EarnVaultSettlement } from "../../../src/adapters/earn/vault-settlement.ts";
+import { vault } from "../../fixtures/earn-vaults.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import Fastify from "fastify";
@@ -549,5 +559,219 @@ test("obsolete history-recovery headers never request invite-only history", asyn
     );
   } finally {
     await app.close();
+  }
+});
+
+test("v3 settlement seals the canonical exit scope around authenticated minimum evidence and validates archived proofs", async () => {
+  const f = fixture(),
+    signed = await auth(),
+    baseline = await f.service().baseline(signed);
+  const descriptor = vault("erc4626", 4663);
+  descriptor.asset = {
+    address: f.quote.token,
+    symbol: "USDG",
+    decimals: 6,
+    assetId: f.quote.originAsset,
+  };
+  descriptor.descriptorHash = descriptorHash(descriptor);
+  const body: EarnRegistryBodyV1 = {
+    version: 1,
+    revision: "1",
+    issuedAtMs: 1,
+    validUntilMs: 2,
+    entries: [{ descriptor, depositEnabled: true }],
+    executionPolicies: [
+      {
+        chainId: 4663,
+        family: "erc4626",
+        executionPolicyId: descriptor.executionPolicyId,
+        actions: [
+          "deposit",
+          "redeem",
+          "gas-bootstrap",
+          "private-payout",
+          "private-return",
+        ],
+      },
+    ],
+  };
+  const sealedRegistryJson =
+    " ".repeat(200000) +
+    JSON.stringify({
+      body,
+      signature: await account.signMessage({ message: registryMessage(body) }),
+    });
+  const vaultRef = {
+    vaultId: descriptor.vaultId,
+    descriptorHash: descriptor.descriptorHash,
+    registryRevision: "1",
+  };
+  const released = await EarnVaultRegistry.load(
+    sealedRegistryJson,
+    account.address,
+    [4663],
+    1,
+    "0",
+    { executionPolicies: body.executionPolicies },
+  );
+  assert.equal(
+    released.resolveVault(vaultRef, "new-deposit").descriptorHash,
+    descriptor.descriptorHash,
+  );
+  const manifests = new Map<string, string>();
+  const winners = new Map<string, string>();
+  const db = new PgVaultReturnArchive({
+    query: async (sql: string, params?: string[]) => {
+      if (sql.startsWith("insert into earn_v3_return_winners")) {
+        const winner = JSON.stringify(params!.slice(1)),
+          previous = winners.get(params![0]!);
+        if (previous && previous !== winner) return { rowCount: 0 };
+        winners.set(params![0]!, winner);
+        return { rowCount: 1 };
+      }
+      if (sql.startsWith("insert into earn_v3_signed_manifests"))
+        manifests.set(params![0]!, params![1]!);
+      return {
+        rows: sql.startsWith("select manifest")
+          ? [{ manifest: manifests.get(params![0]!) }]
+          : [],
+      };
+    },
+  } as unknown as ConstructorParameters<typeof PgVaultReturnArchive>[0]);
+  const digest = await db.putManifest(sealedRegistryJson);
+  const exitTransactionHash = "0x" + "b".repeat(64);
+  const service = new EarnVaultSettlement(
+    key,
+    account.address,
+    await EarnVaultRegistry.load(),
+    f.service(),
+    db,
+  );
+  const binding = {
+    vault: vaultRef,
+    manifestDigest: digest,
+    candidateKey: "controlled-exit",
+    exitTransactionHash,
+    expected: f.expected,
+  };
+  const request = {
+    earnContractVersion: 3 as const,
+    vault: vaultRef,
+    operationId: f.expected.operationId,
+    revision: f.expected.revision,
+    owner: f.expected.sourceOwner as `0x${string}`,
+    baselineEnvelope: baseline.baselineEnvelope,
+    settlementEnvelope: service.sealVerifiedReturn(binding),
+    signedData: signed,
+  };
+  f.setBalance("1995100");
+  const result = await service.read(request);
+  assert.equal(winners.size, 1);
+  await assert.rejects(
+    db.claimWinner("controlled-exit", f.expected.revision + 1, "replacement"),
+    /already settled/,
+  );
+  const evidence = result.evidence;
+  assert.equal(evidence.status, "minimumReceived");
+  assert.equal(evidence.exitTransactionHash, exitTransactionHash);
+  assert.deepEqual(evidence.vault, vaultRef);
+  assert.ok(evidence.vaultMinimumReturnEnvelope);
+  const sealed = f.envelopes.open(
+    "vault-minimum-return-v3",
+    evidence.vaultMinimumReturnEnvelope!,
+  ) as { scope: unknown };
+  assert.deepEqual(sealed.scope, evidence.scope);
+  const archive = evidence.vaultMinimumReturnEnvelope!;
+  const replay = await service.read({
+    ...request,
+    vaultMinimumReturnEnvelope: archive,
+  });
+  assert.deepEqual(replay.evidence.scope, evidence.scope);
+  await assert.rejects(
+    service.read({
+      ...request,
+      vaultMinimumReturnEnvelope: archive.slice(0, -3),
+    }),
+  );
+  await assert.rejects(
+    service.read({
+      ...request,
+      vaultMinimumReturnEnvelope: archive,
+      settlementEnvelope: service.sealVerifiedReturn({
+        ...binding,
+        exitTransactionHash: "0x" + "c".repeat(64),
+      }),
+    }),
+  );
+  await assert.rejects(
+    service.read({
+      ...request,
+      settlementEnvelope: service.sealVerifiedReturn({
+        ...binding,
+        exitTransactionHash: "0x" + "c".repeat(64),
+      }),
+    }),
+  );
+  const fixtureUrl = new URL(
+    "../../../../mobile/modules/gizu-stored-signer/ios/Tests/Fixtures/vault-minimum-return-v3.json",
+    import.meta.url,
+  );
+  const golden = JSON.parse(readFileSync(fixtureUrl, "utf8"));
+  assert.deepEqual(golden.scope, evidence.scope);
+  const restoredGolden = await service.read({
+    ...request,
+    vaultMinimumReturnEnvelope: golden.evidence.vaultMinimumReturnEnvelope,
+  });
+  assert.deepEqual(restoredGolden.evidence.scope, evidence.scope);
+});
+test("six fenced v3 origins accept only their own server quote and authenticate Base-private credit", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  for (const id of [1, 143, 4663, 8453, 42161, 43114] as const) {
+    const route = providerAsset(id),
+      f = fixture(route.assetId),
+      signed = await auth(),
+      baseline = await f.service().baseline(signed);
+    const quote = { ...f.quote, chainId: id, token: route.token };
+    const expected = {
+      ...f.expected,
+      revision: quote.revision,
+      vaultQuoteVersion: 3 as const,
+      transferNonce: 4,
+      baselineEnvelope: baseline.baselineEnvelope,
+      quoteEnvelope: f.envelopes.seal("vault-native-quote-v3", {
+        quote,
+        settlement: quote,
+      }),
+    };
+    const scope = {
+      version: 3,
+      vault: { vaultId: "v", descriptorHash: "h", registryRevision: "1" },
+      exitTransactionHash: "0x" + "c".repeat(64),
+      operationId: expected.operationId,
+      revision: expected.revision,
+      sourceOwner: owner,
+      confidentialAccount: C,
+      depositAddress: deposit,
+      originAsset: route.assetId,
+      privateAssetId: privateUsdcAssetId,
+      amountAtoms: quote.amountAtoms,
+      minimumCreditAtoms: quote.minimumCreditAtoms,
+      returnTransactionHash: tx,
+    };
+    f.setBalance("1995100");
+    await assert.rejects(
+      f
+        .service()
+        .minimumReturn(
+          signed,
+          { ...expected, quoteEnvelope: f.expected.quoteEnvelope },
+          scope,
+        ),
+    );
+    const proof = await f.service().minimumReturn(signed, expected, scope);
+    assert.equal(proof.status, "minimumReceived");
+    assert.equal(proof.assetId, privateUsdcAssetId);
+    assert.equal(f.confirmations, 1);
   }
 });

@@ -155,8 +155,9 @@ internal interface NativeSponsoredSigner : AutoCloseable {
   fun sign(revision: ULong, state: NativeSponsoredState): NativeSignedEarnUserOperation
 }
 
-private class RustSponsoredSigner(p: String, entropy: ByteArray) : NativeSponsoredSigner {
-  private val core = SponsoredEarnOperation(p, entropy)
+internal class RustSponsoredSigner(private val core: SponsoredEarnOperation) :
+  NativeSponsoredSigner {
+  constructor(p: String, entropy: ByteArray) : this(SponsoredEarnOperation(p, entropy))
 
   override fun prepare(
     revision: ULong,
@@ -234,7 +235,29 @@ internal class EarnSponsoredEngine(
   private var preparedQuote: NativeEarnRouteProof? = null
 
   private fun walletCheck(record: WalletRecord, p: JSONObject? = null) {
-    requireSponsoredWallet(record, journal.walletId)
+    if (journal.vaultScope == null) requireSponsoredWallet(record, journal.walletId)
+    else {
+      val scope = journal.vaultScope
+      check(
+        record.verified &&
+          !record.earnRecoveryRequired &&
+          !record.discoveryRecoveryRequired &&
+          record.id == journal.walletId &&
+          record.journalId == scope.getString("walletGeneration")
+      )
+      val cycle = checkNotNull(savedEarnCycle(record))
+      check(
+        cycle.getInt("cycleIndex") == scope.getInt("cycleIndex") &&
+          cycle.getString("intentId") == scope.getString("intentId") &&
+          nativeJsonEqual(cycle.get("vaultRef"), scope.get("vaultRef"))
+      )
+      if (p != null)
+        check(
+          p.getString("kind") == "sourceFunding" &&
+            p.getInt("sourceAccountIndex") == 1 &&
+            !p.has("investmentSlot")
+        )
+    }
     check(record.journalId == journal.generation)
     if (p != null) {
       check(p.getLong("profileChainId") == record.earnChain.toLong())
@@ -476,38 +499,7 @@ internal class EarnSponsoredEngine(
         it.prepare(coreRevision, forValidation.toString(), state, quote, authorization)
       }
     }
-    val pm =
-      bundler.call(
-        "pm_getPaymasterData",
-        JSONArray()
-          .put(unsigned)
-          .put(EARN_ENTRY_POINT)
-          .put("0x" + state.chainId.toString(16))
-          .put(JSONObject().put("token", p.getString("token"))),
-      ) as JSONObject
-    check(
-      pm.keys().asSequence().all {
-        it in
-          setOf(
-            "paymaster",
-            "paymasterData",
-            "paymasterPostOpGasLimit",
-            "paymasterVerificationGasLimit",
-            "isFinal",
-          )
-      }
-    )
-    check(!pm.has("isFinal") || pm.getBoolean("isFinal"))
-    unsigned.remove("eip7702Auth")
-    unsigned.put("signature", "0x")
-    for (field in
-      listOf(
-        "paymaster",
-        "paymasterData",
-        "paymasterPostOpGasLimit",
-        "paymasterVerificationGasLimit",
-      )) unsigned.put(field, pm.getString(field))
-    check(unsigned.getString("paymaster").equals(EARN_PAYMASTER, true))
+    finalizeEarnPaymaster(bundler, unsigned, state.chainId, p.getString("token"))
     signer?.close()
     signer =
       store.load().use { record ->
@@ -815,6 +807,46 @@ internal class EarnSponsoredEngine(
     preparedUserOp = null
     preparedQuote = null
   }
+}
+
+internal suspend fun finalizeEarnPaymaster(
+  bundler: TransferRpc,
+  unsigned: JSONObject,
+  chainId: ULong,
+  token: String,
+) {
+  val pm =
+    bundler.call(
+      "pm_getPaymasterData",
+      JSONArray()
+        .put(unsigned)
+        .put(EARN_ENTRY_POINT)
+        .put("0x" + chainId.toString(16))
+        .put(JSONObject().put("token", token)),
+    ) as JSONObject
+  check(
+    pm.keys().asSequence().all {
+      it in
+        setOf(
+          "paymaster",
+          "paymasterData",
+          "paymasterPostOpGasLimit",
+          "paymasterVerificationGasLimit",
+          "isFinal",
+        )
+    }
+  )
+  check(!pm.has("isFinal") || pm.getBoolean("isFinal"))
+  unsigned.remove("eip7702Auth")
+  unsigned.put("signature", "0x")
+  for (field in
+    listOf(
+      "paymaster",
+      "paymasterData",
+      "paymasterPostOpGasLimit",
+      "paymasterVerificationGasLimit",
+    )) unsigned.put(field, pm.getString(field))
+  check(unsigned.getString("paymaster").equals(EARN_PAYMASTER, true))
 }
 
 internal fun rpcEarnAuthorization(a: NativeSignedEarnAuthorization): JSONObject =

@@ -1,0 +1,50 @@
+{
+  "cycleIndex": 5,
+  "chainId": 8453,
+  "earnContractVersion": 3,
+  "vaultRef": {
+    "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+    "descriptorHash": "0x052c8a0a98a79fde89c23efe390c18d3f5d1d926ecd207345e3f43ee180f2147",
+    "registryRevision": "13"
+  },
+  "descriptor": {
+    "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+    "chainId": 8453,
+    "address": "0x1111111111111111111111111111111111111111",
+    "family": "erc4626",
+    "asset": {
+      "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      "symbol": "USDC",
+      "decimals": 6,
+      "assetId": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"
+    },
+    "shareDecimals": 18,
+    "executionPolicyId": "base-erc4626",
+    "descriptorHash": "0x052c8a0a98a79fde89c23efe390c18d3f5d1d926ecd207345e3f43ee180f2147"
+  },
+  "executionPolicy": {
+    "executionPolicyId": "base-erc4626",
+    "chainId": 8453,
+    "family": "erc4626",
+    "actions": [
+      "deposit",
+      "gas-bootstrap",
+      "private-payout",
+      "private-return",
+      "redeem",
+      "withdraw"
+    ]
+  },
+  "registryBodyHash": "0x3a1d5b90b09166dec49fc1aa771311c0ee636481784758c987db694e89231f56",
+  "walletGeneration": "fixture-generation",
+  "intentId": "earn-v3:fixture-generation:eip155:8453:0x1111111111111111111111111111111111111111:5",
+  "investmentSlot": 0,
+  "distribution": {
+    "version": 1,
+    "weightsBps": [10000]
+  },
+  "distributionBudgetAtoms": "3000000",
+  "depositJourneyId": "fixture_draft",
+  "privateAccount": "shared",
+  "depositFinished": false
+}

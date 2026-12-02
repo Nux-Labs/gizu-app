@@ -19,6 +19,7 @@ private constructor(
   private val registry: String,
   private val entries: Map<String, Entry>,
   private val allowUnsignedRefresh: Boolean,
+  private val savedVaultScope: String?,
 ) {
   val digest = fundingBatchDigest(manifestJson)
   private var approvedAt: Long? = null
@@ -46,6 +47,7 @@ private constructor(
       roleRegistry: String,
       ledgerBatch: JSONObject,
       allowUnsignedRefresh: Boolean = false,
+      vaultScope: JSONObject? = null,
     ): EarnFundingBatchApproval {
       check(
         rows.size in 1..256 && cycleIndex >= 0 && walletId.isNotBlank() && generation.isNotBlank()
@@ -105,7 +107,14 @@ private constructor(
           rows.all {
             it.getJSONObject("proposal").getInt("profileChainId") == p.getInt("profileChainId")
           } &&
-            p.getInt("profileChainId") in setOf(1, 4663) &&
+            (if (vaultScope != null) {
+              nativeJsonEqual(row.opt("vaultScope"), vaultScope) &&
+                p.getInt("profileChainId") == vaultScope.getInt("chainId") &&
+                vaultScope.getInt("cycleIndex") == cycleIndex &&
+                vaultScope.getString("walletGeneration") == generation &&
+                index == 1 &&
+                !p.has("investmentSlot")
+            } else !row.has("vaultScope") && p.getInt("profileChainId") in setOf(1, 4663)) &&
             p.optInt("cycleIndex", 0) == cycleIndex &&
             p.getString("fundingBatchId") == batchId &&
             p.getInt("fundingBatchSize") == rows.size
@@ -198,7 +207,8 @@ private constructor(
       val manifest =
         fundingBatchCanonical(
           JSONObject()
-            .put("version", 1)
+            .put("version", if (vaultScope == null) 1 else 3)
+            .put("vaultScope", vaultScope)
             .put("walletId", walletId)
             .put("generation", generation)
             .put("cycleIndex", cycleIndex)
@@ -216,6 +226,7 @@ private constructor(
         registry,
         entries,
         allowUnsignedRefresh,
+        vaultScope?.let(::fundingBatchCanonical),
       )
     }
   }
@@ -241,6 +252,7 @@ private constructor(
         record.earnCycleIndex == cycleIndex &&
         fundingBatchCanonical(JSONObject(record.roleRegistry)) == registry
     )
+    check(row.optJSONObject("vaultScope")?.let(::fundingBatchCanonical) == savedVaultScope)
     val p = row.getJSONObject("proposal")
     val entry = entries[row.getString("operationId")]
     check(

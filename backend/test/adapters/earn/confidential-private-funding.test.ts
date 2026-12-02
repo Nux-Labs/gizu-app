@@ -826,3 +826,271 @@ for (const profile of [4663, 1, 143] as const)
           if (receiptOnly) assert.equal(paid.receivedAtoms, "995012");
         } else await assert.rejects(gateway.status(input, receiptOnly));
       });
+test("v3 sealed private balance payouts restore only for the approved vault, cycle and slot across all six destinations", async () => {
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  for (const chain of [1, 143, 4663, 8453, 42161, 43114] as const) {
+    const f = fixture(),
+      route = providerAsset(chain),
+      row = vault("erc4626", chain);
+    const ref = {
+      vaultId: row.vaultId,
+      descriptorHash: row.descriptorHash,
+      registryRevision: "1",
+    };
+    const allocation = {
+      cycleIndex: 0,
+      journeyId: "journey",
+      leg: "invest:0",
+      distribution: { version: 1, weightsBps: [10000] },
+    };
+    const service = new gateways.ConfidentialPrivateFundingGateway(
+      {
+        ...f.config,
+        auroraFeeQualification: {
+          version: "test",
+          routes: {
+            [route.payoutFeeRoute]: {
+              collectors: [{ recipient: "named", maximumBps: 2 }],
+              maximumTotalBps: 2,
+              referral: null,
+              integratorFeeBps: 0,
+              applicationFeeAtoms: "0",
+              qualificationReference: "fixture",
+            },
+          },
+        },
+      },
+      f.providers,
+      () => at,
+    );
+    const originalQuote = f.providers.quote;
+    f.providers.quote = async (request) => {
+      const result = await originalQuote(request);
+      result.quote.amountOut = "1050000";
+      result.quote.minAmountOut = "1010000";
+      return result;
+    };
+    const p = await service.prepareVault(chain, ref, {
+      ...f.prepare,
+      allocation,
+    });
+    assert.equal(p.minimumDestinationAtoms, "1010000");
+    assert.equal(p.destinationChainId, chain);
+    assert.equal(p.destinationToken.toLowerCase(), route.token.toLowerCase());
+    const m = { operationId: "deposit_1", leg: "invest:0", recipient: R },
+      saved = { ...f.status(p), revision: 1 };
+    assert.equal(
+      (await service.restoreVaultMember(chain, ref, m, saved, allocation))
+        .operationId,
+      p.operationId,
+    );
+    await assert.rejects(
+      service.restoreVaultMember(chain, ref, m, saved, {
+        ...allocation,
+        cycleIndex: 1,
+      }),
+    );
+  }
+});
+
+test("private gas subleg uses qualified native units, the same saved wallet and an exclusive split budget", async () => {
+  const { zeroAddress } = await import("viem");
+  const { providerAsset } =
+    await import("../../../src/adapters/earn/vault-provider-assets.ts");
+  const { vault } = await import("../../fixtures/earn-vaults.ts");
+  const f = fixture(),
+    chain = 43114,
+    d = vault("erc4626", chain),
+    route = providerAsset(chain);
+  const ref = {
+    vaultId: d.vaultId,
+    descriptorHash: d.descriptorHash,
+    registryRevision: "1",
+  };
+  const gas = {
+    chainId: chain as 43114,
+    address: zeroAddress,
+    kind: "native" as const,
+    delivery: "direct-native" as const,
+    assetId: "nep141:test-gas.near",
+    symbol: "AVAX",
+    decimals: 18,
+    feeRoute: "gasReserve43114" as const,
+  };
+  const rule = {
+    collectors: [{ recipient: "named", maximumBps: 2 }],
+    maximumTotalBps: 2,
+    referral: null,
+    integratorFeeBps: 0 as const,
+    applicationFeeAtoms: "0" as const,
+    qualificationReference: "fixture",
+  };
+  const service = new gateways.ConfidentialPrivateFundingGateway(
+    {
+      ...f.config,
+      gasAssets: [gas],
+      auroraFeeQualification: {
+        version: "test",
+        routes: { [gas.feeRoute]: rule, [route.payoutFeeRoute]: rule },
+      },
+    },
+    f.providers,
+    () => at,
+  );
+  const allocation = {
+    cycleIndex: 1,
+    journeyId: "gas-fixture",
+    leg: "invest:0",
+    distribution: { version: 1, weightsBps: [10000] },
+    suballocation: {
+      purpose: "gas-reserve" as const,
+      distributionBudgetAtoms: "2000000",
+      slotGasInputUsdcAtoms: "1000000",
+    },
+  };
+  const original = f.providers.quote;
+  f.providers.quote = async (req) => {
+    const out = await original(req);
+    assert.equal(req.destinationAsset, gas.assetId);
+    out.quote.minAmountOut = "190000000000";
+    out.quote.amountOut = "200000000000";
+    return out;
+  };
+  const p = await service.prepareVault(chain, ref, {
+    ...f.prepare,
+    operationId: "deposit_1_0_gas",
+    allocation,
+  });
+  assert.equal(p.destinationToken, zeroAddress);
+  assert.equal(p.feePolicy.route, gas.feeRoute);
+  assert.equal(p.minimumDestinationAtoms, "190000000000");
+  const member = {
+      operationId: "deposit_1",
+      leg: "invest:0",
+      recipient: R,
+      suballocation: allocation.suballocation,
+    },
+    saved = { ...f.status(p), revision: 1 };
+  await service.restoreVaultMember(chain, ref, member, saved, allocation);
+  const { settleVaultSubleg } =
+    await import("../../../src/http/routes/earn-vault-subleg.routes.ts");
+  const { OperationCoordinator } =
+    await import("../../../src/adapters/earn/operation-coordinator.ts");
+  const hash = "0x" + "7".repeat(64),
+    blockHash = "0x" + "8".repeat(64),
+    target = R,
+    value = 195000000000n;
+  f.providers.routeStatus = async () => ({
+    status: "SUCCESS",
+    swapDetails: { destinationChainTxHashes: [{ hash }] },
+  });
+  const rpc = {
+    getChainId: async () => chain,
+    getTransaction: async () => ({
+      hash,
+      to: target,
+      from: C,
+      input: "0x",
+      value,
+      blockHash,
+      blockNumber: 101n,
+    }),
+    getTransactionReceipt: async () => ({
+      transactionHash: hash,
+      status: "success",
+      to: target,
+      from: C,
+      blockHash,
+      blockNumber: 101n,
+    }),
+    getBlock: async (o: any) =>
+      o.blockTag
+        ? { number: 102n }
+        : o.blockNumber === 100n
+          ? { number: 100n, hash: p.referenceHash }
+          : {
+              number: 101n,
+              hash: blockHash,
+              transactions: [hash],
+              timestamp: BigInt(Math.floor(at / 1000) + 1),
+            },
+    getCode: async () => "0x",
+    request: async () => ({
+      type: "CALL",
+      from: C,
+      to: target,
+      input: "0x",
+      value: "0x" + value.toString(16),
+    }),
+  };
+  const commitments = new Map<string, string>();
+  const coordination = new OperationCoordinator(
+    {
+      async bind() {
+        throw Error();
+      },
+      async bindMany(rows) {
+        if (
+          rows.some(
+            (r) =>
+              commitments.has(r.opaqueKey) &&
+              !r.commitments.includes(commitments.get(r.opaqueKey)!),
+          )
+        )
+          return false;
+        for (const r of rows) commitments.set(r.opaqueKey, r.commitments[0]!);
+        return true;
+      },
+    },
+    "11".repeat(32),
+  );
+  const deps = {
+    gasAssets: [gas],
+    privateGateway: service,
+    fundedGateway: {} as never,
+    client: () => rpc as never,
+    resolve: async () => d,
+    coordination,
+  };
+  const body = {
+    earnContractVersion: 3 as const,
+    vault: ref,
+    journeyId: allocation.journeyId,
+    cycleIndex: 1,
+    distribution: { version: 1 as const, weightsBps: [10000] },
+    member: { ...member, kind: "private" as const },
+    child: saved,
+  };
+  const paid = await settleVaultSubleg(body, deps);
+  assert.equal(paid.status, "confirmed");
+  if (paid.status === "confirmed") {
+    assert.equal(paid.receivedAtoms, value.toString());
+    assert.equal(paid.provider.depositId, p.depositId);
+    assert.equal(paid.receipt.kind, "direct-native");
+  }
+  assert.deepEqual(await settleVaultSubleg(body, deps), paid);
+  await assert.rejects(
+    settleVaultSubleg(
+      { ...body, member: { ...body.member, recipient: C } },
+      deps,
+    ),
+  );
+
+  await assert.rejects(
+    service.restoreVaultMember(
+      chain,
+      ref,
+      { ...member, suballocation: undefined },
+      saved,
+      allocation,
+    ),
+  );
+  await assert.rejects(
+    service.prepareVault(chain, ref, {
+      ...f.prepare,
+      allocation: { ...allocation, suballocation: undefined },
+    }),
+  );
+});

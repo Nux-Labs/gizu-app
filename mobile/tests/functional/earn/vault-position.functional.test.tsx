@@ -13,7 +13,13 @@ import type { RootStackParamList } from "@/navigation/types";
 import type { EarnIntent } from "@/domain/earn/types";
 import type { EarnInvestmentPosition } from "@/domain/earn/investmentPositions";
 import type { SponsoredOperation } from "@/domain/earn/sourceFunding";
-import { getStoredSigner, getStoredEarnWithdrawalSigner } from "@/services/wallet/nativeBridge";
+import { vaultDepositSnapshot } from "../../support/vaultDeposit";
+import type { RegisteredEarnVault } from "@/domain/earn/vaults";
+import {
+  getStoredEarnVaultWithdrawalSigner,
+  getStoredSigner,
+  getStoredEarnWithdrawalSigner,
+} from "@/services/wallet/nativeBridge";
 import { exitSnapshot, returnRow, minimumReturnRow } from "../../support/exitCompletion";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { completedExitsStore } from "@/storage/completedExits";
@@ -22,6 +28,7 @@ import type { EarnRobinhoodService } from "@/domain/earn/robinhoodExecution";
 import { withdrawalSelectionStore } from "@/storage/withdrawalSelection";
 jest.mock("@/services/wallet/nativeBridge", () => ({
   ...jest.requireActual("@/services/wallet/nativeBridge"),
+  getStoredEarnVaultWithdrawalSigner: jest.fn(),
   getStoredEarnWithdrawalSigner: jest.fn(),
   getStoredSigner: jest.fn(),
   getSignerCapabilities: jest.fn().mockResolvedValue({ earnSponsoredExecution: true }),
@@ -641,6 +648,7 @@ function operation(status: SponsoredOperation["status"] = "invested"): Sponsored
 }
 function setup(
   options: {
+    vault?: RegisteredEarnVault;
     overview?: boolean;
     rows?: EarnInvestmentPosition[];
     cycles?: EarnIntent[];
@@ -845,7 +853,9 @@ function setup(
             <Stack.Screen
               name="VaultWithdrawal"
               component={VaultWithdrawalScreen}
-              initialParams={{ profileId: "robinhood-usdg" }}
+              initialParams={
+                options.vault ? { vault: options.vault } : { profileId: "robinhood-usdg" }
+              }
             />
           </Stack.Navigator>
         </NavigationContainer>
@@ -854,6 +864,7 @@ function setup(
   );
   const rendered = render(view());
   return {
+    unmount: rendered.unmount,
     rerenderService: (service: EarnRobinhoodService) => rendered.rerender(view(service)),
     robinhood,
     prepare,
@@ -2410,4 +2421,202 @@ test("an invested remainder starts a new withdrawal after its past return is com
   expect(screen.queryByRole("button", { name: "Check private return" })).toBeNull();
   expect(h.robinhood.reconcileCredit).not.toHaveBeenCalled();
   expect(h.robinhood.execute).not.toHaveBeenCalled();
+});
+
+function registeredFixture(
+  chainId: RegisteredEarnVault["descriptor"]["chainId"],
+  alternate = false,
+) {
+  const fixture = vaultDepositSnapshot(chainId);
+  const family = chainId === 4663 ? "morpho-v1" : chainId === 8453 ? "morpho-v2" : "erc4626";
+  const address = alternate ? "0x" + "44".repeat(20) : fixture.descriptor.address;
+  const vaultId = `eip155:${chainId}:${address}` as const;
+  const descriptor: RegisteredEarnVault["descriptor"] = {
+    ...fixture.descriptor,
+    family,
+    address,
+    vaultId: vaultId as RegisteredEarnVault["descriptor"]["vaultId"],
+  };
+  const vault = { ...fixture.vault, vaultId: descriptor.vaultId };
+  const { gasAsset } = fixture;
+  const target = { descriptor, vault, name: "Registered stablecoin vault" };
+  const capacity = {
+    vault,
+    intentId: "intent",
+    walletGeneration: "generation",
+    cycleIndex: 1,
+    investmentSlot: 0,
+    assetsAtoms: "2000000",
+    capacitySharesAtoms: "4000000",
+  };
+  const snapshot = (amount: string, phase: string, revision: number) => ({
+    version: 3,
+    walletId: hoodIntent.walletId,
+    descriptor,
+    vault,
+    gasAsset,
+    withdrawalId: "withdrawal_1",
+    phase,
+    revision,
+    amountAtoms: amount,
+    minimumPrivateCreditAtoms: "900000",
+    portions: [
+      {
+        ...capacity,
+        amountAtoms: amount,
+        selectedSharesAtoms: String(BigInt(amount) * 2n),
+        minimumAssetsAtoms: amount,
+        maximumAssetFeeAtoms: "10000",
+        maximumGasFeeAtoms: "1000000000000000",
+        minimumPrivateCreditAtoms: "900000",
+      },
+    ],
+  });
+  let selected = "1000000";
+  const signer = {
+    revoke: jest.fn(),
+    capabilities: jest.fn().mockResolvedValue({
+      contractVersion: 1,
+      available: true,
+      earnVaultContractVersion: 3,
+      earnVaultPolicies: [
+        {
+          ...descriptor,
+          actions: [
+            "deposit",
+            "withdraw",
+            "redeem",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap",
+          ],
+        },
+      ],
+    }),
+    balances: jest.fn().mockResolvedValue({ earnContractVersion: 3, vault, positions: [capacity] }),
+    find: jest.fn().mockResolvedValue(null),
+    prepare: jest.fn().mockImplementation(async (_wallet, { amount }) => {
+      selected = amount.kind === "max" ? "2000000" : amount.atoms;
+      return snapshot(selected, "review", 1);
+    }),
+    status: jest.fn().mockImplementation(async () => snapshot(selected, "completed", 3)),
+    confirm: jest.fn().mockImplementation(async () => snapshot(selected, "returning", 2)),
+    resume: jest.fn(),
+    cancel: jest.fn().mockResolvedValue(snapshot(selected, "cancelled", 2)),
+  };
+  jest.mocked(getStoredEarnVaultWithdrawalSigner).mockReturnValue(signer);
+  return { signer, target, snapshot };
+}
+describe.each([1, 143, 4663, 8453, 42161, 43114] as const)(
+  "registered vault withdrawal on %i",
+  (chain) => {
+    test.each(["partial", "max"])("reviews and returns the %s amount", async (mode) => {
+      const { target, signer } = registeredFixture(chain);
+      setup({ vault: target });
+      const review = await screen.findByRole("button", { name: "Review withdrawal amount" });
+      await waitFor(() => expect(review).toBeEnabled());
+      if (mode === "max") await userEvent.press(screen.getByRole("button", { name: "Max" }));
+      else await userEvent.type(screen.getByLabelText("USDT withdrawal amount"), "1");
+      await userEvent.press(review);
+      const approve = await screen.findByRole("button", {
+        name: "Approve withdrawal and private return",
+      });
+      expect(signer.prepare).toHaveBeenCalledWith(hoodIntent.walletId, {
+        earnContractVersion: 3,
+        vault: target.vault,
+        amount: mode === "max" ? { kind: "max" } : { kind: "assets", atoms: "1000000" },
+      });
+      expect(screen.getByText("Minimum private return: 0.9 USDC")).toBeVisible();
+      await userEvent.press(approve);
+      expect(signer.confirm).toHaveBeenCalledTimes(1);
+      await userEvent.press(screen.getByRole("button", { name: "Refresh withdrawal" }));
+      expect(await screen.findByText("Requested withdrawal complete.")).toBeVisible();
+    });
+  },
+);
+test("restores the native fixed request without preparing another", async () => {
+  const { target, signer, snapshot } = registeredFixture(143);
+  signer.find.mockResolvedValue(snapshot("1000000", "paused", 4));
+  setup({ vault: target });
+  expect(await screen.findByRole("button", { name: "Resume withdrawal" })).toBeVisible();
+  expect(signer.prepare).not.toHaveBeenCalled();
+  expect(signer.balances).not.toHaveBeenCalled();
+});
+test("rejects a saved request for a different vault", async () => {
+  const { snapshot } = registeredFixture(8453, true);
+  const { target, signer } = registeredFixture(8453);
+  signer.find.mockResolvedValue(snapshot("1000000", "review", 1));
+  setup({ vault: target });
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid native vault/);
+  expect(signer.prepare).not.toHaveBeenCalled();
+  expect(signer.confirm).not.toHaveBeenCalled();
+});
+test("a native policy for another chain cannot start a withdrawal", async () => {
+  const { target, signer } = registeredFixture(1);
+  const caps = await signer.capabilities();
+  signer.capabilities.mockResolvedValue({
+    ...caps,
+    earnVaultPolicies: [{ ...caps.earnVaultPolicies[0], chainId: 143 }],
+  });
+  setup({ vault: target });
+  expect(await screen.findByRole("alert")).toHaveTextContent(/unavailable for this vault/);
+  expect(signer.balances).not.toHaveBeenCalled();
+});
+
+test("closing the fixed review revokes access and preserves the request for recovery", async () => {
+  const { target, signer, snapshot } = registeredFixture(42161);
+  signer.find.mockResolvedValue(snapshot("2000000", "review", 1));
+  const view = setup({ vault: target });
+  expect(
+    await screen.findByRole("button", { name: "Approve withdrawal and private return" }),
+  ).toBeVisible();
+  view.unmount();
+  expect(signer.revoke).toHaveBeenCalledTimes(1);
+  expect(signer.cancel).not.toHaveBeenCalled();
+});
+
+test("uncertain approval results require a status read before another approval", async () => {
+  const { target, signer, snapshot } = registeredFixture(43114);
+  signer.find.mockResolvedValue(snapshot("2000000", "review", 1));
+  signer.confirm.mockRejectedValue(new Error("Connection interrupted."));
+  setup({ vault: target });
+  const approve = await screen.findByRole("button", {
+    name: "Approve withdrawal and private return",
+  });
+  await userEvent.press(approve);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Connection interrupted.");
+  expect(approve).toBeDisabled();
+  expect(signer.confirm).toHaveBeenCalledTimes(1);
+});
+test("insufficient liquidity and a below-minimum private return leave review unsigned", async () => {
+  const { target, signer } = registeredFixture(43114);
+  signer.prepare.mockRejectedValue(new Error("Too small to return privately."));
+  setup({ vault: target });
+  const review = await screen.findByRole("button", { name: "Review withdrawal amount" });
+  await waitFor(() => expect(review).toBeEnabled());
+  const input = screen.getByLabelText("USDT withdrawal amount");
+  await userEvent.type(input, "3");
+  await userEvent.press(review);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/within the available balance/);
+  expect(signer.prepare).not.toHaveBeenCalled();
+  await userEvent.clear(input);
+  await userEvent.type(input, "0.000001");
+  await userEvent.press(review);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Too small to return privately.");
+  expect(signer.confirm).not.toHaveBeenCalled();
+});
+
+test("a partial-only route cannot offer Max", async () => {
+  const { target, signer } = registeredFixture(1);
+  const caps = await signer.capabilities();
+  signer.capabilities.mockResolvedValue({
+    ...caps,
+    earnVaultPolicies: [
+      { ...caps.earnVaultPolicies[0], actions: ["withdraw", "private-return", "gas-bootstrap"] },
+    ],
+  });
+  setup({ vault: target });
+  expect(await screen.findByRole("alert")).toHaveTextContent(/unavailable for this vault/);
+  expect(screen.getByRole("button", { name: "Max" })).toBeDisabled();
+  expect(signer.balances).not.toHaveBeenCalled();
 });

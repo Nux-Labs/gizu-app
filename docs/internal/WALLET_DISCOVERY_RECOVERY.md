@@ -126,6 +126,15 @@ stored-signer module exercise both directions with synthetic entropy 00 through
 1f, a later Earn cycle and a signed transfer record. Each platform produced its
 own root and page ciphertext with a random nonce.
 
+**Wallet storage compatibility.** The unified-vault branch and catalogue
+restore both introduced encrypted wallet-record version 4. The merged reader
+accepts validated v3 vault-cycle metadata, a staged `catalogueRevision`, or both;
+older wallet versions remain readable. A catalogue revision still requires the
+recovery barrier and survives registry, Earn-chain and discovery updates. Only
+validated vault-cycle records receive the larger wallet-record bound; non-vault
+records retain the original limit. The remote catalogue wire format remains v1. Catalogue recovery follows the
+explicit read-only restore choice above and preserves its spending gate.
+
 Open **Account → Wallet recovery → Pending payments** after
 unlocking the restored wallet. The native screen lists signed, unresolved ordinary
 MON transfers on Monad testnet (chain 10143). **Check status** reads the original

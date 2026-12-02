@@ -24,6 +24,10 @@ import UIKit
     self.presenter = presenter
     store = WalletStorage(files: try ProtectedFiles())
     if Self.privateReadObservers.isEmpty {
+      Self.privateReadObservers.append(NotificationCenter.default.addObserver(
+        forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+          Task { @MainActor in EarnFlowHost.revokeGrant() }
+        })
       for event in [
         UIApplication.didEnterBackgroundNotification,
         UIApplication.protectedDataWillBecomeUnavailableNotification,
@@ -53,7 +57,7 @@ import UIKit
         })
     }
   }
-  static func revokePrivateReads() { privateReadGrant = nil }
+  static func revokePrivateReads() { privateReadGrant = nil; EarnFlowHost.revokeGrant() }
   func grantPrivateReads(_ record: WalletRecord) throws {
     try checkAuthorization()
     try require(record.verified)

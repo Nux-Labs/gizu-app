@@ -8,7 +8,7 @@ import org.json.JSONObject
 internal fun fundingReservations(context: Context, record: WalletRecord): FundingReservations {
   val ledger = FundingReservations(context, record)
   if (record.earnChain > 0) {
-    for (row in earnSponsoredJournal(context, record).all()) {
+    for (row in scopedSponsoredJournal(context, record, null).allSourceRows()) {
       val p = row.getJSONObject("proposal")
       if (
         p.getString("kind") == "sourceFunding" &&

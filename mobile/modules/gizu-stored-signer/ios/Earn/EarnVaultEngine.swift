@@ -18,32 +18,39 @@ internal final class EarnVaultEngine {
   private let rpc: StoredTransferRPC
   private let makeSigner: SignerFactory
   private let state: StateLoader
+  private let descriptorBinding: EarnEthereumDepositBinding?
   private var signer: EarnExecutionOperationProtocol?
   private var prepared: EarnVaultReview?
   private var reviewedBlock: (number: UInt64, hash: String)?
   init(
     store: WalletStorage, journal: EarnVaultJournal, rpc: StoredTransferRPC,
     makeSigner: @escaping SignerFactory = { try EarnExecutionOperation(proposal: $0, entropy: $1) },
-    state: StateLoader? = nil
+    state: StateLoader? = nil, descriptorBinding: EarnEthereumDepositBinding? = nil
   ) {
     self.store = store
     self.journal = journal
     self.rpc = rpc
+    self.descriptorBinding = descriptorBinding
     self.makeSigner = makeSigner
     self.state =
       state ?? { try await EarnVaultStateLoader(rpc: rpc).load(owner: $0, kind: $1, amount: $2) }
   }
   static func requireWallet(_ record: WalletRecord, walletId: String) throws {
     try require(
-      record.id == walletId && record.verified && record.earnChain == 1
+      record.id == walletId && record.verified && record.earnChain == 1 && !record.selectedVaultCycle
         && !record.earnRecoveryRequired)
   }
   private func wallet(_ proposal: EarnVaultProposal? = nil) throws -> WalletRecord {
     let record = try store.load()
     do {
-      try Self.requireWallet(record, walletId: journal.walletId)
+      if let descriptorBinding {
+        try descriptorBinding.checkWallet(record, walletId: journal.walletId)
+      } else { try Self.requireWallet(record, walletId: journal.walletId) }
       try require(record.journalId == journal.generation)
-      if let proposal { try require(record.earnCycleIndex == Int(proposal.cycleIndex)) }
+      if let proposal {
+        let expected = descriptorBinding?.cycle ?? record.earnCycleIndex
+        try require(expected == Int(proposal.cycleIndex))
+      }
       return record
     } catch {
       record.close()
@@ -55,6 +62,7 @@ internal final class EarnVaultEngine {
     record.close()
   }
   func create(_ request: [String: Any]) async throws -> EarnVaultRecord {
+    try require(descriptorBinding == nil)
     try await reconcileEarnVault(journal, rpc: rpc)
     try Task.checkCancellation()
     let record = try wallet()
@@ -104,6 +112,7 @@ internal final class EarnVaultEngine {
     let text = try core.prepare(revision: proposal.revision, current: current)
     reviewedBlock = (current.blockNumber, current.blockHash)
     let hash = try core.reviewHash()
+    if let descriptorBinding { try descriptorBinding.checkCalls(core.preparedCalls(), proposal: proposal, previouslySigned: signed) }
     let stored = try journal.prepare(
       id, revision: op.revision, calls: core.preparedCalls(), hash: hash, text: text,
       state: current, proposal: proposal)

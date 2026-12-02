@@ -57,6 +57,28 @@ impl EarnDistribution {
             })
             .collect()
     }
+    pub(crate) fn gas_split(
+        &self,
+        slot: usize,
+        budget: U256,
+        gas: U256,
+        offset: U256,
+        credit: U256,
+    ) -> Result<(U256, U256), SignerError> {
+        let slice = *self
+            .allocations(credit, offset)?
+            .get(slot)
+            .ok_or(SignerError::InvalidInput)?;
+        if gas.is_zero()
+            || gas >= self.cumulative(budget)[slot]
+            || offset.checked_add(credit).is_none_or(|v| v > budget)
+        {
+            return Err(SignerError::InvalidInput);
+        }
+        let start = self.cumulative(offset)[slot];
+        let gas_slice = gas.min(start + slice) - gas.min(start);
+        Ok((gas_slice, slice - gas_slice))
+    }
     pub(crate) fn allocations(&self, credit: U256, offset: U256) -> Result<Vec<U256>, SignerError> {
         self.validate()?;
         let end = offset
@@ -83,6 +105,29 @@ fn decimal(value: &str) -> Result<U256, SignerError> {
         return Err(SignerError::InvalidInput);
     }
     U256::from_str_radix(value, 10).map_err(|_| SignerError::InvalidInput)
+}
+#[uniffi::export]
+pub fn earn_vault_gas_allocation(
+    distribution_json: String,
+    leg: String,
+    distribution_budget_atoms: String,
+    slot_gas_input_usdc_atoms: String,
+    offset_atoms: String,
+    credit_atoms: String,
+) -> Result<String, SignerError> {
+    if distribution_json.len() > 1024 {
+        return Err(SignerError::InvalidInput);
+    }
+    let d: EarnDistribution =
+        serde_json::from_str(&distribution_json).map_err(|_| SignerError::InvalidInput)?;
+    let (gas, underlying) = d.gas_split(
+        d.slot(&leg)? as usize,
+        decimal(&distribution_budget_atoms)?,
+        decimal(&slot_gas_input_usdc_atoms)?,
+        decimal(&offset_atoms)?,
+        decimal(&credit_atoms)?,
+    )?;
+    Ok(serde_json::json!({"slotAtoms":(gas+underlying).to_string(),"gasAtoms":gas.to_string(),"underlyingAtoms":underlying.to_string()}).to_string())
 }
 /// Exact per-source input allocations in persisted slot order. Rejects zero or
 /// negative children; callers must never reroll or redistribute an invalid plan.
@@ -135,7 +180,7 @@ pub(crate) fn earn_investment_key(
     let Some(slot) = slot else {
         return crate::earn_cycle_key(seed, chain_id, cycle_index, 1);
     };
-    if ![1, 4663].contains(&chain_id) || slot > 4 {
+    if !crate::earn_vault::CHAIN_IDS.contains(&chain_id) || slot > 4 {
         return Err(SignerError::InvalidInput);
     }
     let index = cycle_index

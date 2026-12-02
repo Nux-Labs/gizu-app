@@ -1,3 +1,27 @@
+import { requireVaultFeeRoute } from "./adapters/earn/fee-policy.ts";
+import {
+  descriptorProviderAsset,
+  providerAsset,
+} from "./adapters/earn/vault-provider-assets.ts";
+import { loadVaultExecutors } from "./adapters/earn/vault-release-executors.ts";
+import { loadProviderAssets } from "./adapters/earn/vault-provider-assets.ts";
+import { registerVaultSublegSettlement } from "./http/routes/earn-vault-subleg.routes.ts";
+import { loadGasAssets } from "./adapters/earn/vault-gas-asset.ts";
+import { loadBaseSponsorPins } from "./adapters/earn/vault-sponsored-transport.ts";
+import {
+  createBaseVaultPaymaster,
+  createRobinhoodPaymaster,
+} from "./adapters/earn/robinhood-paymaster.ts";
+import { PgVaultReturnArchive } from "./adapters/postgres/pg-vault-return-archive.ts";
+import { createPublicClient } from "viem";
+import { registerEarnVaultRoutes } from "./http/routes/earn-vaults.routes.ts";
+import { VaultProviderPlanner } from "./adapters/earn/vault-provider-planner.ts";
+import { EarnVaultSettlement } from "./adapters/earn/vault-settlement.ts";
+import { ViemVaultReader } from "./adapters/earn/vault-adapter.ts";
+import { MorphoVaultAdapter } from "./adapters/earn/morpho.ts";
+import { Erc4626VaultAdapter } from "./adapters/earn/erc4626.ts";
+import { earnExecutionChain } from "./adapters/earn/execution-policy.ts";
+import { evmReadTransport } from "./adapters/evm/read-transport.ts";
 import { EarnPayoutGroupGateway } from "./adapters/earn/earn-payout-group.ts";
 import {
   ConfidentialCashoutGateway,
@@ -65,6 +89,8 @@ import { registerEarnRoutes } from "./http/routes/earn.routes.ts";
 import { registerEarnPlanningRoutes } from "./http/routes/earn-planning.routes.ts";
 import { registerEarnPreviewRoutes } from "./http/routes/earn-preview.routes.ts";
 import { RobinhoodDepositPreviewPlanner } from "./adapters/earn/robinhood-deposit-preview.ts";
+import { registerVaultIndicativeRoutes } from "./http/routes/earn-vault-preview.routes.ts";
+import { VaultIndicativePreview } from "./adapters/earn/vault-indicative-preview.ts";
 import { EarnPayoutPreviewGateway } from "./adapters/earn/payout-preview.ts";
 import { EthereumDepositPlanner } from "./adapters/earn/ethereum-deposit-planner.ts";
 import { MonadFundingPlanner } from "./adapters/pimlico/source-funding.ts";
@@ -96,6 +122,9 @@ import { registerAdminEarlyAccessRoutes } from "./http/routes/admin-early-access
 import { PgDatabaseProbe } from "./adapters/postgres/pg-database-probe.ts";
 import { createPgPool } from "./adapters/postgres/pg-pool.ts";
 import type { ApiEnv } from "./env.schema.ts";
+import { EarnVaultRegistry } from "./domain/earn-vaults.ts";
+import { registerEarnCapabilitiesRoutes } from "./http/routes/earn-capabilities.routes.ts";
+import { PgEarnRegistryRevisions } from "./adapters/postgres/pg-earn-registry.ts";
 import { HealthController } from "./http/controllers/health.controller.ts";
 import { OpportunitiesController } from "./http/controllers/opportunities.controller.ts";
 import { mapRequestError } from "./http/map-request-error.ts";
@@ -135,6 +164,87 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
 
   registerPrivateHttp(app);
   const pgPool = createPgPool(secret.DATABASE_URL);
+  const auroraFeeQualification = secret.EARN_AURORA_FEE_QUALIFICATION_JSON
+    ? parseAuroraFeeQualification(secret.EARN_AURORA_FEE_QUALIFICATION_JSON)
+    : observedAuroraFeeQualification;
+  let providerAssets = loadProviderAssets(),
+    vaultGasAssets = loadGasAssets(),
+    executors = loadVaultExecutors();
+  try {
+    providerAssets = loadProviderAssets(secret.EARN_V3_PROVIDER_ASSETS_JSON);
+    vaultGasAssets = loadGasAssets(secret.EARN_V3_GAS_ASSETS_JSON);
+    executors = loadVaultExecutors(
+      secret.EARN_V3_EXECUTION_CONFIG_JSON,
+      providerAssets,
+    );
+  } catch {
+    app.log.error(
+      { code: "EARN_V3_EXECUTOR_CONFIG_INVALID" },
+      "Optional Earn v3 executors disabled",
+    );
+  }
+
+  function depositQualified(
+    d: import("./domain/earn-vaults.ts").VaultDescriptorV1,
+  ) {
+    try {
+      if (
+        !executors.admits(d) ||
+        !secret.EARN_GATEWAY_RECOVERY_KEY ||
+        !secret.AURORA_API_KEY
+      )
+        return false;
+      const asset = descriptorProviderAsset(d, providerAssets),
+        gas = vaultGasAssets.find((r) => r.chainId === d.chainId);
+      requireVaultFeeRoute(auroraFeeQualification, asset.payoutFeeRoute);
+      requireVaultFeeRoute(auroraFeeQualification, asset.returnFeeRoute);
+      if (gas) requireVaultFeeRoute(auroraFeeQualification, gas.feeRoute);
+      if (d.chainId === 8453)
+        return (
+          !!secret.PIMLICO_API_KEY &&
+          !!loadBaseSponsorPins(secret.EARN_V3_BASE_SPONSOR_PINS_JSON) &&
+          ((asset.symbol === "USDC" &&
+            asset.token.toLowerCase() ===
+              providerAsset(8453).token.toLowerCase()) ||
+            gas?.address.toLowerCase() ===
+              providerAsset(8453).token.toLowerCase())
+        );
+      if (d.chainId === 1)
+        return (
+          ((asset.token.toLowerCase() ===
+            providerAsset(1).token.toLowerCase() ||
+            gas?.address.toLowerCase() ===
+              providerAsset(1).token.toLowerCase()) &&
+            !!secret.ONEINCH_API_KEY) ||
+          gas?.kind === "native"
+        );
+      return gas?.kind === "native";
+    } catch {
+      return false;
+    }
+  }
+  let earnVaultRegistry: EarnVaultRegistry;
+  try {
+    earnVaultRegistry = await EarnVaultRegistry.load(
+      secret.EARN_REGISTRY_MANIFEST_JSON,
+      secret.EARN_REGISTRY_SIGNER_ADDRESS,
+      secret.EARN_CHAIN_IDS,
+      undefined,
+      "0",
+      {
+        revisionStore: new PgEarnRegistryRevisions(pgPool),
+        executionPolicies: executors.policies,
+        executableDescriptor: depositQualified,
+      },
+    );
+  } catch {
+    app.log.error(
+      { code: "EARN_V3_ADMISSION_DISABLED" },
+      "Optional Earn v3 registry unavailable",
+    );
+    earnVaultRegistry = await EarnVaultRegistry.load();
+  }
+  registerEarnCapabilitiesRoutes(app, earnVaultRegistry);
   const coordinationStore = new PgOperationCoordination(pgPool);
   const coordination = new OperationCoordinator(
     coordinationStore,
@@ -214,9 +324,6 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     PimlicoFundingChainId,
     { funding: PimlicoMonadFunding; planner: MonadFundingPlanner }
   >;
-  const auroraFeeQualification = secret.EARN_AURORA_FEE_QUALIFICATION_JSON
-    ? parseAuroraFeeQualification(secret.EARN_AURORA_FEE_QUALIFICATION_JSON)
-    : observedAuroraFeeQualification;
   const avalancheFunding = new BiconomySourceFunding({
     apiKey: secret.BICONOMY_API_KEY,
     rpcUrl: secret.AVALANCHE_RPC_URL,
@@ -266,39 +373,60 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     oneInchApiKey: secret.ONEINCH_API_KEY,
     anvilPath: secret.EARN_ANVIL_PATH,
   };
-  registerEarnSettlementRoutes(
-    app,
-    new ConfidentialSettlement(
-      secret.AURORA_API_KEY,
-      fetch,
-      Date.now,
-      secret.EARN_GATEWAY_RECOVERY_KEY,
-      (event) =>
-        app.log.info(
-          event.event === "earn.settlement-history"
-            ? {
-                event: event.event,
-                stage: event.stage,
-                httpStatus: event.httpStatus,
-                reason: event.reason,
-              }
-            : { event: event.event, code: "EARN_SETTLEMENT_OBSERVATION" },
-          "earn settlement check",
-        ),
-      avalancheFunding,
-    ),
-    new MinimumReturnVerifier({
-      key: secret.AURORA_API_KEY,
-      recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
-      store: new PgMinimumReturnStore(pgPool),
-      origin: new MinimumReturnOriginReceipts({
-        ethereumRpcUrl: ethereumPlannerConfig.rpcUrl,
-        robinhoodRpcUrl:
-          secret.ROBINHOOD_RPC_URL ?? "https://rpc.mainnet.chain.robinhood.com",
-      }),
-    }),
+  const confidentialSettlement = new ConfidentialSettlement(
+    secret.AURORA_API_KEY,
+    fetch,
+    Date.now,
+    secret.EARN_GATEWAY_RECOVERY_KEY,
+    (event) =>
+      app.log.info(
+        event.event === "earn.settlement-history"
+          ? {
+              event: event.event,
+              stage: event.stage,
+              httpStatus: event.httpStatus,
+              reason: event.reason,
+            }
+          : { event: event.event, code: "EARN_SETTLEMENT_OBSERVATION" },
+        "earn settlement check",
+      ),
+    avalancheFunding,
   );
+  const minimumReturn = new MinimumReturnVerifier({
+    providerAssets,
+    key: secret.AURORA_API_KEY,
+    recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
+    store: new PgMinimumReturnStore(pgPool),
+    origin: new MinimumReturnOriginReceipts({
+      providerAssets,
+      rpcOverrides: {
+        8453: secret.BASE_RPC_URL,
+        42161: secret.ARBITRUM_RPC_URL,
+        43114: secret.AVALANCHE_RPC_URL,
+      },
+      ethereumRpcUrl: ethereumPlannerConfig.rpcUrl,
+      robinhoodRpcUrl:
+        secret.ROBINHOOD_RPC_URL ?? "https://rpc.mainnet.chain.robinhood.com",
+    }),
+  });
+  registerEarnSettlementRoutes(app, confidentialSettlement, minimumReturn);
+  const returnArchive = new PgVaultReturnArchive(pgPool);
+  const vaultSettlement = new EarnVaultSettlement(
+    secret.EARN_GATEWAY_RECOVERY_KEY,
+    secret.EARN_REGISTRY_SIGNER_ADDRESS,
+    earnVaultRegistry,
+    minimumReturn,
+    returnArchive,
+  );
+  const rpcOverrides: Record<number, string | undefined> = {
+    1: secret.ETHEREUM_RPC_URL,
+    4663: secret.ROBINHOOD_RPC_URL,
+    8453: secret.BASE_RPC_URL,
+    42161: secret.ARBITRUM_RPC_URL,
+    43114: secret.AVALANCHE_RPC_URL,
+  };
   const nativeGateway = new NativeEarnGateway({
+    providerAssets,
     coordination,
     auroraHistoryQualified: secret.EARN_AURORA_HISTORY_QUALIFIED === "true",
     recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
@@ -342,15 +470,13 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
       quote: (r) => nativeGateway.returnQuote(r),
     }),
   );
-  registerEarnFusionRoutes(
-    app,
-    new FusionNativeGateway({
-      coordination,
-      recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
-      apiKey: secret.ONEINCH_API_KEY,
-      rpcUrl: ethereumPlannerConfig.rpcUrl,
-    }),
-  );
+  const fusionGateway = new FusionNativeGateway({
+    coordination,
+    recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
+    apiKey: secret.ONEINCH_API_KEY,
+    rpcUrl: ethereumPlannerConfig.rpcUrl,
+  });
+  registerEarnFusionRoutes(app, fusionGateway);
   registerEarnExitRoutes(
     app,
     new EarnExitSnapshot({
@@ -371,7 +497,13 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
       auroraApiKey: secret.AURORA_API_KEY,
     }),
   );
+
   const privateFundingGateway = new ConfidentialPrivateFundingGateway({
+    providerAssets,
+    gasAssets: vaultGasAssets,
+    baseRpcUrl: secret.BASE_RPC_URL,
+    arbitrumRpcUrl: secret.ARBITRUM_RPC_URL,
+    avalancheRpcUrl: secret.AVALANCHE_RPC_URL,
     coordination,
     recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
     auroraApiKey: secret.AURORA_API_KEY,
@@ -379,27 +511,192 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     robinhoodRpcUrl: secret.ROBINHOOD_RPC_URL,
     auroraFeeQualification,
   });
-  const privatePayoutGateway = new PrivatePayoutGateway({
+  const privatePayoutGateway = new PrivatePayoutGateway(
+    {
+      coordination,
+      vaultRpcUrls: rpcOverrides,
+      providerAssets,
+      gasAssets: vaultGasAssets,
+      recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
+      auroraApiKey: secret.AURORA_API_KEY,
+      auroraFeeQualification: auroraFeeQualification,
+      ethereumRpcUrl: ethereumPlannerConfig.rpcUrl,
+      robinhoodRpcUrl:
+        secret.ROBINHOOD_RPC_URL ?? "https://rpc.mainnet.chain.robinhood.com",
+    },
+    { settlement: confidentialSettlement },
+  );
+  const vaultClient = (chainId: number) => {
+    const chain = earnExecutionChain(chainId);
+    return createPublicClient({
+      chain,
+      transport: evmReadTransport(
+        rpcOverrides[chainId] ?? chain.rpcUrls.default.http[0]!,
+      ),
+    });
+  };
+  const vaultProviders = new VaultProviderPlanner(
+    secret.EARN_GATEWAY_RECOVERY_KEY,
+    {
+      fusion: fusionGateway,
+      payout: privatePayoutGateway,
+      privateFunding: privateFundingGateway,
+      gateway: nativeGateway,
+      client: vaultClient,
+      providerAssets,
+      gasAssets: vaultGasAssets,
+      baseSponsorPins: loadBaseSponsorPins(
+        secret.EARN_V3_BASE_SPONSOR_PINS_JSON,
+      ),
+      async baseVaultSponsor(owner, calls, maximum) {
+        const pm = await createBaseVaultPaymaster(
+          vaultClient(8453),
+          owner,
+          secret.PIMLICO_API_KEY ?? "",
+          maximum,
+        );
+        return pm.prepare(calls, await pm.market());
+      },
+      async sponsorPreview(owner, calls) {
+        const pm = await createRobinhoodPaymaster(
+          vaultClient(4663),
+          owner,
+          secret.PIMLICO_API_KEY ?? "",
+        );
+        return pm.prepare(calls, await pm.market());
+      },
+      settlement: vaultSettlement,
+      archive: returnArchive,
+      registryJson: () => secret.EARN_REGISTRY_MANIFEST_JSON,
+    },
+  );
+  const payoutGroups = new EarnPayoutGroupGateway({
     coordination,
-    recoveryKey: secret.EARN_GATEWAY_RECOVERY_KEY,
-    auroraApiKey: secret.AURORA_API_KEY,
-    auroraFeeQualification: auroraFeeQualification,
-    ethereumRpcUrl: ethereumPlannerConfig.rpcUrl,
-    robinhoodRpcUrl:
-      secret.ROBINHOOD_RPC_URL ?? "https://rpc.mainnet.chain.robinhood.com",
+    privateGateway: privateFundingGateway,
+    fundedGateway: privatePayoutGateway,
+  });
+  registerVaultSublegSettlement(app, {
+    privateGateway: privateFundingGateway,
+    fundedGateway: privatePayoutGateway,
+    coordination,
+    gasAssets: vaultGasAssets,
+    client: vaultClient,
+    async resolve(ref, sealed) {
+      if (sealed) {
+        if (!secret.EARN_REGISTRY_SIGNER_ADDRESS)
+          throw Error("Historical signer unavailable");
+        return (
+          await earnVaultRegistry.resolveSealedVault(
+            sealed,
+            secret.EARN_REGISTRY_SIGNER_ADDRESS,
+            ref,
+          )
+        ).descriptor;
+      }
+      await earnVaultRegistry.refreshAdmission();
+      return earnVaultRegistry.resolveVault(ref, "withdraw");
+    },
+  });
+  registerVaultIndicativeRoutes(
+    app,
+    new VaultIndicativePreview(
+      secret.AURORA_API_KEY,
+      auroraFeeQualification,
+      fetch,
+      Date.now,
+      vaultGasAssets,
+      providerAssets,
+    ),
+    async (ref, payout, sealed) => {
+      if (sealed) {
+        if (payout || !secret.EARN_REGISTRY_SIGNER_ADDRESS)
+          throw Error("Invalid historical preview");
+        const saved = await earnVaultRegistry.resolveSealedVault(
+          sealed,
+          secret.EARN_REGISTRY_SIGNER_ADDRESS,
+          ref,
+        );
+        if (!saved.policy.actions.includes("private-return"))
+          throw Error("Unqualified return");
+        return saved.descriptor;
+      }
+      await earnVaultRegistry.refreshAdmission();
+      const descriptor = earnVaultRegistry.resolveVault(
+        ref,
+        payout ? "new-deposit" : "withdraw",
+      );
+      const action = payout ? "private-payout" : "private-return";
+      if (
+        !earnVaultRegistry
+          .capabilities()
+          .registry?.body.executionPolicies.some(
+            (p) =>
+              p.executionPolicyId === descriptor.executionPolicyId &&
+              p.actions.includes(action),
+          )
+      )
+        throw Error("Missing signed preview policy");
+      return descriptor;
+    },
+  );
+  registerEarnVaultRoutes(app, {
+    async sourceQuote({ quote, ...scope }, descriptor, preview, client) {
+      if (!secret.FUNDING_CHAIN_IDS.includes(quote.sourceChainId))
+        throw Error("Funding source disabled");
+      return nativeGateway.vaultSourceQuote(
+        descriptor,
+        JSON.stringify(scope),
+        quote,
+        preview,
+        client,
+      );
+    },
+    sponsoredVaultAction: (input) => vaultProviders.sponsoredVaultAction(input),
+    async resolve(ref, action, sealedRegistryJson, sponsoredAction) {
+      const descriptor = await earnVaultRegistry.resolveAction(ref, action, {
+        sealedRegistryJson,
+        pinnedSigner: secret.EARN_REGISTRY_SIGNER_ADDRESS,
+        sponsoredAction,
+      });
+      for (const required of new Set([action, sponsoredAction]))
+        if (required && required !== "read")
+          await executors.verify(
+            descriptor,
+            vaultClient(descriptor.chainId),
+            required,
+          );
+      return descriptor;
+    },
+    read(descriptor) {
+      const reader = new ViemVaultReader(vaultClient(descriptor.chainId));
+      return descriptor.family === "erc4626"
+        ? new Erc4626VaultAdapter(reader)
+        : new MorphoVaultAdapter(reader);
+    },
+    execution: (descriptor, action) =>
+      executors.executor(descriptor, action, vaultClient(descriptor.chainId)),
+    providerPlanner: vaultProviders,
+    sealGasCalls: (input, plan) => vaultProviders.sealGasCalls(input, plan),
+    sealExit: (input, plan) => vaultProviders.sealExit(input, plan),
+    settle: (input) => vaultSettlement.read(input),
+    payoutSettlement: (input, descriptor) =>
+      payoutGroups.vaultStatus(
+        input.proof,
+        input.vault,
+        descriptor.chainId,
+        descriptor.asset.assetId,
+      ),
   });
   registerConfidentialPrivateFundingRoutes(app, privateFundingGateway);
-  registerEarnPayoutRoutes(
-    app,
-    privatePayoutGateway,
-    new EarnPayoutGroupGateway({
-      coordination,
-      privateGateway: privateFundingGateway,
-      fundedGateway: privatePayoutGateway,
-    }),
-  );
+  registerEarnPayoutRoutes(app, privatePayoutGateway, payoutGroups);
   const chains = resolveCatalogChains(secret);
-  const vaults = resolveCatalogVaults(secret, chains);
+  const vaults = resolveCatalogVaults(
+    secret,
+    chains,
+    earnVaultRegistry
+      .capabilities()
+      .entries.map(({ descriptor }) => descriptor.chainId),
+  );
   const namespace = `catalog:v4:${createHash("sha256")
     .update(JSON.stringify({ chains, vaults, morpho: secret.MORPHO_API_URL }))
     .digest("hex")}`;
@@ -407,16 +704,19 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     chains,
     vaults,
     new MorphoVaults(secret.MORPHO_API_URL),
+    earnVaultRegistry,
   );
   const cache = new PgCache(pgPool);
+  // Only public metrics may outlive changing signed admission.
+  const catalogCache = secret.EARN_REGISTRY_MANIFEST_JSON ? undefined : cache;
   registerOpportunityRoutes(
     app,
     new OpportunitiesController(
-      new ListOpportunitiesUseCase(opportunities, cache, namespace),
-      new GetOpportunityUseCase(opportunities, cache, namespace),
+      new ListOpportunitiesUseCase(opportunities, catalogCache, namespace),
+      new GetOpportunityUseCase(opportunities, catalogCache, namespace),
       new GetOpportunityTvlRecordsUseCase(opportunities, cache, namespace),
     ),
-    chains,
+    () => opportunities.catalogChains(),
   );
   app.setErrorHandler(mapRequestError);
 

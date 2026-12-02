@@ -251,3 +251,48 @@ internal fun requireWithdrawalReturnSource(
     "This withdrawal's proceeds already have a signed private return"
   }
 }
+
+internal fun freezeVaultWithdrawalPortion(
+  capacity: JSONObject,
+  amountAtoms: String,
+  selectedSharesAtoms: String,
+  minimumAssetsAtoms: String,
+  maximumAssetFeeAtoms: String,
+  maximumGasFeeAtoms: String,
+): JSONObject {
+  val amount = depositAtoms(amountAtoms, true)
+  val available = depositAtoms(capacity.getString("assetsAtoms"), true)
+  val shares = depositAtoms(selectedSharesAtoms, true)
+  val limit = depositAtoms(capacity.getString("capacitySharesAtoms"), true)
+  val min = depositAtoms(minimumAssetsAtoms, true)
+  check(amount <= available && shares <= limit && min >= amount)
+  if (amount == available) check(shares == limit)
+  check(depositAtoms(maximumAssetFeeAtoms) < min)
+  depositAtoms(maximumGasFeeAtoms)
+  return JSONObject(capacity.toString())
+    .put("amountAtoms", amountAtoms)
+    .put("selectedSharesAtoms", selectedSharesAtoms)
+    .put("minimumAssetsAtoms", minimumAssetsAtoms)
+    .put("maximumAssetFeeAtoms", maximumAssetFeeAtoms)
+    .put("maximumGasFeeAtoms", maximumGasFeeAtoms)
+}
+
+/** Gas includes the redeemed child's observed gas and the return child's reviewed upper bound. */
+internal data class GuardedReturnSpend(
+  val transferAtoms: String,
+  val assetFeeAtoms: String,
+  val totalGasFeeAtoms: String,
+)
+
+internal fun requireVaultReturnSpend(
+  portion: JSONObject,
+  receiptBudget: String,
+  spend: GuardedReturnSpend,
+) {
+  val fee = depositAtoms(spend.assetFeeAtoms)
+  check(fee <= depositAtoms(portion.getString("maximumAssetFeeAtoms")))
+  check(depositAtoms(spend.transferAtoms, true) + fee <= depositAtoms(receiptBudget, true))
+  check(
+    depositAtoms(spend.totalGasFeeAtoms) <= depositAtoms(portion.getString("maximumGasFeeAtoms"))
+  )
+}

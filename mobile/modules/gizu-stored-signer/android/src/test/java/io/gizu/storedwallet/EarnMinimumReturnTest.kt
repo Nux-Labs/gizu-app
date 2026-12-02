@@ -44,6 +44,56 @@ class EarnMinimumReturnTest {
     bindMinimumReturnReceipt(op, receipt(op), f.wallet, "generation")
 
   @Test
+  fun vaultMinimumReceiptRequiresSavedExitBindingAndRetainsNonSpendingSemantics() {
+    val golden =
+      JSONObject(
+        checkNotNull(javaClass.getResourceAsStream("/vault-minimum-return-v3.json"))
+          .bufferedReader()
+          .use { it.readText() }
+      )
+    val scope = golden.getJSONObject("scope")
+    val proof = golden.getJSONObject("evidence")
+    val expected =
+      JSONObject(scope.toString())
+        .put("baselineEnvelope", "saved baseline")
+        .put("quoteEnvelope", "saved quote")
+        .put("transactionHash", scope.getString("returnTransactionHash"))
+    val portion =
+      JSONObject()
+        .put("vault", scope.get("vault"))
+        .put("privateRecipient", scope.getString("confidentialAccount"))
+        .put("recipient", scope.getString("sourceOwner"))
+        .put("minimumPrivateCreditAtoms", scope.getString("minimumCreditAtoms"))
+        .put(
+          "descriptor",
+          JSONObject().put("asset", JSONObject().put("assetId", scope.getString("originAsset"))),
+        )
+    fun validate(observation: JSONObject) =
+      validateVaultMinimumReturn(
+        observation.toString(),
+        expected,
+        portion,
+        scope.getString("exitTransactionHash"),
+        proof.getLong("timestampMs"),
+      )
+    assertEquals(false, validate(proof).getBoolean("spendingAuthorized"))
+    for (field in
+      listOf(
+        "revision",
+        "returnTransactionHash",
+        "originAsset",
+        "sourceOwner",
+        "minimumCreditAtoms",
+      )) {
+      val changed = JSONObject(proof.toString())
+      changed.getJSONObject("scope").put(field, "substituted")
+      assertThrows(Exception::class.java) { validate(changed) }
+    }
+    val unscoped = JSONObject(proof.toString()).also { it.remove("vaultMinimumReturnEnvelope") }
+    assertThrows(Exception::class.java) { validate(unscoped) }
+  }
+
+  @Test
   fun returnReadsNeverOptIntoInviteOnlyHistory() {
     val headers = sponsoredSettlementRequestHeaders(returned())
     assertEquals("minimum-return-v1", headers["x-gizu-settlement-proof"])

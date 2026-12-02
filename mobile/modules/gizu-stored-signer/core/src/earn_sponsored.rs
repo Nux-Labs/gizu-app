@@ -300,6 +300,7 @@ struct PreparedPermit {
     checked: crate::source_permit::Checked,
 }
 struct SponsoredInner {
+    vault: Option<crate::private_earn_payout::VaultPayoutContext>,
     proposal_hash: B256,
     a: Authority,
     p: SponsoredProposal,
@@ -314,7 +315,47 @@ pub struct SponsoredEarnOperation {
 impl SponsoredEarnOperation {
     #[uniffi::constructor]
     pub fn new(proposal: String, entropy: Vec<u8>) -> Result<Arc<Self>, SignerError> {
-        let p: SponsoredProposal = parse(&proposal)?;
+        Self::construct(proposal, entropy, None)
+    }
+    #[uniffi::constructor]
+    pub fn new_v3(
+        registry_json: String,
+        saved_row_json: String,
+        runtime_json: String,
+        terms_json: String,
+        entropy: Vec<u8>,
+    ) -> Result<Arc<Self>, SignerError> {
+        let (vault, proposal) = crate::private_earn_payout::VaultPayoutContext::load(
+            registry_json,
+            saved_row_json,
+            runtime_json,
+            terms_json,
+        )?;
+        Self::construct(proposal, entropy, Some(vault))
+    }
+}
+impl SponsoredEarnOperation {
+    fn construct(
+        proposal: String,
+        entropy: Vec<u8>,
+        vault: Option<crate::private_earn_payout::VaultPayoutContext>,
+    ) -> Result<Arc<Self>, SignerError> {
+        let mut p: SponsoredProposal = parse(&proposal)?;
+        if let Some(v) = &vault {
+            if p.kind != "sourceFundingV3"
+                || p.source_account_index != Some(crate::roles::FUNDING_ACCOUNT)
+                || p.investment_slot.is_some()
+                || p.profile_chain_id
+                    != v.row["chainId"].as_u64().ok_or(SignerError::InvalidInput)?
+                || p.cycle_index as u64
+                    != v.row["cycleIndex"]
+                        .as_u64()
+                        .ok_or(SignerError::InvalidInput)?
+            {
+                return Err(SignerError::InvalidInput);
+            }
+            p.kind = "sourceFunding".into();
+        }
         match (&p.funding_batch_id, p.funding_batch_size) {
             (None, None) => {}
             (Some(id), Some(size))
@@ -363,7 +404,7 @@ impl SponsoredEarnOperation {
         if !(source && funding.is_some()
             || ["hoodDeposit", "hoodRedeemAll", "hoodTokenReturn"].contains(&p.kind.as_str())
                 && p.chain_id == 4663)
-            || ![1, 4663].contains(&p.profile_chain_id)
+            || (vault.is_none() && ![1, 4663].contains(&p.profile_chain_id))
             || p.chain_id == 4663 && p.profile_chain_id != 4663
             || addr(&p.token)?
                 != if source {
@@ -428,8 +469,24 @@ impl SponsoredEarnOperation {
                 expected: &p.expected_from,
             },
         )?;
+        if vault.is_some() {
+            let seed = a.seed.as_ref().ok_or(SignerError::InvalidInput)?;
+            let shared = crate::roles::derive_key(seed, crate::roles::CONFIDENTIAL_ACCOUNT)?;
+            if addr(&address(shared.private_key().verifying_key()))?
+                != addr(
+                    p.confidential_account
+                        .as_deref()
+                        .ok_or(SignerError::InvalidInput)?,
+                )?
+                || addr(&a.owner)?
+                    != addr(p.refund_owner.as_deref().ok_or(SignerError::InvalidInput)?)?
+            {
+                return Err(SignerError::InvalidInput);
+            }
+        }
         Ok(Arc::new(Self {
             state: Mutex::new(SponsoredInner {
+                vault,
                 proposal_hash: keccak256(proposal.as_bytes()),
                 a,
                 p,
@@ -438,6 +495,9 @@ impl SponsoredEarnOperation {
             }),
         }))
     }
+}
+#[uniffi::export]
+impl SponsoredEarnOperation {
     pub fn prepare(
         &self,
         revision: u64,
@@ -617,6 +677,10 @@ impl SponsoredEarnOperation {
         } else {
             review
         };
+        let review = match &s.vault {
+            Some(v) => format!("{review}\n{}", v.review()),
+            None => review,
+        };
         let mut binding = review.as_bytes().to_vec();
         binding.extend_from_slice(user_operation.as_bytes());
         binding.extend_from_slice(s.proposal_hash.as_ref());
@@ -755,6 +819,10 @@ impl SponsoredEarnOperation {
             envelope.permit_nonce,
             checked.digest
         );
+        let review = match &s.vault {
+            Some(v) => format!("{review}\n{}", v.review()),
+            None => review,
+        };
         s.a.review_hash = Some(format!(
             "{:#x}",
             keccak256(format!("{:#x}\n{review}", s.proposal_hash))
@@ -1070,9 +1138,12 @@ fn nonzero_hash(s: &str) -> Result<(), SignerError> {
     Ok(())
 }
 fn common_state(a: &Authority, s: &NativeSponsoredState) -> Result<(), SignerError> {
+    common_state_for(a.chain, &a.owner, s)
+}
+fn common_state_for(chain: u64, owner: &str, s: &NativeSponsoredState) -> Result<(), SignerError> {
     let clock = now()?;
-    if s.chain_id != a.chain
-        || addr(&s.owner)? != addr(&a.owner)?
+    if s.chain_id != chain
+        || addr(&s.owner)? != addr(owner)?
         || s.observed_at > clock
         || clock - s.observed_at > 15
         || s.block_number == 0
@@ -1166,9 +1237,30 @@ fn check_sponsored(
             return Err(SignerError::InvalidInput);
         }
     }
-    if addr(&op.sender)? != addr(&a.owner)?
-        || hexnum(&op.nonce)? != hexnum(&p.nonce)?
-        || hexnum(&s.entry_point_nonce)? != hexnum(&p.nonce)?
+    check_user_operation(a.chain, &a.owner, hexnum(&p.nonce)?, op, s, auth)?;
+    if p.chain_id == 4663 {
+        if addr(&s.vault_asset)? != addr(HOOD_TOKEN)? {
+            return Err(SignerError::InvalidInput);
+        }
+        nonzero_hash(&s.vault_code_hash)?;
+        nonzero_hash(&s.router_code_hash)?;
+    }
+    if (p.kind == "sourceFunding" || p.kind == "hoodTokenReturn") && s.recipient_code != "0x" {
+        return Err(SignerError::InvalidInput);
+    }
+    Ok(())
+}
+fn check_user_operation(
+    chain: u64,
+    owner: &str,
+    nonce: U256,
+    op: &UserOp,
+    s: &NativeSponsoredState,
+    auth: Option<&NativeSignedEarnAuthorization>,
+) -> Result<(), SignerError> {
+    if addr(&op.sender)? != addr(owner)?
+        || hexnum(&op.nonce)? != nonce
+        || hexnum(&s.entry_point_nonce)? != nonce
         || addr(&op.paymaster)? != addr(PAYMASTER)?
         || op.signature != "0x"
         || hexnum(&op.max_priority_fee_per_gas)? > hexnum(&op.max_fee_per_gas)?
@@ -1205,7 +1297,7 @@ fn check_sponsored(
         if op.factory.is_none() {
             return Err(SignerError::InvalidInput);
         }
-        validate_auth(a, s, auth.ok_or(SignerError::InvalidInput)?)?;
+        validate_vault_auth(chain, owner, s, auth.ok_or(SignerError::InvalidInput)?)?;
     } else if !s
         .sender_code
         .eq_ignore_ascii_case(&format!("0xef0100{}", &IMPLEMENTATION[2..]))
@@ -1213,32 +1305,23 @@ fn check_sponsored(
     {
         return Err(SignerError::InvalidInput);
     }
-    if p.chain_id == 4663 {
-        if addr(&s.vault_asset)? != addr(HOOD_TOKEN)? {
-            return Err(SignerError::InvalidInput);
-        }
-        nonzero_hash(&s.vault_code_hash)?;
-        nonzero_hash(&s.router_code_hash)?;
-    }
-    if (p.kind == "sourceFunding" || p.kind == "hoodTokenReturn") && s.recipient_code != "0x" {
-        return Err(SignerError::InvalidInput);
-    }
     Ok(())
 }
-fn validate_auth(
-    a: &Authority,
+fn validate_vault_auth(
+    chain: u64,
+    owner: &str,
     s: &NativeSponsoredState,
     auth: &NativeSignedEarnAuthorization,
 ) -> Result<(), SignerError> {
-    if auth.chain_id != a.chain
+    if auth.chain_id != chain
         || addr(&auth.address)? != addr(IMPLEMENTATION)?
-        || addr(&auth.from)? != addr(&a.owner)?
+        || addr(&auth.from)? != addr(owner)?
         || auth.nonce != s.transaction_nonce
         || auth.y_parity > 1
     {
         return Err(SignerError::InvalidInput);
     }
-    let hash = authorization_hash(a.chain, auth.nonce)?;
+    let hash = authorization_hash(chain, auth.nonce)?;
     if auth.signature_hash != format!("{hash:#x}") {
         return Err(SignerError::InvalidInput);
     }
@@ -1252,7 +1335,7 @@ fn validate_auth(
         k256::ecdsa::RecoveryId::from_byte(auth.y_parity as u8).ok_or(SignerError::InvalidInput)?;
     let recovered = k256::ecdsa::VerifyingKey::recover_from_prehash(hash.as_ref(), &sig, id)
         .map_err(|_| SignerError::CryptoFailed)?;
-    if addr(&address(&recovered))? != addr(&a.owner)? {
+    if addr(&address(&recovered))? != addr(owner)? {
         return Err(SignerError::InvalidInput);
     }
     Ok(())
@@ -1580,6 +1663,13 @@ fn user_op_hash(
     op: &UserOp,
     auth: Option<&NativeSignedEarnAuthorization>,
 ) -> Result<B256, SignerError> {
+    hash_user_operation(chain, op, auth.is_some())
+}
+fn hash_user_operation(
+    chain: u64,
+    op: &UserOp,
+    substitute_delegate: bool,
+) -> Result<B256, SignerError> {
     let mut domain = keccak256(
         b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
     )
@@ -1593,7 +1683,7 @@ fn user_op_hash(
     aword(&mut data, addr(&op.sender)?);
     word(&mut data, hexnum(&op.nonce)?);
     let init = if op.factory.is_some() {
-        addr(if auth.is_some() {
+        addr(if substitute_delegate {
             IMPLEMENTATION
         } else {
             FACTORY
@@ -1654,7 +1744,7 @@ mod tests {
             .unwrap()
             .as_secs()
     }
-    fn state(chain: u64) -> NativeSponsoredState {
+    pub(super) fn state(chain: u64) -> NativeSponsoredState {
         NativeSponsoredState {
             chain_id: chain,
             owner: if chain == 143 { SOURCE } else { HOOD }.into(),
@@ -1702,7 +1792,7 @@ mod tests {
             fee_policy: None,
         }
     }
-    fn op() -> Value {
+    pub(super) fn op() -> Value {
         let mut d = vec![0; 182];
         d[0] = 3;
         d[14..34].copy_from_slice(&alloy_primitives::hex::decode(TOKEN).unwrap());
@@ -1749,6 +1839,92 @@ mod tests {
             .unwrap();
         assert!(review.contains("sourceFunding"));
         o
+    }
+    #[test]
+    fn vault_source_funding_reuses_account_one_permit_for_actual_base_target() {
+        let mut row: Value =
+            serde_json::from_str(include_str!("../../ios/Tests/Fixtures/vault-cycle-v3.json"))
+                .unwrap();
+        row["distributionBudgetAtoms"] = json!("10000000");
+        let accounts = crate::derive_account_addresses(vec![0; 32]).unwrap();
+        let (permit, current) =
+            crate::source_permit::tests::rebound(addr(&accounts[1]).unwrap(), now());
+        let mut proposal = proposal();
+        proposal["kind"] = json!("sourceFundingV3");
+        proposal["profileChainId"] = json!(8453);
+        proposal["cycleIndex"] = row["cycleIndex"].clone();
+        proposal["sourceAccountIndex"] = json!(1);
+        proposal["chainId"] = json!(43114);
+        proposal["expectedFrom"] = json!(accounts[1]);
+        proposal["refundOwner"] = json!(accounts[1]);
+        let seed = crate::roles::seed_from_entropy(vec![0; 32]).unwrap();
+        proposal["confidentialAccount"] = json!(address(
+            crate::roles::derive_key(&seed, crate::roles::CONFIDENTIAL_ACCOUNT)
+                .unwrap()
+                .private_key()
+                .verifying_key()
+        ));
+        proposal["token"] = json!(permit.token);
+        proposal["recipient"] = json!(permit.deposit_address);
+        proposal["amountAtoms"] = json!("9000000");
+        proposal["maximumTokenFeeAtoms"] = json!("196626");
+        proposal["budgetAtoms"] = json!("10000000");
+        let verified = json!({"descriptor":row["descriptor"],"policy":row["executionPolicy"],"bodyHash":row["registryBodyHash"]});
+        let mut runtime = row["executionPolicy"].clone();
+        runtime["maximumProviderFeeBps"] = json!(4);
+        runtime["payoutAsset"] = row["descriptor"]["asset"].clone();
+        runtime["payoutAsset"]["chainId"] = json!(8453);
+        runtime["payoutAsset"]["feeRoute"] = json!("fixture");
+        let terms = json!({"version":3,"vaultRef":row["vaultRef"],"walletGeneration":row["walletGeneration"],"intentId":row["intentId"],"journeyId":row["depositJourneyId"],"maximumProviderFeeBps":4,"proposal":proposal});
+        let context = |t: &Value| {
+            crate::private_earn_payout::VaultPayoutContext::from_verified(
+                row.clone(),
+                &verified,
+                &runtime.to_string(),
+                &t.to_string(),
+            )
+        };
+        for (field, wrong) in [
+            ("profileChainId", json!(1)),
+            ("cycleIndex", json!(42)),
+            ("sourceAccountIndex", json!(0)),
+            ("budgetAtoms", json!("10000001")),
+        ] {
+            let mut changed = terms.clone();
+            changed["proposal"][field] = wrong;
+            assert!(context(&changed).is_err());
+        }
+        let (v, p) = context(&terms).unwrap();
+        assert!(SponsoredEarnOperation::new(p.clone(), vec![0; 32]).is_err());
+        let authority = SponsoredEarnOperation::construct(p, vec![0; 32], Some(v)).unwrap();
+        let mut binding = proof(&proposal);
+        binding.chain_id = 43114;
+        binding.token = permit.token.to_string();
+        binding.amount_atoms = "9000000".into();
+        binding.refund_owner = accounts[1].clone();
+        let review = authority
+            .prepare_permit(
+                7,
+                serde_json::to_string(&permit).unwrap(),
+                serde_json::to_string(&current).unwrap(),
+                binding,
+            )
+            .unwrap();
+        assert!(review.contains("fixture-generation"));
+        assert!(review.contains("eip155:8453"));
+        authority
+            .approve(7, authority.review_hash().unwrap())
+            .unwrap();
+        assert!(
+            authority
+                .sign_permit(7, serde_json::to_string(&current).unwrap())
+                .is_ok()
+        );
+        assert!(
+            authority
+                .sign_permit(7, serde_json::to_string(&current).unwrap())
+                .is_err()
+        );
     }
     #[test]
     fn avalanche_uses_existing_native_approval_and_signs_account_one_once() {
@@ -2721,3 +2897,7 @@ mod tests {
         }
     }
 }
+
+#[path = "earn_sponsored_vault.rs"]
+mod vault_operation;
+pub use vault_operation::SponsoredVaultOperationV3;

@@ -4,7 +4,6 @@ import { Typography } from "@/components/atoms/Typography";
 import { Notice } from "@/components/molecules/Notice";
 import { Surface } from "@/components/molecules/Surface";
 import type { OpportunityDetail } from "@/domain/opportunities";
-import { catalogEarnProfile } from "@/domain/earn/catalog";
 import type { TvlLoad } from "../useTvlSeries";
 import { money, rate } from "../format";
 import { protocolLogo } from "../protocolLogos";
@@ -21,6 +20,7 @@ export function OpportunityHero({
   onDeposit,
   onWithdraw,
   canWithdraw = true,
+  depositAvailable,
   position,
 }: {
   opportunity: OpportunityDetail;
@@ -28,6 +28,7 @@ export function OpportunityHero({
   onDeposit: () => void;
   onWithdraw: () => void;
   canWithdraw?: boolean;
+  depositAvailable: boolean;
   position?: OwnedPortfolioPosition | null;
 }) {
   // Remeasure native text after Dynamic Type changes.
@@ -36,7 +37,6 @@ export function OpportunityHero({
   const tvl = money.format(opportunity.tvl);
   const label = opportunity.rateType === "apy" ? "Net APY" : "Total APR";
   const logo = protocolLogo(opportunity.protocol.name, opportunity.protocol.id);
-  const depositAvailable = catalogEarnProfile(opportunity) !== null;
   const showChart =
     opportunity.tvl !== null || (history.kind === "ready" && history.series.length >= 2);
   return (

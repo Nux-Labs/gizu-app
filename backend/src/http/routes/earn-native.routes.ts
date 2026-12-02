@@ -76,7 +76,10 @@ export function registerEarnNativeRoutes(
             const body = request.body as { sourceChainId?: unknown } | null;
             const source = body?.sourceChainId ?? 143;
             if (
-              (source === 143 || source === 8453 || source === 42161 || source === 43114) &&
+              (source === 143 ||
+                source === 8453 ||
+                source === 42161 ||
+                source === 43114) &&
               !enabledFundingChainIds.includes(source)
             )
               throw new NativeGatewayError(403, "FUNDING_CHAIN_DISABLED");

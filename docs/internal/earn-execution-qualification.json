@@ -1,0 +1,283 @@
+{
+  "version": 1,
+  "status": "qualification-in-progress",
+  "admissionEnabled": false,
+  "checkedSourceBaseline": "a4c01ebb208ce852b74e808fce0d8739518a198e",
+  "policies": [
+    {
+      "chainId": 1,
+      "family": "erc4626",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 1,
+      "family": "morpho-v1",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 1,
+      "family": "morpho-v2",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 143,
+      "family": "erc4626",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 143,
+      "family": "morpho-v1",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 143,
+      "family": "morpho-v2",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 4663,
+      "family": "erc4626",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 4663,
+      "family": "morpho-v1",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 4663,
+      "family": "morpho-v2",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 8453,
+      "family": "erc4626",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 8453,
+      "family": "morpho-v1",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 8453,
+      "family": "morpho-v2",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 42161,
+      "family": "erc4626",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 42161,
+      "family": "morpho-v1",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 42161,
+      "family": "morpho-v2",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 43114,
+      "family": "erc4626",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 43114,
+      "family": "morpho-v1",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    },
+    {
+      "chainId": 43114,
+      "family": "morpho-v2",
+      "qualified": false,
+      "router": null,
+      "runtimeCodeHash": null,
+      "forkEvidence": null,
+      "gasEvidence": null,
+      "blockers": [
+        "GUARDED_ROUTER_UNQUALIFIED",
+        "FORK_ACCEPTANCE_MISSING",
+        "EARN_GAS_TRANSPORT_UNQUALIFIED",
+        "NATIVE_LIFECYCLE_QUALIFICATION_PENDING"
+      ]
+    }
+  ],
+  "sources": [
+    "https://docs.morpho.org/developers/contracts/bundles/",
+    "https://docs.morpho.org/developers/contracts/addresses/",
+    "https://github.com/ERC4626-Alliance/ERC4626-Contracts"
+  ]
+}

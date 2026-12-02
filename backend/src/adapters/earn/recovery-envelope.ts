@@ -22,7 +22,14 @@ export class EarnRecoveryEnvelope {
       | "fusion-order"
       | "private-balance"
       | "source-credit"
-      | "minimum-return",
+      | "minimum-return"
+      | "vault-source-quote-v3"
+      | "vault-native-quote-v3"
+      | "vault-return-v3"
+      | "vault-minimum-return-v3"
+      | "vault-exit-v3"
+      | "vault-gas-calls-v3"
+      | "vault-provider-v3",
     value: unknown,
   ): string {
     if (!this.key) throw new Error("Earn recovery key unavailable");
@@ -49,7 +56,14 @@ export class EarnRecoveryEnvelope {
       | "fusion-order"
       | "private-balance"
       | "source-credit"
-      | "minimum-return",
+      | "minimum-return"
+      | "vault-source-quote-v3"
+      | "vault-native-quote-v3"
+      | "vault-return-v3"
+      | "vault-minimum-return-v3"
+      | "vault-exit-v3"
+      | "vault-gas-calls-v3"
+      | "vault-provider-v3",
     token: string,
   ): unknown {
     if (!this.key || token.length > 180000)

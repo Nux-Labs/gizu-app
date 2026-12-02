@@ -1,0 +1,379 @@
+{
+  "unchanged": {
+    "body": {
+      "version": 1,
+      "revision": "14",
+      "issuedAtMs": 1,
+      "validUntilMs": 4102444800000,
+      "entries": [
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+            "chainId": 8453,
+            "address": "0x1111111111111111111111111111111111111111",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0x4b8a9d72fa6b730e0f17d64c927dd8f6bc4012e4d1e15b0912b0708cba193631"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x2222222222222222222222222222222222222222",
+            "chainId": 8453,
+            "address": "0x2222222222222222222222222222222222222222",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xc09d4be05ef76a10c74a7a5d2a27e2c761f3e8019fcf35522a5f1e262e77e150"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x4444444444444444444444444444444444444444",
+            "chainId": 8453,
+            "address": "0x4444444444444444444444444444444444444444",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xf42a1309278b5608ea14e98d32f84c8b39e1f38e4fad8b0c0f17bc882569a4c1"
+          },
+          "depositEnabled": true
+        }
+      ],
+      "executionPolicies": [
+        {
+          "executionPolicyId": "base-erc4626",
+          "chainId": 8453,
+          "family": "erc4626",
+          "actions": [
+            "deposit",
+            "withdraw",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap"
+          ]
+        }
+      ]
+    },
+    "signature": "0xf48ad854cbd01c295e4ee18f202ce4b7314460a93655b74bb610388cd82267f341d4384c7282a2c804fbac43763d77e0298c75230b287bd7a24cf4b4d718ee651b"
+  },
+  "removed": {
+    "body": {
+      "version": 1,
+      "revision": "14",
+      "issuedAtMs": 1,
+      "validUntilMs": 4102444800000,
+      "entries": [
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x2222222222222222222222222222222222222222",
+            "chainId": 8453,
+            "address": "0x2222222222222222222222222222222222222222",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xc09d4be05ef76a10c74a7a5d2a27e2c761f3e8019fcf35522a5f1e262e77e150"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x4444444444444444444444444444444444444444",
+            "chainId": 8453,
+            "address": "0x4444444444444444444444444444444444444444",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xf42a1309278b5608ea14e98d32f84c8b39e1f38e4fad8b0c0f17bc882569a4c1"
+          },
+          "depositEnabled": true
+        }
+      ],
+      "executionPolicies": [
+        {
+          "executionPolicyId": "base-erc4626",
+          "chainId": 8453,
+          "family": "erc4626",
+          "actions": [
+            "deposit",
+            "withdraw",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap"
+          ]
+        }
+      ]
+    },
+    "signature": "0xa8e64f63447ac03a19241fe06cce342ef9d1e23e2d753c92d3f599c1a73247de08e94bca06c6987d5609bd4b2a2616d6e0527e4879595f5a97333e4222df913b1b"
+  },
+  "disabled": {
+    "body": {
+      "version": 1,
+      "revision": "14",
+      "issuedAtMs": 1,
+      "validUntilMs": 4102444800000,
+      "entries": [
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+            "chainId": 8453,
+            "address": "0x1111111111111111111111111111111111111111",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0x4b8a9d72fa6b730e0f17d64c927dd8f6bc4012e4d1e15b0912b0708cba193631"
+          },
+          "depositEnabled": false
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x2222222222222222222222222222222222222222",
+            "chainId": 8453,
+            "address": "0x2222222222222222222222222222222222222222",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xc09d4be05ef76a10c74a7a5d2a27e2c761f3e8019fcf35522a5f1e262e77e150"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x4444444444444444444444444444444444444444",
+            "chainId": 8453,
+            "address": "0x4444444444444444444444444444444444444444",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xf42a1309278b5608ea14e98d32f84c8b39e1f38e4fad8b0c0f17bc882569a4c1"
+          },
+          "depositEnabled": true
+        }
+      ],
+      "executionPolicies": [
+        {
+          "executionPolicyId": "base-erc4626",
+          "chainId": 8453,
+          "family": "erc4626",
+          "actions": [
+            "deposit",
+            "withdraw",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap"
+          ]
+        }
+      ]
+    },
+    "signature": "0xfe03a4d6122be4e5e85d812dbbb96d64c6486f206805f94cf3b57b3b2ec247243c5324bf0d070522661af7dbf1f4ed3c02e336af46bd0ec23c55b1854dcba3e31c"
+  },
+  "changedDescriptor": {
+    "body": {
+      "version": 1,
+      "revision": "14",
+      "issuedAtMs": 1,
+      "validUntilMs": 4102444800000,
+      "entries": [
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+            "chainId": 8453,
+            "address": "0x1111111111111111111111111111111111111111",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 17,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xa8578372b45ada08f290d8b30208d1783a19f1b91a1634ec98b038b0401ad047"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x2222222222222222222222222222222222222222",
+            "chainId": 8453,
+            "address": "0x2222222222222222222222222222222222222222",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xc09d4be05ef76a10c74a7a5d2a27e2c761f3e8019fcf35522a5f1e262e77e150"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x4444444444444444444444444444444444444444",
+            "chainId": 8453,
+            "address": "0x4444444444444444444444444444444444444444",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xf42a1309278b5608ea14e98d32f84c8b39e1f38e4fad8b0c0f17bc882569a4c1"
+          },
+          "depositEnabled": true
+        }
+      ],
+      "executionPolicies": [
+        {
+          "executionPolicyId": "base-erc4626",
+          "chainId": 8453,
+          "family": "erc4626",
+          "actions": [
+            "deposit",
+            "withdraw",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap"
+          ]
+        }
+      ]
+    },
+    "signature": "0x44612ffc6d6cb0428af5596210612f69ca1b4c18dab9fcf1ea946483acf41daa67b465c98da1983c5eaa1e6014849490f041c3991e251a0aba4c4b4d8344c0591b"
+  },
+  "changedPolicy": {
+    "body": {
+      "version": 1,
+      "revision": "14",
+      "issuedAtMs": 1,
+      "validUntilMs": 4102444800000,
+      "entries": [
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+            "chainId": 8453,
+            "address": "0x1111111111111111111111111111111111111111",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0x4b8a9d72fa6b730e0f17d64c927dd8f6bc4012e4d1e15b0912b0708cba193631"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x2222222222222222222222222222222222222222",
+            "chainId": 8453,
+            "address": "0x2222222222222222222222222222222222222222",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xc09d4be05ef76a10c74a7a5d2a27e2c761f3e8019fcf35522a5f1e262e77e150"
+          },
+          "depositEnabled": true
+        },
+        {
+          "descriptor": {
+            "vaultId": "eip155:8453:0x4444444444444444444444444444444444444444",
+            "chainId": 8453,
+            "address": "0x4444444444444444444444444444444444444444",
+            "family": "erc4626",
+            "asset": {
+              "address": "0x3333333333333333333333333333333333333333",
+              "symbol": "USDC",
+              "decimals": 6,
+              "assetId": "nep141:fixture.near"
+            },
+            "shareDecimals": 18,
+            "executionPolicyId": "base-erc4626",
+            "descriptorHash": "0xf42a1309278b5608ea14e98d32f84c8b39e1f38e4fad8b0c0f17bc882569a4c1"
+          },
+          "depositEnabled": true
+        }
+      ],
+      "executionPolicies": [
+        {
+          "executionPolicyId": "base-erc4626",
+          "chainId": 8453,
+          "family": "erc4626",
+          "actions": [
+            "deposit",
+            "private-payout",
+            "private-return",
+            "gas-bootstrap",
+            "redeem"
+          ]
+        }
+      ]
+    },
+    "signature": "0x134dc5defe2496659516caa763b539f687fb64b92fd4cb4bafb1eca7de4a82ac283d4a663fa666db6a25b29654d66cb119af42f12847ce86eca793f8b4e02e251c"
+  }
+}

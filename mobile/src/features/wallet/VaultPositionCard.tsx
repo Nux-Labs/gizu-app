@@ -3,6 +3,7 @@ import { Image, View } from "react-native";
 import { ArrowUpRight } from "lucide-react-native";
 import type { OwnedPortfolioPosition } from "@/domain/wallet/storedSigner";
 import type { EarnProfileId } from "@/domain/earn/types";
+import { earnChainNames, type RegisteredEarnVault } from "@/domain/earn/vaults";
 import { vaultNames, vaultNetworks } from "@/domain/wallet/portfolioValue";
 import { Typography } from "@/components/atoms/Typography";
 import { PressableScale } from "@/components/atoms/PressableScale";
@@ -46,19 +47,23 @@ export function VaultPositionSummary({
 export function VaultPositionCard({
   position,
   profileId,
+  vault,
   loading,
   onPress,
-}: {
+}: (
+  { profileId: EarnProfileId; vault?: never } | { vault: RegisteredEarnVault; profileId?: never }
+) & {
   position: OwnedPortfolioPosition;
-  profileId: EarnProfileId;
   loading: boolean;
   onPress: () => void;
 }) {
-  const logo = protocolLogo("Morpho", "morpho");
+  const logo = vault?.descriptor.family === "erc4626" ? null : protocolLogo("Morpho", "morpho");
+  const name = vault?.name ?? vaultNames[profileId!];
+  const network = vault ? earnChainNames[vault.descriptor.chainId] : vaultNetworks[profileId!];
   return (
     <PressableScale
       accessibilityRole="button"
-      accessibilityLabel={`View ${vaultNames[profileId]} position`}
+      accessibilityLabel={`View ${name} position`}
       accessibilityHint="View your combined vault position"
       onPress={onPress}
       className="gap-4 rounded-card border border-cardEdge bg-card p-5"
@@ -68,8 +73,8 @@ export function VaultPositionCard({
           {logo && <Image source={logo} className="h-7 w-7" resizeMode="contain" />}
         </View>
         <View className="min-w-0 flex-1 gap-1">
-          <Typography variant="cardTitle">{vaultNames[profileId]}</Typography>
-          <Typography variant="micro">{`Morpho · ${vaultNetworks[profileId]}`}</Typography>
+          <Typography variant="cardTitle">{name}</Typography>
+          <Typography variant="micro">{logo ? `Morpho · ${network}` : network}</Typography>
         </View>
         <ArrowUpRight size={19} color={colors.fg["45"]} />
       </View>
