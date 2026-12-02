@@ -16,6 +16,9 @@
 !shared/gas-policy-v1.json
 !shared/swap-targets-v2.json
 
+# Include only the native settlement vector required by backend interoperability tests.
+!mobile/modules/gizu-stored-signer/ios/Tests/Fixtures/vault-minimum-return-v3.json
+
 **/node_modules
 **/.env
 **/.env.*
