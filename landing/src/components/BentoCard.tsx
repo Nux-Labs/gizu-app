@@ -27,8 +27,8 @@ export default function BentoCard({
       <div aria-hidden="true" className="bento-art">{children}</div>
       <div className="bento-copy">
         <span className="font-mono text-[11px] text-neon/70">{number}</span>
-        <h3 className="mt-4 text-[23px] font-medium leading-tight tracking-[-0.025em]">{title}</h3>
-        <p className="mt-3 max-w-[54ch] text-[15px] leading-[1.75] text-white/55">{body}</p>
+        <h3 className="mt-2.5 text-[19px] font-medium leading-tight tracking-[-0.025em] sm:mt-4 sm:text-[23px]">{title}</h3>
+        <p className="mt-2 max-w-[54ch] text-[14px] leading-[1.65] text-white/55 sm:mt-3 sm:text-[15px] sm:leading-[1.75]">{body}</p>
       </div>
     </article>
   )
