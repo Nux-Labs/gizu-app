@@ -1,10 +1,11 @@
 import AsciiChameleon from '../chameleon/AsciiChameleon'
 import Reveal from './Reveal'
-import { DOCS_URL, REPOSITORY_URL, TELEGRAM_URL } from '../links'
+import { BRAND_URL, DOCS_URL, REPOSITORY_URL, TELEGRAM_URL } from '../links'
 import EarlyAccessButton from './EarlyAccessButton'
 
 const LINKS = [
   { label: 'FAQ', href: '#faq', external: false },
+  { label: 'Brand', href: BRAND_URL, external: false },
   { label: 'Docs', href: DOCS_URL, external: true },
   { label: 'GitHub', href: REPOSITORY_URL, external: true },
   { label: 'Telegram', href: TELEGRAM_URL, external: true },
