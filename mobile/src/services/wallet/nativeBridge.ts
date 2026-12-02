@@ -229,6 +229,7 @@ function readNative<T>(work: () => Promise<T>): Promise<T> {
   return work();
 }
 export type StoredWalletRecoveryBridge = {
+  reviewRestoredPayments?(walletId: string): Promise<unknown>;
   getWalletRecoveryStatus(walletId: string): Promise<unknown>;
   syncWalletRecovery(walletId: string): Promise<unknown>;
   restoreWalletRecovery(walletId: string): Promise<unknown>;
@@ -247,7 +248,8 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
       native!,
       method === "discoverWallets" ||
         method === "cancelWalletDiscovery" ||
-        (method === "getWalletRecoveryStatus" && Platform.OS === "ios")
+        ((method === "getWalletRecoveryStatus" || method === "reviewRestoredPayments") &&
+          Platform.OS === "ios")
         ? "walletDiscovery"
         : "walletRecovery",
     );
@@ -258,6 +260,7 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
       : (action as (id: string) => Promise<unknown>)(walletId);
   }
   return {
+    reviewRestoredPayments: (id) => invoke("reviewRestoredPayments", id),
     getWalletRecoveryStatus: (id) => invoke("getWalletRecoveryStatus", id),
     syncWalletRecovery: (id) => invoke("syncWalletRecovery", id),
     restoreWalletRecovery: (id) => invoke("restoreWalletRecovery", id),

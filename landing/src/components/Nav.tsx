@@ -20,8 +20,8 @@ export default function Nav() {
   return (
     <motion.header className="gizu-nav" style={{ backgroundColor, borderColor, top: reduce ? 12 : inset, width: reduce ? 'calc(100% - 32px)' : width, maxWidth: reduce ? 1060 : maxWidth, borderRadius: reduce ? 16 : radius }}>
       <motion.nav aria-label="Primary" className="gizu-nav-bar" style={{ height: reduce ? 64 : height }}>
-        <a href="#top" aria-label="Gizu home" className="gizu-brand"><img src="/gizulogo.svg" alt="" className="h-7 w-auto" /><span>Gizu</span></a>
-        <a href={DOCS_URL} className="gizu-nav-docs"><Roll>Documentation</Roll></a>
+        <a href="#top" aria-label="Gizu home" className="gizu-brand"><img src="/gizulogo.svg" alt="" className="h-6 w-auto sm:h-7" /><span>Gizu</span></a>
+        <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" className="gizu-nav-docs"><Roll>Documentation</Roll></a>
       </motion.nav>
     </motion.header>
   )

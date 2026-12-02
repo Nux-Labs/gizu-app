@@ -11,9 +11,21 @@ import Splash, { shouldShowIntro } from './components/Splash'
 import { useScrollAnimations } from './useScrollAnimations'
 import { setScrollPaused } from './smoothScroll'
 import EarlyAccessDialog from './components/EarlyAccessDialog'
+import BrandPage from './components/BrandPage'
 import type { AccessPlatform, AccessRequest, AccessSource } from './services/earlyAccess'
 
 export default function App() {
+  if (typeof window !== 'undefined' && /^\/brand\/?$/.test(window.location.pathname)) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <BrandPage />
+      </MotionConfig>
+    )
+  }
+  return <LandingApp />
+}
+
+function LandingApp() {
   const [intro, setIntro] = useState(shouldShowIntro)
   const [access, setAccess] = useState<AccessRequest | null>(null)
   const openAccess = (source: AccessSource, platform?: AccessPlatform) => setAccess({ source, platform })

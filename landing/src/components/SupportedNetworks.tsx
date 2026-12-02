@@ -60,13 +60,13 @@ export default function SupportedNetworks() {
     <section
       ref={section}
       aria-labelledby="networks-title"
-      className="network-section py-16 md:py-24"
+      className="network-section py-12 sm:py-16 md:py-24"
     >
-      <div className="shell mb-10 md:mb-14">
+      <div className="shell mb-7 sm:mb-10 md:mb-14">
         <Reveal direction="left">
           <h2
             id="networks-title"
-            className="text-[clamp(30px,3.6vw,48px)] font-medium leading-[1.08] tracking-[-0.04em]"
+            className="text-[clamp(24px,3.6vw,48px)] font-medium leading-[1.08] tracking-[-0.04em]"
           >
             Connected across chains.
           </h2>

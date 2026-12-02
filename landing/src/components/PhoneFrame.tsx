@@ -17,10 +17,10 @@ export default function PhoneFrame({
   const [missing, setMissing] = useState(false)
   return (
     <div
-      className={`relative rounded-[46px] border border-white/15 bg-[#0b0f16] p-[10px] shadow-[0_40px_120px_-30px_rgba(124,232,242,0.35)] ${className}`}
+      className={`relative rounded-[34px] border border-white/15 bg-[#0b0f16] p-[7px] shadow-[0_40px_120px_-30px_rgba(124,232,242,0.35)] sm:rounded-[46px] sm:p-[10px] ${className}`}
       style={style}
     >
-      <div className="relative aspect-[390/845] w-full overflow-hidden rounded-[36px] bg-ink">
+      <div className="relative aspect-[390/845] w-full overflow-hidden rounded-[27px] bg-ink sm:rounded-[36px]">
         <div className="absolute inset-0">
           {children ??
             (missing || !src ? (

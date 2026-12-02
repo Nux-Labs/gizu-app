@@ -45,7 +45,8 @@ internal struct WalletDiscoveryState: Codable {
   }
 
   func status(
-    recoveryRequired: Bool, running: Bool = false, providerUnavailable: Bool = false
+    recoveryRequired: Bool, running: Bool = false, providerUnavailable: Bool = false,
+    catalogueRevision: Int? = nil
   ) -> [String: Any] {
     let paused = scanned < target
     var value: [String: Any] = [
@@ -57,6 +58,7 @@ internal struct WalletDiscoveryState: Codable {
       "findings": findings.suffix(50).reversed().map(\.summary),
       "recoveryRequired": recoveryRequired,
     ]
+    if catalogueRevision != nil { value["canReviewRestoredPayments"] = true }
     if paused && !running {
       value["messageCode"] = providerUnavailable ? "scanUnavailable" : "scanIncomplete"
     }

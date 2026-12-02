@@ -91,3 +91,24 @@ The full Android Debug signer suite passed 708 tests with no failures or skips.
 The existing Swift actor warning remains. The official simulator suite still
 cannot run because no available iPhone runtime is installed. No device or funded
 operation was performed for this merge.
+
+## Latest main integration (2026-12-03)
+
+Integrated main at `329b264`, including explicit backup-only/read-only catalogue
+restore and read-only restored-payment review. These newer main changes replace
+the earlier compile-time restore opt-in with the iOS developer's explicit user
+choice. The discovery conflict was a helper relocation: its payment-review
+capability is retained in the existing six-chain state helper, without duplicate
+state/store definitions or weaker spending gates. Both documentation sections
+are retained and describe the current restore behavior.
+
+A regression first failed for the missing payment-review capability, then passed
+after the flag was carried into the relocated helper. It verifies availability
+after a full six-chain checkpoint while the catalogue spending barrier remains.
+Mobile typechecking and all 119 suites/1,294 tests passed. The expanded partial
+macOS Swift harness passed 132 tests, and all 77 maintained native Swift sources
+plus bindings passed iOS SDK typechecking. The landing changes arriving from main
+passed nine tests and a production build. Staged formatting/lint and diff checks
+passed. Full iOS simulator/UI tests remain unavailable because no iPhone runtime
+is installed; the temporary macOS harness excludes the UIKit restore-choice test
+and retains that test unchanged in the repository.

@@ -259,6 +259,7 @@ export interface StoredSignerContract {
     budgetAtoms: string,
   ): Promise<unknown>;
   selectEarnInvestmentSlot?(walletId: string, intentId: string, slot: number): Promise<unknown>;
+  reviewRestoredPayments?(walletId: string): Promise<unknown>;
   getWalletRecoveryStatus?(walletId: string): Promise<unknown>;
   syncWalletRecovery?(walletId: string): Promise<unknown>;
   restoreWalletRecovery?(walletId: string): Promise<unknown>;

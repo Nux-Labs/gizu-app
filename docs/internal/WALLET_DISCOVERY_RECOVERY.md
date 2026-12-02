@@ -103,18 +103,18 @@ backgrounding ends the session, and resuming requires fresh passkey approval.
 
 iOS discovery records the observed cycle and assets in its local scan results.
 Earn execution and private cash-out still require authenticated catalogue
-recovery and reconciliation. Remote catalogue sync and restore remain Android capabilities.
+recovery and reconciliation. Android also supports uploading new catalogue revisions.
 
-### iOS staged catalogue restore
+### iOS read-only catalogue restore
 
-An iOS build compiled with `GIZU_IOS_CATALOGUE_RESTORE` reads the native v1
-catalogue during exported-backup restore, after original-passkey verification.
-The default build continues to use local backup restore. A missing remote root
-permits the existing backup-only flow. A missing page, failed authentication,
-conflicting cycle record or unavailable service stops the staged restore before
-the new wallet generation is published.
+After verifying the exported backup with its original passkey, the user chooses
+**Restore backup only** or **Restore read-only catalogue** before committing the
+restore. Only the second option requests the hosted catalogue. It discloses
+that spending stays unavailable on this device, including after payments settle.
+A missing catalogue, incomplete download or verification failure stops that
+restore. The user can explicitly choose backup-only recovery on another attempt.
 
-The staged build takes the higher recipient counter, merges identical or
+The read-only restore takes the higher recipient counter, merges identical or
 additional Earn cycles, and stores the exact authenticated snapshot under the
 device key with the wallet ID and fresh journal generation as associated data.
 The encrypted wallet record carries the catalogue revision. Wallets carrying
@@ -126,14 +126,23 @@ stored-signer module exercise both directions with synthetic entropy 00 through
 1f, a later Earn cycle and a signed transfer record. Each platform produced its
 own root and page ciphertext with a random nonce.
 
-**Wallet storage compatibility.** The unified-vault branch and staged catalogue
+**Wallet storage compatibility.** The unified-vault branch and catalogue
 restore both introduced encrypted wallet-record version 4. The merged reader
 accepts validated v3 vault-cycle metadata, a staged `catalogueRevision`, or both;
 older wallet versions remain readable. A catalogue revision still requires the
 recovery barrier and survives registry, Earn-chain and discovery updates. Only
 validated vault-cycle records receive the larger wallet-record bound; non-vault
-records retain the original limit. The remote catalogue wire format remains v1,
-and the staged restore feature flag and spending gate are unchanged.
+records retain the original limit. The remote catalogue wire format remains v1. Catalogue recovery follows the
+explicit read-only restore choice above and preserves its spending gate.
+
+Open **Account → Wallet recovery → Pending payments** after
+unlocking the restored wallet. The native screen lists signed, unresolved ordinary
+MON transfers on Monad testnet (chain 10143). **Check status** reads the original
+transaction and its receipt. A matching transaction and finalized canonical
+receipt produce **Confirmed** or **Failed**. Missing receipts, unavailable RPCs
+and inconclusive checks leave the payment pending. Final results are encrypted
+locally for this wallet generation. Checking a payment preserves the spending
+lock and all reservations. Earn, swaps and private payouts use separate journals.
 
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an

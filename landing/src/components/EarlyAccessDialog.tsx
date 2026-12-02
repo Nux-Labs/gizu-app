@@ -90,7 +90,7 @@ export default function EarlyAccessDialog({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="relative p-6 sm:p-9">
+      <div className="relative p-5 sm:p-9">
         <button
           type="button"
           className="access-close"
@@ -99,28 +99,28 @@ export default function EarlyAccessDialog({
         >
           <X size={18} />
         </button>
-        <img src="/gizulogo.svg" alt="Gizu" className="mb-8 h-9 w-auto" />
+        <img src="/gizulogo.svg" alt="Gizu" className="mb-5 h-7 w-auto sm:mb-8 sm:h-9" />
         <h2
           id="access-title"
-          className="pr-8 text-[32px] font-medium leading-tight tracking-[-0.04em]"
+          className="pr-8 text-[24px] font-medium leading-tight tracking-[-0.04em] sm:text-[32px]"
         >
           {sent ? (isInvite ? 'Invitation requested.' : 'You’re on the waitlist.') : (isInvite ? `Try Gizu on ${platformName}` : 'Join the Gizu waitlist')}
         </h2>
         <p
           id="access-description"
-          className="mt-3 text-[15px] leading-relaxed text-white/50"
+          className="mt-2.5 text-[14px] leading-relaxed text-white/50 sm:mt-3 sm:text-[15px]"
         >
           {sent
             ? (isInvite ? `We will email you when your ${platformName} invitation is available.` : 'We will email you when Gizu is ready for you.')
             : (isInvite ? `Leave your email to request a ${platformName} app invitation.` : 'Leave your email to hear when Gizu launches.')}
         </p>
         {sent ? (
-          <div className="mt-8">
+          <div className="mt-6 sm:mt-8">
             <div
-              className="mb-7 flex items-center gap-3 text-neon"
+              className="mb-5 flex items-center gap-3 text-sm text-neon sm:mb-7 sm:text-base"
               role="status"
             >
-              <Check size={20} />
+              <Check size={18} />
               {isInvite ? 'Invitation requested' : 'Added to the waitlist'}
             </div>
             <button
@@ -129,11 +129,11 @@ export default function EarlyAccessDialog({
               className="early-access-button w-full justify-center"
             >
               <span>Back to Gizu</span>
-              <ArrowRight size={17} />
+              <ArrowRight size={16} />
             </button>
           </div>
         ) : (
-          <form onSubmit={submit} className="mt-8 space-y-6">
+          <form onSubmit={submit} className="mt-6 space-y-4 sm:mt-8 sm:space-y-6">
             <div>
               <label htmlFor="access-email" className="text-sm font-medium">
                 Email address

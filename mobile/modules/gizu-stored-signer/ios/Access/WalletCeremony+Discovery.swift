@@ -88,7 +88,7 @@ extension WalletCeremony {
     var progress = try journal.load()
     try require(throughCycle >= progress.scanned)
     let stop = min(throughCycle, progress.scanned + WalletDiscoveryState.cyclesPerSession)
-    if progress.scanned >= stop { return progress.status(recoveryRequired: true) }
+    if progress.scanned >= stop { return progress.status(recoveryRequired: true, catalogueRevision: identity.catalogueRevision) }
     let screen = try await presentWalletUI()
     try await screen.confirm(
       "Find missing wallets",
@@ -150,7 +150,8 @@ extension WalletCeremony {
       }
       if progress.scanned < cycle { break }
     }
-    return progress.status(recoveryRequired: true, providerUnavailable: providerUnavailable)
+    return progress.status(recoveryRequired: true, providerUnavailable: providerUnavailable,
+      catalogueRevision: identity.catalogueRevision)
   }
 
   private func discoveryAssets(

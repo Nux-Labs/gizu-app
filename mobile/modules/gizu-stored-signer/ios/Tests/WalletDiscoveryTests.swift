@@ -4,6 +4,31 @@ import XCTest
 @testable import GizuStoredSignerNative
 
 final class WalletDiscoveryTests: WalletTestCase {
+  func testRestoredPaymentReviewSurvivesSixChainDiscoveryWithoutUnlockingSpending() throws {
+    let storage = try storage()
+    let restored = try WalletRecord(id: id, credential: credential(), entropy: Data(repeating: 0, count: 32),
+      verified: true, earnRecoveryRequired: true, catalogueRevision: 3)
+    defer { restored.close() }
+    try storage.create(restored)
+    let journal = WalletDiscoveryStore(storage: storage, record: restored)
+    var state = try journal.load()
+    state.target = 0
+    XCTAssertEqual(state.status(recoveryRequired: true, catalogueRevision: 3)["canReviewRestoredPayments"] as? Bool, true)
+    for chain in WalletDiscoveryState.chains.indices {
+      for _ in 0..<WalletDiscoveryState.candidatesPerChain { state.observe(chainOffset: chain, finding: nil) }
+    }
+    try journal.save(state)
+    let resumed = try journal.load()
+    let status = resumed.status(recoveryRequired: true, catalogueRevision: 3)
+    XCTAssertEqual(status["phase"] as? String, "ready")
+    XCTAssertEqual(status["scannedThroughCycle"] as? Int, 0)
+    XCTAssertEqual(status["scannedCandidates"] as? Int, 48)
+    XCTAssertEqual(status["canReviewRestoredPayments"] as? Bool, true)
+    XCTAssertEqual(status["recoveryRequired"] as? Bool, true)
+    XCTAssertNil(resumed.status(recoveryRequired: true)["canReviewRestoredPayments"])
+    XCTAssertThrowsError(try storage.requireReconciledCatalogue())
+  }
+
   func testCandidateCheckpointSurvivesReloadAndKeepsRestoreGate() throws {
     let storage = try storage()
     let backup = try record(verified: true)

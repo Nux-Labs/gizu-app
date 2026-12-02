@@ -1,9 +1,37 @@
 import CryptoKit
 import Foundation
+import UIKit
 import XCTest
 @testable import GizuStoredSignerNative
 
 final class WalletCatalogueTests: WalletTestCase {
+  @MainActor func testRestoreRequiresExplicitSourceAndSupportsCancellation() async throws {
+    for title in ["Restore backup only", "Restore read-only catalogue", "Cancel"] {
+      let screen = NativeWalletUI()
+      screen.onCancel = { [weak screen] in screen?.stop() }
+      let choice = Task { try await screen.chooseRestoreSource(address: "0x1234") }
+      await Task.yield()
+      func descendants(_ view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { descendants($0) }
+      }
+      let controls = descendants(screen.view)
+      XCTAssertTrue(controls.compactMap { ($0 as? UILabel)?.text }
+        .contains { $0.contains("cannot spend") && $0.contains("0x1234") })
+      let button = try XCTUnwrap(controls.compactMap { $0 as? UIButton }
+        .first { $0.configuration?.title == title })
+      // SwiftPM runs these UIKit tests without a UIApplication event dispatcher.
+      let action = try XCTUnwrap(button.actions(forTarget: screen, forControlEvent: .touchUpInside)?.first)
+      _ = screen.perform(NSSelectorFromString(action))
+      do {
+        let source = try await choice.value
+        XCTAssertNotEqual(title, "Cancel")
+        XCTAssertEqual(source, title == "Restore backup only" ? .backup : .readOnlyCatalogue)
+      } catch WalletFailure.cancelled {
+        XCTAssertEqual(title, "Cancel")
+      }
+    }
+  }
+
   private struct Fixture: Decodable {
     let locator: String
     let token: String
@@ -66,6 +94,38 @@ final class WalletCatalogueTests: WalletTestCase {
     XCTAssertThrowsError(try store.restore(wallet, catalogue: archive))
   }
 
+  func testReadOnlyPaymentCheckAfterRestoringAndroidCatalogue() async throws {
+    let f = try fixture("android-pending")
+    let catalogue = try WalletCatalogue(entropy: Data(0..<32))
+    let archive = try await catalogue.read(minimumRevision: 0) { id, _ in id == f.locator ? f.root : f.page }
+    let store = try storage()
+    let wallet = try WalletRecord(id: id, credential: credential(), entropy: Data(0..<32))
+    try store.restore(wallet, catalogue: archive)
+    let restored = try store.load()
+    let payments = try RestoredPayment.load(store: store, wallet: restored)
+    XCTAssertEqual(payments.count, 1)
+    let payment = try XCTUnwrap(payments.first)
+    XCTAssertEqual(payment.from, try deriveAccountAddresses(entropy: wallet.entropy)[0].lowercased())
+    XCTAssertEqual(payment.amountMON, "0.001")
+    XCTAssertEqual(payment.to, "0x" + String(repeating: "b", count: 40))
+    let rpc = PaymentRPC(payment)
+    for (receipt, finalized, expected): (String?, String, TransferStepStatus) in [
+      (nil, "0x1", .pending), ("0x1", "0x0", .pending), ("0x1", "0x1", .finalized),
+      ("0x0", "0x1", .reverted)
+    ] {
+      rpc.receipt = receipt
+      rpc.finalized = finalized
+      let status = try await payment.check(rpc: rpc)
+      XCTAssertEqual(status, expected)
+      XCTAssertThrowsError(try store.requireReconciledCatalogue())
+    }
+    rpc.value = "0x0"
+    do {
+      _ = try await payment.check(rpc: rpc)
+      XCTFail("Accepted a different amount")
+    } catch WalletFailure.invalid {}
+  }
+
   func testMultiplePagesPreserveUnknownHistoryAndMissingPageAborts() async throws {
     let f = try fixture("android")
     let catalogue = try WalletCatalogue(entropy: Data(0..<32))
@@ -125,5 +185,33 @@ final class WalletCatalogueTests: WalletTestCase {
       _ = try await catalogue.read(minimumRevision: 0) { id, _ in id == f.locator ? f.root : replacement }
       XCTFail("Accepted different page content")
     } catch WalletFailure.invalid {}
+  }
+}
+
+private final class PaymentRPC: StoredTransferRPC {
+  let payment: RestoredPayment
+  let block = "0x" + String(repeating: "c", count: 64)
+  var receipt: String?
+  var finalized = "0x0"
+  var value = "0x38d7ea4c68000"
+  init(_ payment: RestoredPayment) { self.payment = payment }
+  func text(_ method: String, _ params: [Any]) async throws -> String {
+    XCTAssertEqual(method, "eth_chainId")
+    return "0x279f"
+  }
+  func call(_ method: String, _ params: [Any]) async throws -> Any {
+    switch method {
+    case "eth_getTransactionReceipt":
+      guard let receipt else { return NSNull() }
+      return ["status": receipt, "from": payment.from, "to": payment.to, "transactionHash": payment.hash,
+        "blockHash": block, "blockNumber": "0x1"]
+    case "eth_getTransactionByHash":
+      return ["hash": payment.hash, "from": payment.from, "to": payment.to, "value": value, "blockHash": block]
+    case "eth_getBlockByNumber":
+      return ["hash": block, "number": params.first as? String == "finalized" ? finalized : "0x1"]
+    default:
+      XCTFail("Unexpected RPC method: " + method)
+      throw WalletFailure.invalid
+    }
   }
 }

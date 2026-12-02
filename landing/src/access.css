@@ -16,7 +16,7 @@
 }
 /* Optical alignment for Helvetica Neue LT's visible letterforms. */
 .early-access-button > span {
-  transform: translateY(2px);
+  transform: translateY(1px);
 }
 .early-access-button:hover {
   background: #ddf7f8;
@@ -136,4 +136,33 @@
 .access-platform:has(:focus-visible) {
   outline: 2px solid #7ce8f2;
   outline-offset: 3px;
+}
+
+@media (max-width: 639px) {
+  .early-access-button {
+    min-height: 44px;
+    padding: 10px 16px;
+    gap: 14px;
+    font-size: 14px;
+    border-radius: 9px;
+  }
+  .early-access-dialog {
+    width: min(500px, calc(100% - 24px));
+    border-radius: 18px;
+  }
+  .access-close {
+    right: 12px;
+    top: 12px;
+    width: 38px;
+    height: 38px;
+  }
+  .access-input {
+    min-height: 44px;
+    padding: 10px 13px;
+    font-size: 15px;
+  }
+  .access-platform {
+    min-height: 42px;
+    font-size: 13.5px;
+  }
 }

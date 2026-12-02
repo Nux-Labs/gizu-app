@@ -20,9 +20,9 @@ function WalletArt({ kind }: { kind: VisualKind }) {
 
 export default function HowItWorks() {
   return (
-    <section id="money" aria-labelledby="how-title" className="shell scroll-mt-28 py-20 md:py-28">
-      <Reveal direction="up" className="mb-14 md:mb-20">
-        <h2 id="how-title" className="mx-auto max-w-[20ch] text-center md:max-w-none text-[clamp(30px,3.6vw,48px)] font-semibold leading-[1.08] tracking-[-0.04em]">
+    <section id="money" aria-labelledby="how-title" className="shell scroll-mt-24 py-14 sm:scroll-mt-28 sm:py-20 md:py-28">
+      <Reveal direction="up" className="mb-9 sm:mb-14 md:mb-20">
+        <h2 id="how-title" className="mx-auto max-w-[20ch] text-center text-[clamp(24px,3.6vw,48px)] font-semibold leading-[1.08] tracking-[-0.04em] md:max-w-none">
           Any chain <span className="text-gradient">confidential</span> investment app.
         </h2>
       </Reveal>

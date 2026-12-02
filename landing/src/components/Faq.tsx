@@ -56,10 +56,10 @@ export default function Faq() {
   const step = 1 / (ITEMS.length + 1)
 
   return (
-    <section id="faq" className="shell scroll-mt-28 py-24 md:py-32">
-      <div className="grid gap-12 lg:grid-cols-[0.8fr_1.2fr]">
+    <section id="faq" className="shell scroll-mt-24 py-14 sm:scroll-mt-28 sm:py-24 md:py-32">
+      <div className="grid gap-6 sm:gap-12 lg:grid-cols-[0.8fr_1.2fr]">
         <Reveal direction="left">
-          <h2 className="text-[clamp(32px,4.4vw,52px)] font-semibold leading-[1.02] tracking-[-0.025em]">
+          <h2 className="text-[clamp(26px,4.4vw,52px)] font-semibold leading-[1.02] tracking-[-0.025em]">
             FAQ
           </h2>
         </Reveal>
@@ -78,17 +78,17 @@ export default function Faq() {
                   aria-expanded={isOpen}
                   aria-controls={`faq-answer-${i}`}
                   onClick={() => setOpen(isOpen ? null : i)}
-                  className="flex w-full items-start gap-6 py-7 text-left"
+                  className="flex w-full items-center gap-4 py-[18px] text-left sm:items-start sm:gap-6 sm:py-7"
                 >
-                  <span className="flex-1 text-[19px] font-medium leading-snug">{item.q}</span>
+                  <span className="flex-1 text-[16px] font-medium leading-snug sm:text-[19px]">{item.q}</span>
                   <motion.span
                     animate={{ rotate: isOpen ? 45 : 0 }}
                     transition={{ duration: 0.25 }}
-                    className={`mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border ${
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border sm:mt-0.5 sm:h-11 sm:w-11 ${
                       isOpen ? 'border-neon/40 text-neon' : 'border-white/10 text-white/40'
                     }`}
                   >
-                    <Plus size={16} />
+                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   </motion.span>
                 </button>
 
@@ -102,7 +102,7 @@ export default function Faq() {
                       transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
                       className="overflow-hidden"
                     >
-                      <p className="max-w-[62ch] pb-8 pr-4 text-[16px] leading-relaxed text-white/60 sm:pr-14">
+                      <p className="max-w-[62ch] pb-5 pr-2 text-[14px] leading-relaxed text-white/60 sm:pb-8 sm:pr-14 sm:text-[16px]">
                         {item.a}
                       </p>
                     </motion.div>
