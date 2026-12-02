@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 @MainActor internal final class NativeWalletUI: UIViewController, UIDocumentPickerDelegate {
   private let stack = UIStackView()
   private var approval: CheckedContinuation<Void, Error>?
+  private var paymentChoice: CheckedContinuation<String?, Error>?
   private var document: CheckedContinuation<URL, Error>?
   var networkLabel = "GIZU · WALLET"
   var onCancel: (() -> Void)?
@@ -77,6 +78,38 @@ import UniformTypeIdentifiers
     stack.addArrangedSubview(button)
   }
 
+  func choosePayment(_ payments: [RestoredPayment], results: [String: String], message: String)
+    async throws -> String? {
+    try Task.checkCancellation()
+    return try await withCheckedThrowingContinuation { continuation in
+      paymentChoice = continuation
+      show("Pending payments", message, cancelTitle: "Done")
+      for payment in payments {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        label.font = .preferredFont(forTextStyle: .body)
+        let amount = payment.amountMON
+        label.text = "\(results[payment.hash] ?? "Pending") · \(amount) MON\nTo \(payment.to)\nMonad testnet"
+        stack.insertArrangedSubview(label, at: stack.arrangedSubviews.count - 1)
+        if results[payment.hash] == nil {
+          let check = UIButton(type: .system, primaryAction: UIAction(title: "Check status") { [weak self] _ in
+            self?.finishPaymentChoice(payment.hash)
+          })
+          check.accessibilityLabel = "Check status for \(amount) MON to \(payment.to)"
+          stack.insertArrangedSubview(check, at: stack.arrangedSubviews.count - 1)
+        }
+      }
+    }
+  }
+
+  private func finishPaymentChoice(_ hash: String?) {
+    guard let callback = paymentChoice else { return }
+    paymentChoice = nil
+    if hash != nil { show("Checking status", "Waiting for a finalized transaction receipt…", cancelTitle: "Close") }
+    callback.resume(returning: hash)
+  }
+
   @objc private func accept() {
     let callback = approval
     approval = nil
@@ -84,8 +117,12 @@ import UniformTypeIdentifiers
     callback?.resume()
   }
 
-  @objc private func cancel() { onCancel?() }
+  @objc private func cancel() {
+    if paymentChoice != nil { finishPaymentChoice(nil) } else { onCancel?() }
+  }
   func stop() {
+    paymentChoice?.resume(throwing: WalletFailure.cancelled)
+    paymentChoice = nil
     let pending = approval
     approval = nil
     pending?.resume(throwing: WalletFailure.cancelled)

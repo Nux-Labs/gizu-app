@@ -69,7 +69,7 @@ public final class GizuStoredSignerModule: Module {
           // reviewed read paths are available until native reconciliation is complete.
           switch operation.description {
           case "getWalletState", "createWallet", "restoreWallet", "openWallet", "discoverWallets",
-            "getMainnetPortfolio", "getEarnIntent", "readEarnBalance":
+            "getMainnetPortfolio", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
             break
           default:
             try scope.store.requireReconciledCatalogue()
@@ -102,7 +102,8 @@ public final class GizuStoredSignerModule: Module {
       try require(record.id == walletId && record.verified)
       let state = try WalletDiscoveryStore(storage: storage, record: record).load()
       promise.resolve(state.status(
-        recoveryRequired: record.earnRecoveryRequired, running: discoveryWalletId == walletId))
+        recoveryRequired: record.earnRecoveryRequired, running: discoveryWalletId == walletId,
+        catalogueRevision: record.catalogueRevision))
     } catch {
       promise.reject("UNAVAILABLE", "Wallet discovery status is unavailable.")
     }
@@ -139,6 +140,14 @@ public final class GizuStoredSignerModule: Module {
     AsyncFunction("getWalletRecoveryStatus") { (walletId: String, promise: Promise) in
       Task { @MainActor in self.discoveryStatus(walletId, promise: promise) }
     }
+    #if GIZU_IOS_CATALOGUE_RESTORE
+    AsyncFunction("reviewRestoredPayments") { (walletId: String, promise: Promise) in
+      self.run(promise, operation: "reviewRestoredPayments") {
+        try await $0.reviewRestoredPayments(walletId)
+        return true
+      }
+    }
+    #endif
     AsyncFunction("discoverWallets") { (walletId: String, throughCycle: Int, promise: Promise) in
       self.run(promise, operation: "discoverWallets", discoveryWalletId: walletId) {
         try await $0.discoverWallets(walletId: walletId, throughCycle: throughCycle)

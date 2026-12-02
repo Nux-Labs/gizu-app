@@ -13,6 +13,7 @@ export type WalletRecoveryStatus = {
   synced: boolean;
   scannedThroughCycle: number;
   scannedCandidates?: number;
+  canReviewRestoredPayments?: boolean;
   findings?: WalletDiscoveryFinding[];
   scanTargetCycle: number;
   discoveredWallets: number;
@@ -22,6 +23,7 @@ export type WalletRecoveryStatus = {
 export type WalletRecoveryCapabilities = { recovery: boolean; discovery: boolean };
 export interface WalletRecoveryService {
   available(): Promise<WalletRecoveryCapabilities>;
+  reviewPayments?(walletId: string): Promise<void>;
   status(walletId: string): Promise<WalletRecoveryStatus>;
   sync(walletId: string): Promise<WalletRecoveryStatus>;
   restore(walletId: string): Promise<WalletRecoveryStatus>;
@@ -108,6 +110,7 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
     phase: row.phase as WalletRecoveryStatus["phase"],
     revision,
     synced: row.synced,
+    ...(row.canReviewRestoredPayments === true ? { canReviewRestoredPayments: true } : {}),
     scannedThroughCycle,
     ...(row.scannedCandidates !== undefined
       ? { scannedCandidates: integer("scannedCandidates", 0, 16_000_016) }

@@ -51,6 +51,13 @@ export function WalletRecoveryAction({
                 Wallet recovery requires an updated native app with recovery support.
               </Typography>
             )}
+            {row?.canReviewRestoredPayments && (
+              <Button
+                label="Pending payments"
+                disabled={disabled}
+                onPress={() => void v.reviewPayments()}
+              />
+            )}
             {row?.synced && (
               <Typography variant="micro">
                 Recovery metadata synced · revision {row.revision}

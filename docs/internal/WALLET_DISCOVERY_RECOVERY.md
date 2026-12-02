@@ -126,6 +126,15 @@ stored-signer module exercise both directions with synthetic entropy 00 through
 1f, a later Earn cycle and a signed transfer record. Each platform produced its
 own root and page ciphertext with a random nonce.
 
+In a staged build, open **Account → Wallet recovery → Pending payments** after
+unlocking the restored wallet. The native screen lists signed, unresolved ordinary
+MON transfers on Monad testnet (chain 10143). **Check status** reads the original
+transaction and its receipt. A matching transaction and finalized canonical
+receipt produce **Confirmed** or **Failed**. Missing receipts, unavailable RPCs
+and inconclusive checks leave the payment pending. Final results are encrypted
+locally for this wallet generation. Checking a payment preserves the spending
+lock and all reservations. Earn, swaps and private payouts use separate journals.
+
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an
 optional operation ID. Reconciliation must preserve outstanding ownership,

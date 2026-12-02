@@ -191,3 +191,18 @@ test("a restored iOS wallet can discover and resume with no catalogue sync capab
   expect(api.discover).toHaveBeenCalledTimes(2);
   expect(api.discover).toHaveBeenLastCalledWith("wallet", 2);
 });
+
+test("staged iOS recovery opens read-only payment review for the active wallet", async () => {
+  const api = { ...service(), reviewPayments: jest.fn().mockResolvedValue(undefined) };
+  api.available.mockResolvedValue({ recovery: false, discovery: true });
+  api.status.mockResolvedValue({
+    ...initial,
+    recoveryRequired: true,
+    canReviewRestoredPayments: true,
+  });
+  render(<WalletRecoveryAction walletId="restored" service={api} />);
+  await userEvent.press(await screen.findByRole("button", { name: "Pending payments" }));
+  expect(api.reviewPayments).toHaveBeenCalledWith("restored");
+  expect(api.sync).not.toHaveBeenCalled();
+  expect(api.cancel).not.toHaveBeenCalled();
+});
