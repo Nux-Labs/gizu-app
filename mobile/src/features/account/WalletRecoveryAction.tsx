@@ -66,7 +66,12 @@ export function WalletRecoveryAction({
             {row && v.capabilities.recovery && !row.synced && (
               <Typography>Recovery metadata needs syncing.</Typography>
             )}
-            {row?.recoveryRequired && (
+            {row?.canReviewRestoredPayments && (
+              <Typography>
+                This wallet was restored read-only. Spending is unavailable on this device.
+              </Typography>
+            )}
+            {row?.recoveryRequired && !row.canReviewRestoredPayments && (
               <Typography>
                 Saved activity requires verified reconciliation before spending. Discovery never
                 submits a transaction.

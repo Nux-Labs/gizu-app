@@ -1,9 +1,37 @@
 import CryptoKit
 import Foundation
+import UIKit
 import XCTest
 @testable import GizuStoredSignerNative
 
 final class WalletCatalogueTests: WalletTestCase {
+  @MainActor func testRestoreRequiresExplicitSourceAndSupportsCancellation() async throws {
+    for title in ["Restore backup only", "Restore read-only catalogue", "Cancel"] {
+      let screen = NativeWalletUI()
+      screen.onCancel = { [weak screen] in screen?.stop() }
+      let choice = Task { try await screen.chooseRestoreSource(address: "0x1234") }
+      await Task.yield()
+      func descendants(_ view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { descendants($0) }
+      }
+      let controls = descendants(screen.view)
+      XCTAssertTrue(controls.compactMap { ($0 as? UILabel)?.text }
+        .contains { $0.contains("cannot spend") && $0.contains("0x1234") })
+      let button = try XCTUnwrap(controls.compactMap { $0 as? UIButton }
+        .first { $0.configuration?.title == title })
+      // SwiftPM runs these UIKit tests without a UIApplication event dispatcher.
+      let action = try XCTUnwrap(button.actions(forTarget: screen, forControlEvent: .touchUpInside)?.first)
+      _ = screen.perform(NSSelectorFromString(action))
+      do {
+        let source = try await choice.value
+        XCTAssertNotEqual(title, "Cancel")
+        XCTAssertEqual(source, title == "Restore backup only" ? .backup : .readOnlyCatalogue)
+      } catch WalletFailure.cancelled {
+        XCTAssertEqual(title, "Cancel")
+      }
+    }
+  }
+
   private struct Fixture: Decodable {
     let locator: String
     let token: String

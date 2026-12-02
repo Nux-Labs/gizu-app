@@ -87,7 +87,7 @@ import UIKit
     let screen = try await presentWalletUI()
     try await screen.confirm(
       "Restore wallet",
-      "Choose your encrypted Gizu backup and authorize with its original passkey. Local transaction history is not restored.",
+      "Choose your encrypted Gizu backup and authorize with its original passkey.",
       action: "Choose backup")
     let url = try await withSystemDialog { try await screen.pick() }
     let bytes = try readBackup(url)
@@ -108,10 +108,7 @@ import UIKit
     }
 
     // No decrypted wallet remains alive while the user reviews the recovered address.
-    try await screen.confirm(
-      "Confirm recovery",
-      "Restore Account 0:\n\(addresses[0])\n\nYour existing healthy wallet will never be overwritten.",
-      action: "Restore wallet")
+    let source = try await screen.chooseRestoreSource(address: addresses[0])
     var commitPrf = try await authorize(
       credential, walletId: "restore", purpose: "restore-commit:v1", recovery: true)
     defer { commitPrf?.wipe() }
@@ -129,14 +126,18 @@ import UIKit
       earnCycles: recovered.earnCycles)
     defer { committed.close() }
     var catalogue: WalletCatalogue.Archive?
-    #if GIZU_IOS_CATALOGUE_RESTORE
-    do {
-      catalogue = try await WalletCatalogueRemote().read(
-        WalletCatalogue(entropy: committed.entropy), minimumRevision: 0)
-    } catch WalletCatalogueRemote.Failure.missingRoot {
-      // Older installations can have an exported backup without a hosted catalogue.
+    if source == .readOnlyCatalogue {
+      do {
+        catalogue = try await WalletCatalogueRemote().read(
+          WalletCatalogue(entropy: committed.entropy), minimumRevision: 0)
+      } catch WalletCatalogueRemote.Failure.missingRoot {
+        try checkAuthorization()
+        try await screen.confirm("No synced catalogue found",
+          "To use your exported backup, start recovery again and choose Restore backup only.",
+          action: "Close")
+        throw WalletFailure.unavailable
+      }
     }
-    #endif
     try checkAuthorization()
     try store.restore(committed, catalogue: catalogue)
     let restoredIdentity = try store.load()

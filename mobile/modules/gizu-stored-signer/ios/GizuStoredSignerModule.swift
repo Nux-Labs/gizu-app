@@ -69,7 +69,7 @@ public final class GizuStoredSignerModule: Module {
           // reviewed read paths are available until native reconciliation is complete.
           switch operation.description {
           case "getWalletState", "createWallet", "restoreWallet", "openWallet", "discoverWallets",
-            "getMainnetPortfolio", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
+            "getMainnetPortfolio", "getSwapDeposit", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
             break
           default:
             try scope.store.requireReconciledCatalogue()
@@ -140,14 +140,12 @@ public final class GizuStoredSignerModule: Module {
     AsyncFunction("getWalletRecoveryStatus") { (walletId: String, promise: Promise) in
       Task { @MainActor in self.discoveryStatus(walletId, promise: promise) }
     }
-    #if GIZU_IOS_CATALOGUE_RESTORE
     AsyncFunction("reviewRestoredPayments") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "reviewRestoredPayments") {
         try await $0.reviewRestoredPayments(walletId)
         return true
       }
     }
-    #endif
     AsyncFunction("discoverWallets") { (walletId: String, throughCycle: Int, promise: Promise) in
       self.run(promise, operation: "discoverWallets", discoveryWalletId: walletId) {
         try await $0.discoverWallets(walletId: walletId, throughCycle: throughCycle)

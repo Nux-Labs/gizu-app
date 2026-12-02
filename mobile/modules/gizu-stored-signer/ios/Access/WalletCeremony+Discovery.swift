@@ -54,9 +54,7 @@ internal struct WalletDiscoveryState: Codable {
       "findings": findings.suffix(50).reversed().map(\.summary),
       "recoveryRequired": recoveryRequired,
     ]
-    #if GIZU_IOS_CATALOGUE_RESTORE
     if catalogueRevision != nil { value["canReviewRestoredPayments"] = true }
-    #endif
     if paused && !running {
       value["messageCode"] = providerUnavailable ? "scanUnavailable" : "scanIncomplete"
     }

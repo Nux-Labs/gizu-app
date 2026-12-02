@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
   private let stack = UIStackView()
   private var approval: CheckedContinuation<Void, Error>?
   private var paymentChoice: CheckedContinuation<String?, Error>?
+  private var restoreChoice: CheckedContinuation<RestoreSource, Error>?
   private var document: CheckedContinuation<URL, Error>?
   var networkLabel = "GIZU · WALLET"
   var onCancel: (() -> Void)?
@@ -78,6 +79,39 @@ import UniformTypeIdentifiers
     stack.addArrangedSubview(button)
   }
 
+  enum RestoreSource { case backup, readOnlyCatalogue }
+
+  func chooseRestoreSource(address: String) async throws -> RestoreSource {
+    try Task.checkCancellation()
+    return try await withCheckedThrowingContinuation { continuation in
+      restoreChoice = continuation
+      show("Choose how to restore", """
+        Account 0: \(address)
+
+        Backup only restores the allocations in your file. You can scan for newer wallets afterward.
+
+        Read-only recovery also downloads your encrypted catalogue. You can view recovered allocations and check supported pending payments. You cannot spend from this wallet on this device, even after a payment confirms. This version has no option to turn spending back on.
+        """)
+      let cancel = stack.arrangedSubviews.last
+      button("Restore backup only", primary: true, selector: #selector(selectBackup))
+      button("Restore read-only catalogue", primary: false, selector: #selector(selectCatalogue))
+      if let cancel {
+        stack.removeArrangedSubview(cancel)
+        stack.addArrangedSubview(cancel)
+      }
+    }
+  }
+
+  @objc private func selectBackup() { finishRestoreChoice(.backup) }
+  @objc private func selectCatalogue() { finishRestoreChoice(.readOnlyCatalogue) }
+
+  private func finishRestoreChoice(_ source: RestoreSource) {
+    guard let choice = restoreChoice else { return }
+    restoreChoice = nil
+    show("Restoring wallet", "Authorize with your original passkey to continue.")
+    choice.resume(returning: source)
+  }
+
   func choosePayment(_ payments: [RestoredPayment], results: [String: String], message: String)
     async throws -> String? {
     try Task.checkCancellation()
@@ -121,6 +155,8 @@ import UniformTypeIdentifiers
     if paymentChoice != nil { finishPaymentChoice(nil) } else { onCancel?() }
   }
   func stop() {
+    restoreChoice?.resume(throwing: WalletFailure.cancelled)
+    restoreChoice = nil
     paymentChoice?.resume(throwing: WalletFailure.cancelled)
     paymentChoice = nil
     let pending = approval
