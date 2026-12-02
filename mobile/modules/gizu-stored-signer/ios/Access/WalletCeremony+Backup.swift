@@ -128,7 +128,17 @@ import UIKit
       earnCycleIndex: recovered.earnCycleIndex,
       earnCycles: recovered.earnCycles)
     defer { committed.close() }
-    try store.restore(committed)
+    var catalogue: WalletCatalogue.Archive?
+    #if GIZU_IOS_CATALOGUE_RESTORE
+    do {
+      catalogue = try await WalletCatalogueRemote().read(
+        WalletCatalogue(entropy: committed.entropy), minimumRevision: 0)
+    } catch WalletCatalogueRemote.Failure.missingRoot {
+      // Older installations can have an exported backup without a hosted catalogue.
+    }
+    #endif
+    try checkAuthorization()
+    try store.restore(committed, catalogue: catalogue)
     let restoredIdentity = try store.load()
     defer { restoredIdentity.close() }
     try grantPrivateReads(restoredIdentity)

@@ -96,6 +96,7 @@ internal final class WalletRecord {
   let journalId: String
   let roleRegistry: String
   let earnChain: Int
+  let catalogueRevision: Int?
   let earnRecoveryRequired: Bool
   let earnCycleIndex: Int
   let earnCycles: String
@@ -103,7 +104,7 @@ internal final class WalletRecord {
     id: String, credential: StoredCredential, entropy: Data, verified: Bool = false,
     journalId: String? = nil, roleRegistry: String = #"{"version":1,"nextRecipient":3}"#,
     earnChain: Int = 0, earnRecoveryRequired: Bool = false,
-    earnCycleIndex: Int = 0, earnCycles: String = "[]"
+    earnCycleIndex: Int = 0, earnCycles: String = "[]", catalogueRevision: Int? = nil
   ) throws {
     try require(UUID(uuidString: id) != nil && entropy.count == 32)
     try credential.validate()
@@ -120,6 +121,7 @@ internal final class WalletRecord {
       (try JSONSerialization.jsonObject(with: cyclesData)) is [[String: Any]]
     else { throw WalletFailure.invalid }
     self.earnChain = earnChain
+    self.catalogueRevision = catalogueRevision
     self.earnRecoveryRequired = earnRecoveryRequired
     self.earnCycleIndex = earnCycleIndex
     self.earnCycles = earnCycles

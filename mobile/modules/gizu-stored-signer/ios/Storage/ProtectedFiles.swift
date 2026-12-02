@@ -49,11 +49,14 @@ internal final class ProtectedFiles: WalletFiles {
   }
 
   func write(_ name: String, bytes: Data) throws {
-    // Only the encrypted swap journal may grow with a multi-wallet sale. Other wallet files
-    // retain their original limit.
-    let limit =
-      name.hasPrefix("gizu-swap-") && name.hasSuffix(".enc")
-      ? WalletLimits.swapFileBytes : WalletLimits.protectedFileBytes
+    let limit: Int
+    if name.hasPrefix("gizu-swap-") && name.hasSuffix(".enc") {
+      limit = WalletLimits.swapFileBytes
+    } else if name.hasPrefix("gizu-catalogue-") && name.hasSuffix(".enc") {
+      limit = WalletCatalogue.maxSize + 36  // Revision prefix and GSW1 envelope
+    } else {
+      limit = WalletLimits.protectedFileBytes
+    }
     try require(!bytes.isEmpty && bytes.count <= limit)
     let target = try url(name)
     let temporary = root.appendingPathComponent(UUID().uuidString + ".tmp")
