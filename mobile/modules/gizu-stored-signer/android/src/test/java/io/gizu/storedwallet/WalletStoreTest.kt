@@ -45,6 +45,26 @@ class WalletStoreTest {
     )
 
   @Test
+  fun stale_restore_cannot_reuse_cycle() {
+    val store = WalletStore(File(), Keys())
+    wallet().use { base ->
+      WalletRecord(
+          base.id,
+          base.credential,
+          base.entropy.copyOf(),
+          verified = true,
+          earnChain = 1,
+          earnCycleIndex = 78,
+          earnCycles = """[{"cycleIndex":2,"chainId":1}]""",
+          discoveryHighWater = 63,
+        )
+        .use { store.create(it) }
+    }
+    store.load().use { store.allocateEarnCycle(it, 1) }
+    store.load().use { assertEquals(79, it.earnCycleIndex) }
+  }
+
+  @Test
   fun distributionAllocationHonorsDiscoveryHighWaterAndDraftRetriesKeepPlan() {
     val store = WalletStore(File(), Keys())
     wallet().use {

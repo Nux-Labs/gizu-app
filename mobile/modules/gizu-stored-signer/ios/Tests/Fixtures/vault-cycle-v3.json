@@ -1,0 +1,37 @@
+{
+  "cycleIndex": 5,
+  "chainId": 8453,
+  "earnContractVersion": 3,
+  "vaultRef": {
+    "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+    "descriptorHash": "0x4b8a9d72fa6b730e0f17d64c927dd8f6bc4012e4d1e15b0912b0708cba193631",
+    "registryRevision": "13"
+  },
+  "descriptor": {
+    "vaultId": "eip155:8453:0x1111111111111111111111111111111111111111",
+    "chainId": 8453,
+    "address": "0x1111111111111111111111111111111111111111",
+    "family": "erc4626",
+    "asset": {
+      "address": "0x3333333333333333333333333333333333333333",
+      "symbol": "USDC",
+      "decimals": 6,
+      "assetId": "nep141:fixture.near"
+    },
+    "shareDecimals": 18,
+    "executionPolicyId": "base-erc4626",
+    "descriptorHash": "0x4b8a9d72fa6b730e0f17d64c927dd8f6bc4012e4d1e15b0912b0708cba193631"
+  },
+  "executionPolicy": {
+    "executionPolicyId": "base-erc4626",
+    "chainId": 8453,
+    "family": "erc4626",
+    "actions": [
+      "deposit",
+      "withdraw",
+      "private-payout",
+      "private-return",
+      "gas-bootstrap"
+    ]
+  }
+}

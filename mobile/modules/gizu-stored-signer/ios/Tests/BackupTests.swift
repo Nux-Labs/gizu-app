@@ -4,6 +4,25 @@ import XCTest
 @testable import GizuStoredSignerNative
 
 final class BackupTests: WalletTestCase {
+  func testBackupV4RoundtripPreservesVaultAndDiscovery() throws {
+    let url = Bundle.module.url(forResource: "vault-cycle-v3", withExtension: "json", subdirectory: "Fixtures")!
+    let row = try String(contentsOf: url, encoding: .utf8)
+    let cycles = "[\(row)]"
+    let base = try record()
+    defer { base.close() }
+    let wallet = try WalletRecord(id: base.id, credential: base.credential, entropy: base.entropy,
+      earnChain: 8453, earnCycleIndex: 5, earnCycles: cycles, discoveryHighWater: 53)
+    defer { wallet.close() }
+    let prf = Data(repeating: 7, count: 32)
+    let bytes = try StoredBackupCodec.encrypt(wallet, prf: prf)
+    let header = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    XCTAssertEqual(header["version"] as? Int, 4)
+    let restored = try StoredBackupCodec.decrypt(bytes, prf: prf)
+    defer { restored.close() }
+    XCTAssertEqual(restored.earnCycles, cycles)
+    XCTAssertEqual(restored.discoveryHighWater, 53)
+  }
+
   func testSharedBackupFixtureAndDerivation() throws {
     let url = Bundle.module.url(
       forResource: "android-compatible-backup", withExtension: "json", subdirectory: "Fixtures")!

@@ -15,6 +15,35 @@ class BackupCodecTest {
   private val prf = ByteArray(32) { (it + 7).toByte() }
 
   @Test
+  fun backup_v1_v2_v3_read_v4_roundtrip() {
+    val row =
+      checkNotNull(javaClass.getResourceAsStream("/vault-cycle-v3.json")).bufferedReader().use {
+        it.readText()
+      }
+    val cycles = "[$row]"
+    record().use { base ->
+      WalletRecord(
+          base.id,
+          base.credential,
+          base.entropy.copyOf(),
+          earnChain = 8453,
+          earnCycleIndex = 5,
+          earnCycles = cycles,
+          discoveryHighWater = 53,
+        )
+        .use { wallet ->
+          val bytes = BackupCodec.encrypt(wallet, prf)
+          assertEquals(4, JSONObject(String(bytes)).getInt("version"))
+          BackupCodec.decrypt(bytes, prf).use { restored ->
+            assertEquals(cycles, restored.earnCycles)
+            assertEquals(53, restored.discoveryHighWater)
+          }
+        }
+      assertEquals(3, JSONObject(String(BackupCodec.encrypt(base, prf))).getInt("version"))
+    }
+  }
+
+  @Test
   fun sharedIosFixtureUsesTheSameBackupEnvelope() {
     val bytes =
       checkNotNull(javaClass.getResourceAsStream("/android-compatible-backup.json")).use {

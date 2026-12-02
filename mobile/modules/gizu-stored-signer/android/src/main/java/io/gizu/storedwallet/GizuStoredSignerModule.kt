@@ -4360,6 +4360,9 @@ class GizuStoredSignerModule : Module() {
     check(record.verified)
     if (record.earnChain == 0)
       return mapOf("status" to if (record.earnRecoveryRequired) "recoveryRequired" else "absent")
+    if (savedEarnCycle(record)?.has("vaultRef") == true)
+      return mapOf("status" to "recoveryRequired")
+    check(record.earnChain in setOf(1, 4663))
     val profile = if (record.earnChain == 1) "ethereum-usdc" else "robinhood-usdg"
     val addresses = cycleAddresses(record)
     val distribution = savedCycleDistribution(record)

@@ -43,7 +43,9 @@ internal fun earnInvestmentPositions(
     }
   check(cycles.map { it.getInt("cycleIndex") }.distinct().size == cycles.size)
   val result = mutableListOf<Map<String, Any>>()
-  for (cycle in cycles) recordForCycle(record, cycle).use { selected ->
+  // This inventory reads legacy signed journals. V3 cycles have a separate vault-bound identity.
+  for (cycle in cycles.filterNot { it.has("vaultRef") }) recordForCycle(record, cycle).use {
+    selected ->
     val chain = selected.earnChain
     check(chain in setOf(1, 4663))
     val profile = if (chain == 1) "ethereum-usdc" else "robinhood-usdg"

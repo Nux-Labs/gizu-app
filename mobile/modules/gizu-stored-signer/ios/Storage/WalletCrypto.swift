@@ -98,12 +98,16 @@ internal final class WalletRecord {
   let earnChain: Int
   let earnRecoveryRequired: Bool
   let earnCycleIndex: Int
+  let selectedVaultCycle: Bool
+  let hasVaultCycles: Bool
+  let discoveryHighWater: Int
+  let discoveryRecoveryRequired: Bool
   let earnCycles: String
   init(
     id: String, credential: StoredCredential, entropy: Data, verified: Bool = false,
     journalId: String? = nil, roleRegistry: String = #"{"version":1,"nextRecipient":3}"#,
     earnChain: Int = 0, earnRecoveryRequired: Bool = false,
-    earnCycleIndex: Int = 0, earnCycles: String = "[]"
+    earnCycleIndex: Int = 0, earnCycles: String = "[]", discoveryHighWater: Int = -1, discoveryRecoveryRequired: Bool = false
   ) throws {
     try require(UUID(uuidString: id) != nil && entropy.count == 32)
     try credential.validate()
@@ -114,11 +118,27 @@ internal final class WalletRecord {
     self.verified = verified
     self.journalId = journalId ?? id
     self.roleRegistry = roleRegistry
-    try require([0, 1, 4663].contains(earnChain) && (0...715_827_881).contains(earnCycleIndex))
+    try require([0, 1, 143, 4663, 8453, 42161, 43114].contains(earnChain) && (0...715_827_881).contains(earnCycleIndex))
     try require(earnCycles.utf8.count <= WalletLimits.walletRecordBytes)
     guard let cyclesData = earnCycles.data(using: .utf8),
-      (try JSONSerialization.jsonObject(with: cyclesData)) is [[String: Any]]
+      let rows = try JSONSerialization.jsonObject(with: cyclesData) as? [[String: Any]]
     else { throw WalletFailure.invalid }
+    var hasVault = false
+    var indices = Set<Int>()
+    for row in rows {
+      if row["vaultRef"] != nil || row["descriptor"] != nil || row["executionPolicy"] != nil || row["earnContractVersion"] as? Int == 3 {
+        let bytes = try JSONSerialization.data(withJSONObject: row)
+        try validateSavedEarnVault(rowJson: String(decoding: bytes, as: UTF8.self))
+        hasVault = true
+      }
+      if let index = row["cycleIndex"] as? Int { try require(indices.insert(index).inserted) }
+    }
+    try require((-1...1_000_000).contains(discoveryHighWater))
+    self.selectedVaultCycle = rows.contains { $0["cycleIndex"] as? Int == earnCycleIndex && $0["vaultRef"] != nil }
+    try require([0, 1, 4663].contains(earnChain) || self.selectedVaultCycle)
+    self.hasVaultCycles = hasVault
+    self.discoveryHighWater = discoveryHighWater
+    self.discoveryRecoveryRequired = discoveryRecoveryRequired
     self.earnChain = earnChain
     self.earnRecoveryRequired = earnRecoveryRequired
     self.earnCycleIndex = earnCycleIndex

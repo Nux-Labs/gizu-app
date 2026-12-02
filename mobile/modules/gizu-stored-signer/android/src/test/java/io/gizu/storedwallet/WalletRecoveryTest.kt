@@ -155,58 +155,72 @@ class WalletRecoveryTest {
   }
 
   @Test
-  fun oldBackupRestoresCurrentCatalogueAndExactSignedHistoryAcrossMultipleRemotePages() =
-    runBlocking {
-      val current = store()
-      val remote = Remote()
-      current.load().use { current.bindEarnChain(it, 4663) }
-      repeat(300) { current.load().use { current.allocateEarnCycle(it, 4663) } }
-      current.load().use { current.reserveEarnWithdrawal(it) }
-      val exact =
-        JSONObject()
-          .put("domain", "gizu-stored-operations")
-          .put(
-            "data",
-            JSONObject()
-              .put("raw", "0x" + "a".repeat(2_000_000))
-              .put("hash", "0x1234")
-              .put("nonce", "17")
-              .put("status", "signed")
-              .toString(),
-          )
-      val synced =
-        engine(current, remote, history = JSONArray().put(exact)).sync(wallet().use { it.id })
-      assertTrue(synced["synced"] as Boolean)
-      assertTrue(remote.objects.size > 20)
-      val old = store()
-      var recovered: JSONArray? = null
-      val restored =
-        engine(old, remote, retain = { _, value -> recovered = value })
-          .restore(wallet().use { it.id })
-      assertTrue(restored["recoveryRequired"] as Boolean)
-      old.load().use { record ->
-        assertEquals(300, record.earnCycleIndex)
-        assertEquals(301, JSONArray(record.earnCycles).length())
-        assertEquals(4, JSONObject(record.roleRegistry).getInt("nextRecipient"))
-        assertThrows(Exception::class.java) { old.allocateEarnCycle(record, 4663) }
-      }
-      assertEquals(exact.getString("data"), recovered!!.getJSONObject(0).getString("data"))
-      assertEquals(1L, recovered!!.getJSONObject(0).getLong("snapshotRevision"))
-      assertEquals(
-        setOf(
-          "version",
-          "phase",
-          "revision",
-          "synced",
-          "scannedThroughCycle",
-          "scanTargetCycle",
-          "discoveredWallets",
-          "recoveryRequired",
-          "messageCode",
-        ),
-        restored.keys,
-      )
+  fun legacy_addresses_and_signed_rows_unchanged() = runBlocking {
+    val fixture = ByteArray(32)
+    assertEquals(
+      listOf(
+        "0x115Fd06B8190FDb68C1A840468661Ada279D1d72",
+        "0xB5927c0bbE474886EA8A87a2E9a761386Dec63bc",
+      ),
+      uniffi.gizu_stored_signer_core.deriveEarnAddresses(fixture, 1uL),
+    )
+    assertEquals(
+      listOf(
+        "0xbA8794cf84F56Aa255d51E7260F16f3a15e5128b",
+        "0x378740d42cdfa6Cf83D531359299E79e03f869A9",
+      ),
+      uniffi.gizu_stored_signer_core.deriveEarnAddresses(fixture, 4663uL),
+    )
+    val current = store()
+    val remote = Remote()
+    current.load().use { current.bindEarnChain(it, 4663) }
+    repeat(300) { current.load().use { current.allocateEarnCycle(it, 4663) } }
+    current.load().use { current.reserveEarnWithdrawal(it) }
+    val exact =
+      JSONObject()
+        .put("domain", "gizu-stored-operations")
+        .put(
+          "data",
+          JSONObject()
+            .put("raw", "0x" + "a".repeat(2_000_000))
+            .put("hash", "0x1234")
+            .put("nonce", "17")
+            .put("status", "signed")
+            .toString(),
+        )
+    val synced =
+      engine(current, remote, history = JSONArray().put(exact)).sync(wallet().use { it.id })
+    assertTrue(synced["synced"] as Boolean)
+    assertTrue(remote.objects.size > 20)
+    val old = store()
+    var recovered: JSONArray? = null
+    val restored =
+      engine(old, remote, retain = { _, value -> recovered = value })
+        .restore(wallet().use { it.id })
+    assertTrue(restored["recoveryRequired"] as Boolean)
+    old.load().use { record ->
+      assertEquals(300, record.earnCycleIndex)
+      assertEquals(301, JSONArray(record.earnCycles).length())
+      assertEquals(4, JSONObject(record.roleRegistry).getInt("nextRecipient"))
+      assertThrows(Exception::class.java) { old.allocateEarnCycle(record, 4663) }
     }
+    assertEquals(exact.getString("data"), recovered!!.getJSONObject(0).getString("data"))
+    assertEquals(1L, recovered!!.getJSONObject(0).getLong("snapshotRevision"))
+    assertEquals(
+      setOf(
+        "version",
+        "phase",
+        "revision",
+        "synced",
+        "scannedThroughCycle",
+        "scanTargetCycle",
+        "discoveredWallets",
+        "recoveryRequired",
+        "messageCode",
+      ),
+      restored.keys,
+    )
+  }
 
   @Test
   fun rollbackMissingObjectAndConflictingUpdatesNeverAcknowledgeFunding() = runBlocking {

@@ -83,7 +83,9 @@ internal class WalletDiscoveryRegistry(
       for (source in listOf(current.getJSONArray("owners"), root.getJSONArray("owners"))) for (i in
         0 until source.length()) {
         val row = source.getJSONObject(i)
-        require(row.getInt("chainId") in setOf(1, 4663) && row.getInt("cycleIndex") in 0..1_000_000)
+        require(
+          row.getInt("chainId") in earnDerivationChains && row.getInt("cycleIndex") in 0..1_000_000
+        )
         require(
           row.getString("derivation") in setOf("legacy", "distribution-v1") &&
             row.getString("role") in setOf("hold", "invest", "confidential")

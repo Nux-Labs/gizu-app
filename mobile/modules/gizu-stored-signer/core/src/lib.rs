@@ -3,6 +3,8 @@ mod confidential_withdrawal;
 pub use confidential_withdrawal::*;
 mod earn_distribution;
 mod earn_fees;
+mod earn_flow;
+mod earn_vault;
 pub use earn_distribution::{derive_earn_distribution_addresses, earn_distribution_allocations};
 mod earn_values;
 pub use earn_values::*;
@@ -113,7 +115,7 @@ pub use transfers::*;
 #[uniffi::export]
 pub fn derive_earn_addresses(entropy: Vec<u8>, chain_id: u64) -> Result<Vec<String>, SignerError> {
     let entropy = Zeroizing::new(entropy);
-    if entropy.len() != 32 || ![1, 4663].contains(&chain_id) {
+    if entropy.len() != 32 || !crate::earn_vault::CHAIN_IDS.contains(&chain_id) {
         return Err(SignerError::InvalidInput);
     }
     let mnemonic = Mnemonic::from_entropy_in(Language::English, &entropy)
@@ -182,7 +184,7 @@ mod tests {
     }
     #[test]
     fn earn_rejects_other_profiles_and_invalid_entropy() {
-        for chain in [0, 143, 10143, u64::MAX] {
+        for chain in [0, 142, 10143, u64::MAX] {
             assert!(derive_earn_addresses(vec![0; 32], chain).is_err());
         }
         for n in [0, 16, 31, 33, 64] {
@@ -253,7 +255,7 @@ mod cycle_tests {
     fn cycles_reject_overflow_and_other_profiles() {
         assert!(derive_earn_cycle_addresses(vec![0; 32], 1, u32::MAX).is_err());
         assert!(derive_earn_cycle_addresses(vec![0; 32], 1, (0x7fff_ffff - 2) / 3 + 1).is_err());
-        assert!(derive_earn_cycle_confidential_address(vec![0; 32], 143, 1).is_err());
+        assert!(derive_earn_cycle_confidential_address(vec![0; 32], 142, 1).is_err());
     }
 }
 
@@ -264,7 +266,10 @@ pub(crate) fn earn_cycle_key(
     cycle_index: u32,
     role: u8,
 ) -> Result<XPrv, SignerError> {
-    if ![1, 4663].contains(&chain_id) || role > 2 || cycle_index > (0x7fff_ffff - 2) / 3 {
+    if !crate::earn_vault::CHAIN_IDS.contains(&chain_id)
+        || role > 2
+        || cycle_index > (0x7fff_ffff - 2) / 3
+    {
         return Err(SignerError::InvalidInput);
     }
     let path = if cycle_index == 0 {
@@ -329,7 +334,7 @@ mod distribution_tests {
             }
         }
         for (chain, cycle, count) in [
-            (143, 0, 1),
+            (142, 0, 1),
             (1, 0, 0),
             (1, 0, 6),
             (1, 268435456, 1),

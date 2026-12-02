@@ -9,11 +9,11 @@ internal enum StoredBackupCodec {
     }
 
     guard let version = h["version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(),
-      ["1", "2", "3"].contains(version.stringValue)
+      ["1", "2", "3", "4"].contains(version.stringValue)
     else { throw WalletFailure.invalid }
     try require(
       h["format"] as? String == "gizu-stored-wallet"
-        && [1, 2, 3].contains(h["version"] as? Int ?? 0)
+        && [1, 2, 3, 4].contains(h["version"] as? Int ?? 0)
         && h["rpId"] as? String == "gizu.io"
         && h["derivationVersion"] as? String == "gizu-stored-evm-v1")
     if version.intValue == 2 { try requireRoleRegistry(try text(h, "roleRegistry")) }
@@ -49,17 +49,23 @@ internal enum StoredBackupCodec {
 
   static func encrypt(_ record: WalletRecord, prf: Data) throws -> Data {
     try require(prf.count == 32)
+    let version = record.hasVaultCycles ? 4 : 3
     var h: [String: Any] = [
-      "format": "gizu-stored-wallet", "version": 3, "rpId": "gizu.io",
+      "format": "gizu-stored-wallet", "version": version, "rpId": "gizu.io",
       "derivationVersion": "gizu-stored-evm-v1", "walletId": record.id,
       "credentialId": record.credential.id.base64URL, "x": record.credential.x.base64URL,
       "y": record.credential.y.base64URL,
     ]
-    var clear = try JSONSerialization.data(withJSONObject: [
-      "version": 3, "entropy": record.entropy.base64URL, "roleRegistry": record.roleRegistry,
+    var payload: [String: Any] = [
+      "version": version, "entropy": record.entropy.base64URL, "roleRegistry": record.roleRegistry,
       "earnChain": record.earnChain, "earnRecoveryRequired": record.earnRecoveryRequired,
       "earnCycleIndex": record.earnCycleIndex, "earnCycles": record.earnCycles,
-    ], options: [.sortedKeys])
+    ]
+    if version == 4 || record.discoveryHighWater >= 0 || record.discoveryRecoveryRequired {
+      payload["discoveryHighWater"] = record.discoveryHighWater
+      payload["discoveryRecoveryRequired"] = record.discoveryRecoveryRequired
+    }
+    var clear = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     defer { clear.wipe() }
     h["envelope"] = try WalletEnvelope.encrypt(
       clear, key: SymmetricKey(data: prf), aad: aad(h)
@@ -83,20 +89,33 @@ internal enum StoredBackupCodec {
     var clear = try WalletEnvelope.decrypt(
       Data(urlEncoded: text(h, "envelope")), key: SymmetricKey(data: prf), aad: aad(h))
     defer { clear.wipe() }
-    if h["version"] as? Int == 3 {
+    let version = try integer(h, "version")
+    if version >= 3 {
       guard let payload = try JSONSerialization.jsonObject(with: clear) as? [String: Any],
-        Set(payload.keys) == Set(["version", "entropy", "roleRegistry", "earnChain", "earnRecoveryRequired", "earnCycleIndex", "earnCycles"]),
         let recovery = payload["earnRecoveryRequired"] as? NSNumber,
         CFGetTypeID(recovery) == CFBooleanGetTypeID()
       else { throw WalletFailure.invalid }
-      try require(try integer(payload, "version") == 3)
+      let baseKeys: Set<String> = ["version", "entropy", "roleRegistry", "earnChain",
+        "earnRecoveryRequired", "earnCycleIndex", "earnCycles"]
+      let discoveryKeys: Set<String> = ["discoveryHighWater", "discoveryRecoveryRequired"]
+      let extended = Set(payload.keys) == baseKeys.union(discoveryKeys)
+      try require(extended || version == 3 && Set(payload.keys) == baseKeys)
+      var discoveryRequired = false
+      if extended {
+        guard let flag = payload["discoveryRecoveryRequired"] as? NSNumber,
+          CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw WalletFailure.invalid }
+        discoveryRequired = flag.boolValue
+      }
+      try require(try integer(payload, "version") == version)
       var entropy = try Data(urlEncoded: text(payload, "entropy"))
       defer { entropy.wipe() }
-      return try WalletRecord(
+      let record = try WalletRecord(
         id: text(h, "walletId"), credential: credential(bytes), entropy: entropy,
         roleRegistry: text(payload, "roleRegistry"), earnChain: integer(payload, "earnChain"),
         earnRecoveryRequired: recovery.boolValue, earnCycleIndex: integer(payload, "earnCycleIndex"),
-        earnCycles: text(payload, "earnCycles"))
+        earnCycles: text(payload, "earnCycles"), discoveryHighWater: extended ? integer(payload, "discoveryHighWater") : -1, discoveryRecoveryRequired: discoveryRequired)
+      try require(record.hasVaultCycles == (version == 4))
+      return record
     }
     return try WalletRecord(
       id: text(h, "walletId"), credential: credential(bytes), entropy: clear,

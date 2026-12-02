@@ -126,7 +126,7 @@ import UIKit
       roleRegistry: registry, earnChain: recovered.earnChain,
       earnRecoveryRequired: recovered.earnRecoveryRequired,
       earnCycleIndex: recovered.earnCycleIndex,
-      earnCycles: recovered.earnCycles)
+      earnCycles: recovered.earnCycles, discoveryHighWater: recovered.discoveryHighWater, discoveryRecoveryRequired: recovered.discoveryRecoveryRequired)
     defer { committed.close() }
     try store.restore(committed)
     let restoredIdentity = try store.load()

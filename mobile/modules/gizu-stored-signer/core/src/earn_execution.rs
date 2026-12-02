@@ -61,7 +61,8 @@ struct Proposal {
 /// deposit allowanceAtoms is USDC->router; for redemption it is vault->router.
 /// previewDepositShares is previewDeposit(exact proposal amount). State is private
 /// native-to-native input, never a backend/Expo attestation or a signing proposal.
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EarnExecutionState {
     pub chain_id: u64,
     pub owner: String,

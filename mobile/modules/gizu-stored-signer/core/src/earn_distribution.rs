@@ -135,7 +135,7 @@ pub(crate) fn earn_investment_key(
     let Some(slot) = slot else {
         return crate::earn_cycle_key(seed, chain_id, cycle_index, 1);
     };
-    if ![1, 4663].contains(&chain_id) || slot > 4 {
+    if !crate::earn_vault::CHAIN_IDS.contains(&chain_id) || slot > 4 {
         return Err(SignerError::InvalidInput);
     }
     let index = cycle_index
