@@ -2,11 +2,11 @@ import { constants } from "node:fs";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { privateKeyToAccount } from "viem/accounts";
-import { canonicalJson, earnRegistryBodySchema, registryMessage, type EarnRegistryBodyV1 } from "../src/domain/earn-vaults.ts";
+import { canonicalJson, canonicalRegistryBody, earnRegistryBodySchema, registryMessage, type EarnRegistryBodyV1 } from "../src/domain/earn-vaults.ts";
 
 /** Operator-only: the API never imports a signing key or invokes this function. */
 export async function signEarnRegistry(candidate: EarnRegistryBodyV1, keyFile: string) {
-  const body = earnRegistryBodySchema.parse(candidate);
+  const body = canonicalRegistryBody(earnRegistryBodySchema.parse(candidate));
   const handle = await open(keyFile, constants.O_RDONLY | constants.O_NOFOLLOW);
   let key: string;
   try {

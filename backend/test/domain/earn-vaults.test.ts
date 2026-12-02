@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   EarnVaultRegistry, canonicalJson, descriptorHash, parseEarnVaultCandidates,
-  registryMessage, vaultDescriptorSchema, type EarnRegistryBodyV1,
+  registryMessage, canonicalRegistryBody, vaultDescriptorSchema, type EarnRegistryBodyV1,
 } from "../../src/domain/earn-vaults.ts";
 
 // Public deterministic TEST identity; never used by a runtime or release signer.
@@ -22,7 +22,7 @@ export function body(): EarnRegistryBodyV1 {
 }
 async function registry(input = body(), now = 2000, minimumRevision = "0") {
   const signed = { body: input, signature: await signer.signMessage({ message: registryMessage(input) }) };
-  return EarnVaultRegistry.load(JSON.stringify(signed), signer.address, [8453], now, minimumRevision);
+  return EarnVaultRegistry.load(JSON.stringify(signed), signer.address, [8453], now, minimumRevision, { executionPolicies: input.executionPolicies });
 }
 const ref = { vaultId: descriptor.vaultId, descriptorHash: descriptor.descriptorHash, registryRevision: "7" };
 
@@ -61,4 +61,49 @@ test("canonical hashing is order independent and candidates are bounded strict d
   assert.throws(() => parseEarnVaultCandidates("[]"));
   assert.throws(() => parseEarnVaultCandidates(" ".repeat(262145)));
   assert.throws(() => vaultDescriptorSchema.parse({ ...descriptor, address: `0x${"00".repeat(20)}` }));
+});
+
+test("signatures and wire bodies use ASCII set order including policy punctuation", () => {
+  const input = body();
+  input.executionPolicies = ["p_1", "p:1", "p.1", "p-1"].map((id) => ({ ...input.executionPolicies[0]!, executionPolicyId: id }));
+  input.entries[0]!.descriptor.executionPolicyId = "p-1";
+  input.entries[0]!.descriptor.descriptorHash = descriptorHash(input.entries[0]!.descriptor);
+  assert.deepEqual(canonicalRegistryBody(input).executionPolicies.map((p) => p.executionPolicyId), ["p-1", "p.1", "p:1", "p_1"]);
+  assert.equal(registryMessage(input), `gizu:earn-vault-registry:v1\n${canonicalJson(canonicalRegistryBody(input))}`);
+});
+
+test("signed data alone never enables a missing executable lifecycle", async () => {
+  const input = body();
+  const signed = { body: input, signature: await signer.signMessage({ message: registryMessage(input) }) };
+  const loaded = await EarnVaultRegistry.load(JSON.stringify(signed), signer.address, [8453], 2000);
+  assert.deepEqual(loaded.capabilities().entries, []);
+  assert.throws(() => loaded.resolveVault(ref, "new-deposit"), /execution/i);
+  assert.equal(loaded.resolveVault(ref, "recover").vaultId, descriptor.vaultId);
+});
+
+test("removed or replaced admission cannot revoke authenticated sealed recovery", async () => {
+  const input = body();
+  const sealed = { body: input, signature: await signer.signMessage({ message: registryMessage(input) }) };
+  const empty = await EarnVaultRegistry.load(undefined, undefined, [], 7000);
+  const resolved = await empty.resolveSealedVault(JSON.stringify(sealed), signer.address, ref);
+  assert.deepEqual(resolved.descriptor, descriptor);
+  assert.equal(resolved.policy.executionPolicyId, "base-guarded-test-v1");
+  await assert.rejects(empty.resolveSealedVault(JSON.stringify(sealed), signer.address, { ...ref, descriptorHash: `0x${"ee".repeat(32)}` }), /descriptor/i);
+});
+
+test("observed revision and body cannot roll back across independent runtime instances", async () => {
+  let observedRevision = -1n, observedHash = "";
+  const revisionStore = { observe: async (_signer: string, revision: string, hash: string) => {
+    const next = BigInt(revision);
+    if (next < observedRevision || (next === observedRevision && hash !== observedHash)) return false;
+    observedRevision = next; observedHash = hash; return true;
+  } };
+  const load = async (input: EarnRegistryBodyV1) => EarnVaultRegistry.load(JSON.stringify({ body: input,
+    signature: await signer.signMessage({ message: registryMessage(input) }) }), signer.address, [8453], 2000, "0", { revisionStore, executionPolicies: input.executionPolicies });
+  const current = body(); current.revision = "8";
+  await load(current);
+  await assert.rejects(load(body()), /rollback/i);
+  const conflict = body(); conflict.revision = "8"; conflict.entries[0]!.depositEnabled = false;
+  await assert.rejects(load(conflict), /conflict/i);
+  assert.equal((await load(current)).capabilities().entries.length, 1);
 });

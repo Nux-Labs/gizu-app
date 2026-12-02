@@ -73,11 +73,15 @@ export const earnRegistryBodySchema = z.strictObject({ version: z.literal(1), re
 export type EarnRegistryBodyV1 = z.infer<typeof earnRegistryBodySchema>;
 export const signedEarnRegistrySchema = z.strictObject({ body: earnRegistryBodySchema, signature: z.string().regex(/^0x[0-9a-f]{130}$/) });
 export type SignedEarnRegistryV1 = z.infer<typeof signedEarnRegistrySchema>;
+const asciiCompare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+export function canonicalRegistryBody(body: EarnRegistryBodyV1): EarnRegistryBodyV1 {
+  return { ...body,
+    entries: [...body.entries].sort((a, b) => asciiCompare(a.descriptor.vaultId, b.descriptor.vaultId)),
+    executionPolicies: [...body.executionPolicies].sort((a, b) => asciiCompare(a.executionPolicyId, b.executionPolicyId)),
+  };
+}
 export function registryMessage(body: EarnRegistryBodyV1): string {
-  return `gizu:earn-vault-registry:v1\n${canonicalJson({ ...body,
-    entries: [...body.entries].sort((a, b) => a.descriptor.vaultId.localeCompare(b.descriptor.vaultId, "en")),
-    executionPolicies: [...body.executionPolicies].sort((a, b) => a.executionPolicyId.localeCompare(b.executionPolicyId, "en")),
-  })}`;
+  return `gizu:earn-vault-registry:v1\n${canonicalJson(canonicalRegistryBody(body))}`;
 }
 export function parseEarnVaultCandidates(json: string): VaultCandidateV1[] {
   if (Buffer.byteLength(json) > 262144) throw new Error("Vault candidates too large");
@@ -87,9 +91,15 @@ export function parseEarnVaultCandidates(json: string): VaultCandidateV1[] {
 }
 
 /** Release data is independent of public funding and the legacy two-profile API. */
+export interface EarnRegistryRevisionStore {
+  observe(signer: string, revision: string, bodyHash: string): Promise<boolean>;
+}
+type RegistryRuntime = { executionPolicies?: readonly EarnPolicyTupleV1[]; revisionStore?: EarnRegistryRevisionStore };
 export class EarnVaultRegistry {
-  private constructor(private readonly signed: SignedEarnRegistryV1 | null, private readonly chains: readonly number[], private readonly now: () => number) {}
-  static async load(json?: string, signer?: string, chains: readonly number[] = [], nowMs?: number, minimumRevision = "0"): Promise<EarnVaultRegistry> {
+  private superseded = false;
+  private constructor(private readonly signed: SignedEarnRegistryV1 | null, private readonly chains: readonly number[], private readonly now: () => number,
+    private readonly runtime: RegistryRuntime = {}, private readonly runtimeSigner?: string) {}
+  static async load(json?: string, signer?: string, chains: readonly number[] = [], nowMs?: number, minimumRevision = "0", runtime: RegistryRuntime = {}): Promise<EarnVaultRegistry> {
     revisionSchema.parse(minimumRevision);
     if (!json) return new EarnVaultRegistry(null, chains, () => nowMs ?? Date.now());
     if (Buffer.byteLength(json) > 1048576) throw new Error("Registry too large");
@@ -99,10 +109,26 @@ export class EarnVaultRegistry {
     try { verified = await verifyMessage({ address: signer as `0x${string}`, message: registryMessage(signed.body), signature: signed.signature as `0x${string}` }); } catch { /* fixed public error below */ }
     if (!verified) throw new Error("Invalid registry signature");
     if (BigInt(signed.body.revision) < BigInt(minimumRevision)) throw new Error("Registry revision rollback");
-    return new EarnVaultRegistry(signed, chains, () => nowMs ?? Date.now());
+    if (runtime.revisionStore && !await runtime.revisionStore.observe(signer.toLowerCase(), signed.body.revision, keccak256(stringToHex(canonicalJson(canonicalRegistryBody(signed.body)))))) {
+      throw new Error("Registry revision rollback or conflict");
+    }
+    return new EarnVaultRegistry(signed, [...chains], () => nowMs ?? Date.now(), runtime, signer.toLowerCase());
   }
   private fresh(): boolean {
-    return !!this.signed && this.signed.body.issuedAtMs <= this.now() && this.now() < this.signed.body.validUntilMs;
+    return !this.superseded && !!this.signed && this.signed.body.issuedAtMs <= this.now() && this.now() < this.signed.body.validUntilMs;
+  }
+  async refreshAdmission(): Promise<void> {
+    if (!this.signed || !this.runtime.revisionStore || this.superseded) return;
+    try {
+      const current = await this.runtime.revisionStore.observe(this.runtimeSigner!, this.signed.body.revision,
+        keccak256(stringToHex(canonicalJson(canonicalRegistryBody(this.signed.body)))));
+      if (!current) this.superseded = true;
+    } catch { this.superseded = true; }
+  }
+  private executable(d: VaultDescriptorV1): boolean {
+    const signedPolicy = this.signed?.body.executionPolicies.find((p) => p.executionPolicyId === d.executionPolicyId);
+    return !!signedPolicy && !!this.runtime.executionPolicies?.some((p) => p.executionPolicyId === d.executionPolicyId &&
+      p.chainId === d.chainId && p.family === d.family && signedPolicy.actions.every((action) => p.actions.includes(action)));
   }
   resolveVault(input: VaultRefV1, purpose: "new-deposit" | "withdraw" | "recover"): VaultDescriptorV1 {
     const ref = vaultRefSchema.parse(input);
@@ -112,12 +138,22 @@ export class EarnVaultRegistry {
     if (purpose === "new-deposit") {
       if (!this.fresh()) throw new Error("Registry expired or not yet valid");
       if (!row.depositEnabled || !this.chains.includes(row.descriptor.chainId)) throw new Error("Vault deposit disabled");
+      if (!this.executable(row.descriptor)) throw new Error("Vault execution unavailable");
       if (ref.registryRevision !== this.signed!.body.revision) throw new Error("Stale registry revision");
     }
     return structuredClone(row.descriptor);
   }
+  /** Only authenticated saved snapshots may be used by operation recovery. A
+   * current catalog is never its authority. Role/ownership is checked by native. */
+  async resolveSealedVault(sealedRegistryJson: string, pinnedSigner: string, ref: VaultRefV1) {
+    const historical = await EarnVaultRegistry.load(sealedRegistryJson, pinnedSigner, [], this.now());
+    const descriptor = historical.resolveVault(ref, "recover");
+    if (historical.signed!.body.revision !== ref.registryRevision) throw new Error("Sealed registry revision mismatch");
+    const policy = historical.signed!.body.executionPolicies.find((p) => p.executionPolicyId === descriptor.executionPolicyId)!;
+    return { descriptor, policy: structuredClone(policy) };
+  }
   capabilities() {
-    const entries = this.fresh() ? this.signed!.body.entries.filter((e) => e.depositEnabled && this.chains.includes(e.descriptor.chainId)) : [];
+    const entries = this.fresh() ? this.signed!.body.entries.filter((e) => e.depositEnabled && this.chains.includes(e.descriptor.chainId) && this.executable(e.descriptor)) : [];
     return structuredClone({ earnVaultContractVersion: 3 as const, registry: this.signed, entries,
       executionPolicies: this.fresh() ? this.signed!.body.executionPolicies.filter((p) => entries.some((e) => e.descriptor.executionPolicyId === p.executionPolicyId)) : [],
     });

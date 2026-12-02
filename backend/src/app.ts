@@ -98,6 +98,7 @@ import { createPgPool } from "./adapters/postgres/pg-pool.ts";
 import type { ApiEnv } from "./env.schema.ts";
 import { EarnVaultRegistry } from "./domain/earn-vaults.ts";
 import { registerEarnCapabilitiesRoutes } from "./http/routes/earn-capabilities.routes.ts";
+import { PgEarnRegistryRevisions } from "./adapters/postgres/pg-earn-registry.ts";
 import { HealthController } from "./http/controllers/health.controller.ts";
 import { OpportunitiesController } from "./http/controllers/opportunities.controller.ts";
 import { mapRequestError } from "./http/map-request-error.ts";
@@ -136,11 +137,18 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   app.setSerializerCompiler(serializerCompiler);
 
   registerPrivateHttp(app);
-  const earnVaultRegistry = await EarnVaultRegistry.load(
-    secret.EARN_REGISTRY_MANIFEST_JSON, secret.EARN_REGISTRY_SIGNER_ADDRESS, secret.EARN_CHAIN_IDS,
-  );
-  registerEarnCapabilitiesRoutes(app, earnVaultRegistry);
   const pgPool = createPgPool(secret.DATABASE_URL);
+  let earnVaultRegistry: EarnVaultRegistry;
+  try {
+    earnVaultRegistry = await EarnVaultRegistry.load(
+      secret.EARN_REGISTRY_MANIFEST_JSON, secret.EARN_REGISTRY_SIGNER_ADDRESS, secret.EARN_CHAIN_IDS,
+      undefined, "0", { revisionStore: new PgEarnRegistryRevisions(pgPool), executionPolicies: [] },
+    );
+  } catch {
+    app.log.error({ code: "EARN_V3_ADMISSION_DISABLED" }, "Optional Earn v3 registry unavailable");
+    earnVaultRegistry = await EarnVaultRegistry.load();
+  }
+  registerEarnCapabilitiesRoutes(app, earnVaultRegistry);
   const coordinationStore = new PgOperationCoordination(pgPool);
   const coordination = new OperationCoordinator(
     coordinationStore,
