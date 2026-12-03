@@ -455,9 +455,12 @@ deposit were retained. No financial submission was initiated during diagnosis.
 
 ## December 3 five-percent gas audit
 
-The Arbitrum preverification margin is 5% in both unsigned planning and final
-source sponsorship. Source funding gas-price and priority-fee quotes now include
-5% upward-rounded headroom before review/sponsorship. Final market comparisons
+The preverification margin is 5% on Monad, Base and Arbitrum in both unsigned
+planning and final source sponsorship, and on Base/Robinhood investment
+sponsorship. These paths share the same backend gas-headroom constant rather
+than limiting measured-gas headroom to Arbitrum. Source funding gas-price and
+priority-fee quotes include 5% upward-rounded headroom before review/sponsorship.
+Final market comparisons
 remain enforced: ordinary movement within that quoted buffer fits; movement
 beyond it requires fresh terms. Principal and approved fee limits are never
 silently increased or reduced to make a plan fit.
@@ -492,3 +495,40 @@ warning remains). The linux/amd64 backend image built and passed disposable
 PostgreSQL 18, Anvil, TLS-root and clean-shutdown smoke checks. A fork-argument
 test fixture that relied on Node startup inside a one-second deadline was made
 lightweight and uses the normal fork budget; production timeouts are unchanged.
+
+## December 3 gas-reserve clarification
+
+Headroom is calculated from gas estimates, never from the user's entered deposit
+amount. For a gas-cost estimate of 2, a 5% cost buffer is 0.10, giving a 2.10
+allowance within the entered gross budget; it does not reserve 5% of the deposit.
+Changing only the entered budget must not change the reserve for identical gas
+terms. Actual network/provider charges can be lower than their reviewed maximum;
+unspent allowance is not an application fee.
+
+The fee-rate buffer and measured preverification-gas cushion address different
+quantities: a fee ceiling per gas unit and the gas units needed for exact calldata.
+Their combined token cap is calculated from the complete operation and checked
+against the original gross budget; the final cap is not promised to be exactly
+5% above a preliminary provider estimate. Integer ceilings and qualified native
+call-gas limits also remain part of that calculation. A repeated estimate that
+fits existing gas limits does not pad those limits again.
+
+All Pimlico funding origins (143, 8453, 42161) and investment token-paymaster
+paths (8453, 4663) now use the same 5% measured preverification-gas cushion.
+Ethereum and other guarded native-gas execution paths already use the shared
+native reviewed fee-rate buffer. Avalanche source funding uses an exact
+Biconomy permit quote with a bound provider fee, not a Pimlico preverification
+gas field; the provider quote and its signed fee/debit bounds remain authoritative.
+Existing withdrawal reserves, native approval contracts and saved signatures are
+not reinterpreted.
+
+Regressions reproduce nonconverging gas estimates on each funding origin and
+both investment-paymaster chains, then verify stable exact sponsorship, unchanged
+business calls, identical gas reserves for different entered budgets, and refusal
+when the original budget or Base's reviewed gas cap is exceeded by one atom.
+
+Validation of the cross-chain follow-up: the complete backend suite passed 702
+tests with 14 optional skips; source/test typechecks, the production build,
+formatting and the offline gas-policy diagnostic passed. An independent reviewer
+found no actionable code issues. This follow-up changes backend preparation and
+documentation only; no hosted deployment or funded execution was performed.

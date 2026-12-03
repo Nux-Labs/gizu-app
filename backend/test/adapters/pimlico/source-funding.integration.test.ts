@@ -218,7 +218,7 @@ for (const [chainId, token] of [
     });
     assert.equal(preview.chainId, chainId);
     assert.equal(preview.token.toLowerCase(), token.toLowerCase());
-    assert.equal(preview.feeCap, chainId === 42161 ? "17" : "15");
+    assert.equal(preview.feeCap, "17");
     const gateway = new PimlicoMonadFunding(
       "offline-secret",
       "https://offline-funding.invalid",
@@ -269,7 +269,7 @@ test("full installed SDK unsigned source preparation supports cold 7702 and corr
   assert.equal(result.paymasterDataStatus, "stub");
   assert.equal(result.operation.factory, "0x7702");
   assert.equal(result.operation.factoryData, "0x");
-  assert.equal(result.feeCap, "15");
+  assert.equal(result.feeCap, "17");
   const decoded = decodeFunctionData({
     abi: simpleAbi,
     data: result.operation.callData,
@@ -282,7 +282,7 @@ test("full installed SDK unsigned source preparation supports cold 7702 and corr
   const approval = decodeFunctionData({ abi: erc20Abi, data: calls[0]!.data }),
     transfer = decodeFunctionData({ abi: erc20Abi, data: calls[1]!.data });
   assert.equal(approval.functionName, "approve");
-  assert.deepEqual(approval.args, [tokenPaymaster, 16n]);
+  assert.deepEqual(approval.args, [tokenPaymaster, 18n]);
   assert.equal(transfer.functionName, "transfer");
   assert.deepEqual(transfer.args, [recipient, 100n]);
   assert.ok(mock.estimates >= 2);
@@ -392,8 +392,8 @@ test("Swap estimates exact bounded approval and preserves its SDK nonce lane", a
     data: decoded.args[0][0]!.data,
   });
   assert.equal(approval.functionName, "approve");
-  assert.equal(approval.args[1], 14n);
-  assert.equal(result.feeCapAtoms, "14");
+  assert.equal(approval.args[1], 16n);
+  assert.equal(result.feeCapAtoms, "16");
   assert.ok(mock.estimates >= 2);
   assert.ok(mock.nonceKeys.every((k) => k !== 0n));
   assert.equal(BigInt(op.nonce as string) >> 64n, mock.nonceKeys[0]);
@@ -434,7 +434,7 @@ test("Swap preserves a full-balance principal when buffered gas no longer fits",
     () => 1000000,
   );
   // The original 993 principal + 7 fee fills the 1000 balance. Buffered gas now
-  // needs14; never silently reduce the principal or overdraw that fixed budget.
+  // needs 16; never silently reduce the principal or overdraw that fixed budget.
   await assert.rejects(
     gateway.prepare(owner, recipient, BigInt(vector.principalAtoms)),
     { code: "GAS_BUDGET_EXCEEDED" },
@@ -451,8 +451,8 @@ test("Swap full-balance preparation retains native approval bounds with buffered
     "offline-secret",
     "https://offline-monad.invalid",
     () => 1000000,
-  ).prepare(owner, recipient, 986n);
-  assert.equal(result.feeCapAtoms, "14");
+  ).prepare(owner, recipient, 984n);
+  assert.equal(result.feeCapAtoms, "16");
   const decoded = decodeFunctionData({
     abi: simpleAbi,
     data: result.userOperation.callData as `0x${string}`,
@@ -470,23 +470,23 @@ test("Swap full-balance preparation retains native approval bounds with buffered
   });
   assert.equal(approval.functionName, "approve");
   assert.equal(transfer.functionName, "transfer");
-  assert.equal(approval.args[1], 14n);
-  assert.equal(transfer.args[1], 986n);
-  assert.equal(986n + BigInt(result.feeCapAtoms), 1000n);
+  assert.equal(approval.args[1], 16n);
+  assert.equal(transfer.args[1], 984n);
+  assert.equal(984n + BigInt(result.feeCapAtoms), 1000n);
   assert.ok(
     mock.methods.every((m) => !m.includes("send") && !m.includes("sign")),
   );
 });
 
 test("Swap retains an existing allowance covering the protocol cap without a ceiling approval", async (t) => {
-  const mock = rpcMock(false, 7n, "none", 14n);
+  const mock = rpcMock(false, 7n, "none", 16n);
   t.mock.method(globalThis, "fetch", mock.fetcher);
   const result = await new PimlicoMonadFunding(
     "offline-secret",
     "https://offline-monad.invalid",
     () => 1000000,
-  ).prepare(owner, recipient, 986n);
-  assert.equal(result.feeCapAtoms, "14");
+  ).prepare(owner, recipient, 984n);
+  assert.equal(result.feeCapAtoms, "16");
   const decoded = decodeFunctionData({
     abi: simpleAbi,
     data: result.userOperation.callData as `0x${string}`,
@@ -496,105 +496,94 @@ test("Swap retains an existing allowance covering the protocol cap without a cei
     throw Error("Existing allowance needs only the exact transfer");
   const transfer = decodeFunctionData({ abi: erc20Abi, data: decoded.args[2] });
   assert.equal(transfer.functionName, "transfer");
-  assert.equal(transfer.args[1], 986n);
+  assert.equal(transfer.args[1], 984n);
 });
 
-test("Arbitrum funding reserves bounded L1-data gas headroom instead of chasing small fresh estimates", async (t) => {
-  const mock = rpcMock(false, 0n, "preverification", 0n, 42161);
-  t.mock.method(globalThis, "fetch", mock.fetcher);
-  const result = await new MonadFundingPlanner(
-    "offline-secret",
-    "https://offline-arbitrum.invalid",
-    () => 1000000,
-    42161,
-  ).prepare({ owner, recipient, amount: "100", budget: "1000" });
-  assert.equal(result.operation.preVerificationGas, "0x6b");
-  assert.equal(result.feeCap, "225");
-  assert.ok(BigInt(result.amount) + BigInt(result.feeCap) <= 1000n);
-  assert.ok(
-    mock.methods.every(
-      (method) => !method.includes("send") && !method.includes("sign"),
-    ),
-  );
-});
-
-test("Arbitrum five-percent gas reserve honors the exact source budget boundary", async (t) => {
-  for (const budget of ["324", "325"]) {
-    const mock = rpcMock(false, 0n, "preverification", 0n, 42161);
-    t.mock.method(globalThis, "fetch", mock.fetcher);
-    const planner = new MonadFundingPlanner(
-      "offline-secret",
-      "https://offline-arbitrum.invalid",
-      () => 1000000,
-      42161,
-    );
-    if (budget === "324") {
-      await assert.rejects(
-        planner.prepare({ owner, recipient, amount: "100", budget }),
-        { code: "GAS_BUDGET_EXCEEDED" },
-      );
-    } else {
-      const result = await planner.prepare({
-        owner,
-        recipient,
-        amount: "100",
-        budget,
-      });
-      assert.equal(result.amount, "100");
+for (const chainId of [143, 8453, 42161] as const) {
+  test(`source ${chainId} covers small fresh gas changes without tying its reserve to the entered budget`, async (t) => {
+    for (const budget of ["325", "1000"]) {
+      const mock = rpcMock(false, 0n, "preverification", 0n, chainId);
+      t.mock.method(globalThis, "fetch", mock.fetcher);
+      const result = await new MonadFundingPlanner(
+        "offline-secret",
+        "https://offline-funding.invalid",
+        () => 1000000,
+        chainId,
+      ).prepare({ owner, recipient, amount: "100", budget });
+      assert.equal(result.operation.preVerificationGas, "0x6b");
       assert.equal(result.feeCap, "225");
-      assert.equal(result.remainingBudget, "0");
+      assert.equal(result.amount, "100");
+      assert.equal(result.remainingBudget, budget === "325" ? "0" : "675");
+      assert.ok(
+        mock.methods.every(
+          (method) => !method.includes("send") && !method.includes("sign"),
+        ),
+      );
     }
-    assert.ok(
-      mock.methods.every(
-        (method) => !method.includes("send") && !method.includes("sign"),
-      ),
-    );
-  }
-});
+  });
 
-for (const finalPrice of [105n, 106n]) {
-  test(`source funding ${finalPrice === 105n ? "covers" : "rejects"} a gas price at ${finalPrice}% of its original quote`, async (t) => {
-    const mock = rpcMock(false, 0n, "none", 0n, 143, [100n, finalPrice]);
+  test(`source ${chainId} rejects gas headroom one atom above the entered budget`, async (t) => {
+    const mock = rpcMock(false, 0n, "preverification", 0n, chainId);
     t.mock.method(globalThis, "fetch", mock.fetcher);
-    const request = new MonadFundingPlanner(
-      "offline-secret",
-      "https://offline-monad.invalid",
-      () => 1000000,
-    ).prepare({ owner, recipient, amount: "100", budget: "1000" });
-    if (finalPrice === 105n) {
-      const result = await request;
-      assert.equal(result.operation.maxFeePerGas, "0x69");
-      assert.ok(BigInt(result.amount) + BigInt(result.feeCap) <= 1000n);
-    } else {
-      await assert.rejects(request, { code: "GAS_STATE_CHANGED" });
-    }
-    assert.ok(
-      mock.methods.every(
-        (method) => !method.includes("send") && !method.includes("sign"),
-      ),
+    await assert.rejects(
+      new MonadFundingPlanner(
+        "offline-secret",
+        "https://offline-funding.invalid",
+        () => 1000000,
+        chainId,
+      ).prepare({ owner, recipient, amount: "100", budget: "324" }),
+      { code: "GAS_BUDGET_EXCEEDED" },
     );
   });
-  test(`final source sponsorship ${finalPrice === 105n ? "covers" : "rejects"} a gas price at ${finalPrice}% of its original quote`, async (t) => {
-    const mock = rpcMock(false, 0n, "none", 0n, 143, [100n, finalPrice]);
-    t.mock.method(globalThis, "fetch", mock.fetcher);
-    const request = new PimlicoMonadFunding(
-      "offline-secret",
-      "https://offline-monad.invalid",
-      () => 1000000,
-    ).prepare(owner, recipient, 100n);
-    if (finalPrice === 105n) {
-      const result = await request;
-      assert.equal(result.userOperation.maxFeePerGas, "0x69");
-      assert.ok(100n + BigInt(result.feeCapAtoms) <= 1000n);
-    } else {
-      await assert.rejects(request, { code: "GAS_STATE_CHANGED" });
-    }
-    assert.ok(
-      mock.methods.every(
-        (method) => !method.includes("send") && !method.includes("sign"),
-      ),
-    );
-  });
+}
+
+for (const chainId of [143, 8453, 42161] as const) {
+  for (const finalPrice of [105n, 106n]) {
+    test(`source ${chainId} funding ${finalPrice === 105n ? "covers" : "rejects"} a gas price at ${finalPrice}% of its original quote`, async (t) => {
+      const mock = rpcMock(false, 0n, "none", 0n, chainId, [100n, finalPrice]);
+      t.mock.method(globalThis, "fetch", mock.fetcher);
+      const request = new MonadFundingPlanner(
+        "offline-secret",
+        "https://offline-monad.invalid",
+        () => 1000000,
+        chainId,
+      ).prepare({ owner, recipient, amount: "100", budget: "1000" });
+      if (finalPrice === 105n) {
+        const result = await request;
+        assert.equal(result.operation.maxFeePerGas, "0x69");
+        assert.ok(BigInt(result.amount) + BigInt(result.feeCap) <= 1000n);
+      } else {
+        await assert.rejects(request, { code: "GAS_STATE_CHANGED" });
+      }
+      assert.ok(
+        mock.methods.every(
+          (method) => !method.includes("send") && !method.includes("sign"),
+        ),
+      );
+    });
+    test(`final source ${chainId} sponsorship ${finalPrice === 105n ? "covers" : "rejects"} a gas price at ${finalPrice}% of its original quote`, async (t) => {
+      const mock = rpcMock(false, 0n, "none", 0n, chainId, [100n, finalPrice]);
+      t.mock.method(globalThis, "fetch", mock.fetcher);
+      const request = new PimlicoMonadFunding(
+        "offline-secret",
+        "https://offline-monad.invalid",
+        () => 1000000,
+        chainId,
+      ).prepare(owner, recipient, 100n);
+      if (finalPrice === 105n) {
+        const result = await request;
+        assert.equal(result.userOperation.maxFeePerGas, "0x69");
+        assert.ok(100n + BigInt(result.feeCapAtoms) <= 1000n);
+      } else {
+        await assert.rejects(request, { code: "GAS_STATE_CHANGED" });
+      }
+      assert.ok(
+        mock.methods.every(
+          (method) => !method.includes("send") && !method.includes("sign"),
+        ),
+      );
+    });
+  }
 }
 
 for (const finalPriority of [21n, 22n]) {
@@ -639,28 +628,30 @@ for (const finalPriority of [21n, 22n]) {
   }
 }
 
-test("final Arbitrum sponsorship stabilizes L1-data gas inside the unchanged balance", async (t) => {
-  for (const amount of [776n, 780n]) {
-    const mock = rpcMock(false, 0n, "preverification", 0n, 42161);
-    t.mock.method(globalThis, "fetch", mock.fetcher);
-    const request = new PimlicoMonadFunding(
-      "offline-secret",
-      "https://offline-arbitrum.invalid",
-      () => 1000000,
-      42161,
-    ).prepare(owner, recipient, amount);
-    if (amount === 776n) {
-      const result = await request;
-      assert.equal(result.userOperation.preVerificationGas, "0x6b");
-      assert.equal(result.feeCapAtoms, "224");
-      assert.equal(amount + BigInt(result.feeCapAtoms), 1000n);
-    } else {
-      await assert.rejects(request, { code: "GAS_BUDGET_EXCEEDED" });
+for (const chainId of [143, 8453, 42161] as const) {
+  test(`final source ${chainId} sponsorship stabilizes gas inside the unchanged balance`, async (t) => {
+    for (const amount of [776n, 780n]) {
+      const mock = rpcMock(false, 0n, "preverification", 0n, chainId);
+      t.mock.method(globalThis, "fetch", mock.fetcher);
+      const request = new PimlicoMonadFunding(
+        "offline-secret",
+        "https://offline-funding.invalid",
+        () => 1000000,
+        chainId,
+      ).prepare(owner, recipient, amount);
+      if (amount === 776n) {
+        const result = await request;
+        assert.equal(result.userOperation.preVerificationGas, "0x6b");
+        assert.equal(result.feeCapAtoms, "224");
+        assert.equal(amount + BigInt(result.feeCapAtoms), 1000n);
+      } else {
+        await assert.rejects(request, { code: "GAS_BUDGET_EXCEEDED" });
+      }
+      assert.ok(
+        mock.methods.every(
+          (method) => !method.includes("send") && !method.includes("sign"),
+        ),
+      );
     }
-    assert.ok(
-      mock.methods.every(
-        (method) => !method.includes("send") && !method.includes("sign"),
-      ),
-    );
-  }
-});
+  });
+}

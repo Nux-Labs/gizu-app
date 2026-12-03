@@ -18,6 +18,7 @@ import {
 import {
   fundingFeeCap,
   fundingGasPrices,
+  GAS_HEADROOM_BPS,
   assertPaymasterValidity,
 } from "../evm/gas-policy.ts";
 import { estimateWithFreshPaymaster } from "../evm/token-paymaster.ts";
@@ -237,7 +238,7 @@ export class PimlicoMonadFunding {
                 context: { token: token },
               }),
             {
-              preVerificationGasMarginBps: sourceChainId === 42161 ? 500n : 0n,
+              preVerificationGasMarginBps: GAS_HEADROOM_BPS,
             },
           ),
         "swap",

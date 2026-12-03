@@ -24,6 +24,7 @@ import { ROBINHOOD_PROFILE, robinhoodChain } from "./robinhood-vault.ts";
 import type { ExactCall } from "./vault.ts";
 import {
   gasFields,
+  GAS_HEADROOM_BPS,
   erc20PaymasterCap,
   assertPaymasterValidity,
   uint256,
@@ -275,6 +276,7 @@ async function createInvestmentPaymaster(
               entryPointAddress: entryPoint08Address,
               context: { token: token },
             }),
+          { preVerificationGasMarginBps: GAS_HEADROOM_BPS },
         );
       },
     });

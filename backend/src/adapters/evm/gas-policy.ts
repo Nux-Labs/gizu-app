@@ -1,6 +1,8 @@
 /** Integer EVM fee arithmetic. Rounding is a policy decision, never implicit. */
 export type Rounding = "floor" | "ceil";
 export const UINT256_MAX = (1n << 256n) - 1n;
+/** Gas estimates, never principal or the entered budget, are the basis of this margin. */
+export const GAS_HEADROOM_BPS = 500n;
 export function uint256(value: unknown, positive = false): bigint {
   if (
     typeof value !== "bigint" ||
@@ -129,8 +131,13 @@ export function fundingGasPrices(quoted: {
   const priority = uint256(quoted.maxPriorityFeePerGas);
   if (priority > maximum) throw new Error("Invalid funding gas prices");
   return {
-    maxFeePerGas: mulDiv(maximum, 105n, 100n, "ceil"),
-    maxPriorityFeePerGas: mulDiv(priority, 105n, 100n, "ceil"),
+    maxFeePerGas: mulDiv(maximum, 10000n + GAS_HEADROOM_BPS, 10000n, "ceil"),
+    maxPriorityFeePerGas: mulDiv(
+      priority,
+      10000n + GAS_HEADROOM_BPS,
+      10000n,
+      "ceil",
+    ),
   };
 }
 

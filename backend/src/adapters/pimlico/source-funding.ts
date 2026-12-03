@@ -33,6 +33,7 @@ import {
 import {
   gasFields,
   fundingGasPrices,
+  GAS_HEADROOM_BPS,
   fundingFeeCap,
   fundingApproval,
   fundingApprovalUpperBound,
@@ -386,10 +387,10 @@ export class MonadFundingPlanner {
                 entryPointAddress: entryPoint08Address,
                 context: { token },
               }),
-            // Arbitrum's L1-data estimate can rise slightly at each refresh. Reserve
-            // 5% before refreshing sponsorship, then estimate the exact new data.
-            // The outer approval and source-budget checks still bind the full cap.
-            { preVerificationGasMarginBps: chainId === 42161 ? 500n : 0n },
+            // All source chains allow the same measured gas headroom. Refresh
+            // sponsorship for those limits and estimate its exact bytes again.
+            // The outer approval and entered-budget checks still bind the full cap.
+            { preVerificationGasMarginBps: GAS_HEADROOM_BPS },
           );
         },
         "earn",

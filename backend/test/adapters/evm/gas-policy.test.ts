@@ -6,6 +6,8 @@ import {
   erc20PaymasterCap,
   feeEnvelope,
   fundingFeeCap,
+  fundingGasPrices,
+  nativeGasCost,
   fundingApproval,
   fundingApprovalUpperBound,
 } from "../../../src/adapters/evm/gas-policy.ts";
@@ -308,4 +310,29 @@ test("preverification headroom still rejects persistent estimates above the rese
     ),
     { code: "GAS_APPROVAL_UNSTABLE" },
   );
+});
+
+test("five-percent fee headroom is proportional to estimated gas, with no second reserve on recheck", async () => {
+  const prices = fundingGasPrices({
+    maxFeePerGas: 20n,
+    maxPriorityFeePerGas: 0n,
+  });
+  assert.equal(nativeGasCost(100000n, prices.maxFeePerGas), 2100000n);
+  const initial = { ...op, preVerificationGas: 105n };
+  const result = await estimateWithFreshPaymaster(
+    initial,
+    async () => ({
+      callGasLimit: 1n,
+      preVerificationGas: 105n,
+      verificationGasLimit: 1n,
+    }),
+    async () => ({
+      paymaster,
+      paymasterData: op.paymasterData,
+      paymasterPostOpGasLimit: 1n,
+      paymasterVerificationGasLimit: 1n,
+    }),
+    { preVerificationGasMarginBps: 500n },
+  );
+  assert.equal(result.preVerificationGas, 105n);
 });

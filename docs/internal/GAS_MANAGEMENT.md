@@ -13,6 +13,15 @@ before the downstream action. Quotes and final preparation must still fit the
 reviewed caps. More sources can require more delegation/UserOperation signatures,
 but do not multiply downstream investments or reroll saved recipients.
 
+The 5% gas headroom is based on calculated gas, not a percentage of the entered
+amount. Monad, Base and Arbitrum funding and Base/Robinhood investment paymasters
+apply the same measured preverification-gas cushion. Source fee-rate quotes also
+include their gas-price buffer. Each final fee cap is recomputed from exact gas
+limits, fee rates and signed token-conversion terms; repeated checks do not pad
+an already sufficient gas limit again. The complete cap stays within the original
+gross budget. Native call ceilings and withdrawal reserves remain separately
+accounted, and Avalanche permit funding retains its exact provider fee contract.
+
 Public RPC/token support and executable Aurora quotes are recorded in the
 [feasibility evidence](funding-expansion-public-checks.json).
 Actual charged gas, rollup overhead, refunds and interrupted funded recovery
