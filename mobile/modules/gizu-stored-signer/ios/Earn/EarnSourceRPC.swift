@@ -68,6 +68,21 @@ internal struct EarnSourceRPC {
       baseFeeWei:earnQuantityValue(value:rpcText(header,"baseFeePerGas")),tokenCodeHash:tokenHash,paymasterCodeHash:pm,
       implementationCodeHash:impl,entryPointCodeHash:ep,vaultCodeHash:"0x" + zero,routerCodeHash:"0x" + zero)
   }
+  /// Provider/delegation work may outlive the signing freshness window. Refresh observations
+  /// while retaining the source authority and operation lane selected before that work.
+  func preparationState(initial: NativeSponsoredState, owner: String, recipient: String) async throws -> NativeSponsoredState {
+    let fresh = try await state(owner:owner,recipient:recipient)
+    try require(fresh.chainId == initial.chainId && fresh.owner.lowercased() == initial.owner.lowercased() &&
+      fresh.entryPointNonce == initial.entryPointNonce && fresh.transactionNonce == initial.transactionNonce &&
+      fresh.latestTransactionNonce == initial.latestTransactionNonce && fresh.tokenDecimals == initial.tokenDecimals)
+    let previous = [initial.senderCode,initial.recipientCode,initial.vaultAsset,initial.tokenCodeHash,
+      initial.paymasterCodeHash,initial.implementationCodeHash,initial.entryPointCodeHash,initial.vaultCodeHash,initial.routerCodeHash]
+    let current = [fresh.senderCode,fresh.recipientCode,fresh.vaultAsset,fresh.tokenCodeHash,
+      fresh.paymasterCodeHash,fresh.implementationCodeHash,fresh.entryPointCodeHash,fresh.vaultCodeHash,fresh.routerCodeHash]
+    try require(previous.map { $0.lowercased() } == current.map { $0.lowercased() })
+    return fresh
+  }
+
   func permitState(owner: String, prepared: [String:Any]) async throws -> [String:Any] {
     try require(chain == 43114)
     let header = try await head(), hash = try EarnValues.hash(rpcText(header,"hash")), pin = try EarnValues.pinned(hash)

@@ -32,6 +32,7 @@ import {
 } from "./funding-chains.ts";
 import {
   gasFields,
+  fundingGasPrices,
   fundingFeeCap,
   fundingApproval,
   fundingApprovalUpperBound,
@@ -328,6 +329,7 @@ export class MonadFundingPlanner {
         !same(quotes[0]?.token, token)
       )
         throw new Error("Unsupported source sponsorship");
+      const bufferedFees = fundingGasPrices(fees.standard);
       const bundler = createSmartAccountClient({
         account,
         client,
@@ -338,7 +340,7 @@ export class MonadFundingPlanner {
           getPaymasterData: pimlico.getPaymasterStubData,
         },
         userOperation: {
-          estimateFeesPerGas: async () => fees.standard,
+          estimateFeesPerGas: async () => bufferedFees,
           prepareUserOperation: prepareUserOperationForErc20Paymaster(pimlico),
         },
       });
@@ -385,9 +387,9 @@ export class MonadFundingPlanner {
                 context: { token },
               }),
             // Arbitrum's L1-data estimate can rise slightly at each refresh. Reserve
-            // 1% before refreshing sponsorship, then estimate the exact new data.
+            // 5% before refreshing sponsorship, then estimate the exact new data.
             // The outer approval and source-budget checks still bind the full cap.
-            { preVerificationGasMarginBps: chainId === 42161 ? 100n : 0n },
+            { preVerificationGasMarginBps: chainId === 42161 ? 500n : 0n },
           );
         },
         "earn",

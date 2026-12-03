@@ -436,11 +436,11 @@ automatically retried.
 The approved read-only hosted probes succeeded with varying
 Arbitrum preverification gas. A local installed-SDK reproduction demonstrated
 that small successive increases can exhaust the four sponsorship/estimate
-passes. Unsigned Arbitrum funding plans now reserve 1% preverification-gas
+passes. Unsigned Arbitrum funding plans now reserve 5% preverification-gas
 headroom when an estimate rises, refresh sponsorship for those limits, then
 estimate that exact sponsored operation again. The existing source budget and
-final approval bounds still apply. Other chains and final-data preparation paths
-keep their existing margins. Regression tests reject persistent growth and
+final approval bounds still apply. The follow-up audit below extends the reserve
+to final Arbitrum sponsorship and source gas-price quotes. Regression tests reject persistent growth and
 headroom that would exceed the original source budget.
 
 The backend production build, source/test typechecks and complete backend suite
@@ -452,3 +452,43 @@ Android Debug and Release signer suites each passed 716 tests. The standalone
 APK passed signing/alignment checks and was installed in place on the same
 Galaxy S23 installation; no startup errors were observed. The saved wallet and
 deposit were retained. No financial submission was initiated during diagnosis.
+
+## December 3 five-percent gas audit
+
+The Arbitrum preverification margin is 5% in both unsigned planning and final
+source sponsorship. Source funding gas-price and priority-fee quotes now include
+5% upward-rounded headroom before review/sponsorship. Final market comparisons
+remain enforced: ordinary movement within that quoted buffer fits; movement
+beyond it requires fresh terms. Principal and approved fee limits are never
+silently increased or reduced to make a plan fit.
+
+The audit also found unbuffered reviewed gas budgets in guarded EOA vault flows.
+Android and iOS now include 5% fee-rate headroom when creating those budgets, with
+matching bootstrap coverage. iOS unsigned transaction pricing is bounded by the
+remaining approved budget and the fresh base-fee/priority-fee floor, so it can use
+that already-approved headroom without adding another margin past the ceiling.
+Previously signed maximum costs remain committed. Qualified call-gas ceilings,
+withdrawal reserves and the empty release-policy inventory are unchanged.
+
+Android reloads public state after quote binding and final sponsorship; iOS
+reloads source state immediately before unsigned stub preparation. Slow successful
+provider responses therefore do not reuse an observation older than the native
+15-second signing window. Identity, nonces, code authority, admission and current
+funds remain validated; already-signed replay bytes are preserved.
+
+Regression coverage includes 4% drift, the exact 5% boundary, fresh sponsorship
+above that boundary, persistent nonconvergence, source budget exhaustion, gas
+price and priority-only movement, finalized approval commitments and delayed
+provider responses with changed nonce/code rejection. Hosted behavior still
+requires backend release; native changes require rebuilt clients. No funded
+transactions or physical iOS checks were performed for this audit.
+
+Validation of the five-percent audit patch: backend source/test typechecks and
+production build passed; the complete backend suite passed 684 tests with 14
+optional skips. Android Debug and Release each passed 722 tests and standalone
+release compilation. Nine focused Swift regressions passed, and all 79 production
+Swift sources passed iPhone SDK typechecking (the existing MainActor conversion
+warning remains). The linux/amd64 backend image built and passed disposable
+PostgreSQL 18, Anvil, TLS-root and clean-shutdown smoke checks. A fork-argument
+test fixture that relied on Node startup inside a one-second deadline was made
+lightweight and uses the normal fork budget; production timeouts are unchanged.

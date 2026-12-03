@@ -434,7 +434,7 @@ internal class EarnSponsoredEngine(
     check(journal.public(op)["canResume"] == true)
     reservations?.assertActive(id)
     if (p.getInt("chainId") == 43114) return preparePermit(op, p)
-    val state = stateReader(p)
+    var state = stateReader(p)
     requireRequestedWithdrawalAdmission(journal.all(), op, journal.walletId, journal.generation)
     requireWithdrawalReturnSource(
       journal.all(),
@@ -458,6 +458,29 @@ internal class EarnSponsoredEngine(
         .also { displayed = it }
     }
     requireSponsoredFunds(p, state)
+    val initialAuthority = sponsoredStateBinding(state)
+    suspend fun reloadPreparationState(): NativeSponsoredState {
+      val fresh = stateReader(p)
+      val binding = sponsoredStateBinding(fresh)
+      // Fee/block observations may advance while providers answer. Saved nonce and account
+      // authority cannot change within the same preparation, including before delegation review.
+      for (field in initialAuthority.keys()) {
+        if (field !in setOf("tokenBalanceAtoms", "shares"))
+          check(initialAuthority.get(field).toString() == binding.get(field).toString()) {
+            "Sponsored preparation native authority changed"
+          }
+      }
+      requireSponsoredFunds(p, fresh)
+      requireRequestedWithdrawalAdmission(journal.all(), op, journal.walletId, journal.generation)
+      requireWithdrawalReturnSource(
+        journal.all(),
+        op,
+        journal.walletId,
+        fresh.shares,
+        journal.generation,
+      )
+      return fresh
+    }
     check(!op.optBoolean("cancelled"))
     if (state.senderCode == "0x" && !op.has("authorization")) {
       // Confirm configured infrastructure and native route binding before creating durable 7702
@@ -467,6 +490,7 @@ internal class EarnSponsoredEngine(
         (0 until supported.length()).any { supported.getString(it).equals(EARN_ENTRY_POINT, true) }
       )
       preparedQuote = quoteReader(p)
+      state = reloadPreparationState()
       delegation?.invalidate()
       delegation?.close()
       delegation =
@@ -489,6 +513,7 @@ internal class EarnSponsoredEngine(
     if (authorization != null) unsigned.put("eip7702Auth", rpcEarnAuthorization(authorization))
     val routeProof = quoteReader(p)
     val quote = routeProof?.binding
+    state = reloadPreparationState()
     // Validate public calldata and its authenticated route before sending native auth to a
     // provider.
     val forValidation = JSONObject(unsigned.toString())
@@ -500,6 +525,7 @@ internal class EarnSponsoredEngine(
       }
     }
     finalizeEarnPaymaster(bundler, unsigned, state.chainId, p.getString("token"))
+    state = reloadPreparationState()
     signer?.close()
     signer =
       store.load().use { record ->

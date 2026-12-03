@@ -7,11 +7,13 @@ import { withPinnedFork } from "../../../src/adapters/earn/fork-simulation.ts";
 
 test("spawned forks leave RPC capacity for live nonce reads instead of requesting 1000CU/s each", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "gizu-fork-budget-"));
-  const executable = join(scratch, "record-anvil.mjs");
-  const recorded = join(scratch, "arguments.json");
+  const executable = join(scratch, "record-anvil.sh");
+  const recorded = join(scratch, "arguments.bin");
   await writeFile(
     executable,
-    `#!/usr/bin/env node\nimport {writeFileSync} from 'node:fs';\nwriteFileSync(${JSON.stringify(recorded)},JSON.stringify(process.argv.slice(2)));\n`,
+    // Record argv without a second JS runtime. This test checks spawn arguments,
+    // not startup latency, so it uses the normal production timeout below.
+    `#!/bin/sh\nprintf '%s\\0' "$@" > '${recorded.replaceAll("'", "'\\''")}'\n`,
     { mode: 0o700 },
   );
   try {
@@ -28,14 +30,13 @@ test("spawned forks leave RPC capacity for live nonce reads instead of requestin
             gasUsed: 1n,
             gasLimit: 2n,
           },
-          timeoutMs: 1000,
         },
         async () => {
           throw new Error("Recorder cannot simulate or submit");
         },
       ),
     );
-    const args = JSON.parse(await readFile(recorded, "utf8")) as string[];
+    const args = (await readFile(recorded, "utf8")).split("\0").slice(0, -1);
     assert.equal(args[args.indexOf("--compute-units-per-second") + 1], "150");
     assert.equal(args[args.indexOf("--host") + 1], "127.0.0.1");
     assert.equal(args[args.indexOf("--accounts") + 1], "0");

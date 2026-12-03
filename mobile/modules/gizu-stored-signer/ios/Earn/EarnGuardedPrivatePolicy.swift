@@ -111,7 +111,7 @@ import Foundation
         let balance = try await EarnSourceRPC(chain:8453,rpc:reader.rpc).state(owner:owner,recipient:owner,reviewed:state)
         try require(try EarnValues.atLeast(balance.tokenBalanceAtoms,runtime.token == base.gasToken ? base.maximumFeeAtoms : cap))
       } else {
-        cap = try earnAmountProduct(left:limits,right:rate)
+        cap = try EarnGuardedFees.reviewedBudget(gasUnits:limits,rate:rate)
         try require(try EarnValues.atLeast(state.nativeBalanceWei,cap))
       }
     }
@@ -269,7 +269,7 @@ import Foundation
         let suggested = try earnQuantityValue(value: await reader.rpc.text("eth_gasPrice",[]))
         let rate = try EarnValues.atLeast(suggested,base) ? suggested : base
         let gasUnits = try earnAmountSum(values:[String(gas.vaultGas),String(gas.approvalGas),gas.zeroReset ? String(gas.approvalGas) : "0"])
-        maximum = try earnAmountProduct(left:gasUnits,right:rate)
+        maximum = try EarnGuardedFees.reviewedBudget(gasUnits:gasUnits,rate:rate)
         try require(try EarnValues.atLeast(earnAmountSum(values:[state.nativeBalanceWei,gasMinimum]),earnAmountSum(values:[maximum,reserveAtoms])))
       }
       if sublegs.isEmpty {
