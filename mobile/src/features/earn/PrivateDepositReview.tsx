@@ -6,6 +6,10 @@ import { formatUsdc, formatMon } from "@/domain/wallet/amounts";
 type Props = {
   walletId: string;
   budget: string | null;
+  funding?: {
+    load(walletId: string): Promise<unknown>;
+    advance(walletId: string, budget: string, id: string, slot: number): Promise<unknown>;
+  };
   review: (walletId: string, budget: string) => Promise<unknown>;
 };
 
@@ -48,21 +52,103 @@ export function privateDepositReviewText(value: unknown) {
   }
 }
 
-export function PrivateDepositReview({ walletId, budget, review }: Props) {
+const legLabels = {
+  unsigned: "Awaiting approval",
+  submissionUnknown: "Submission unconfirmed",
+  pending: "Awaiting settlement",
+  confirmed: "Confirmed",
+};
+type SavedFunding = {
+  id: string;
+  budget: string;
+  slot: number;
+  hold: keyof typeof legLabels;
+  invest: keyof typeof legLabels;
+};
+function parseFunding(value: unknown): SavedFunding | null {
+  if (value === null) return null;
+  const row = value as SavedFunding;
+  if (
+    !row ||
+    typeof row.id !== "string" ||
+    !/^private_[a-zA-Z0-9-]+$/.test(row.id) ||
+    ![0, 1, 2].includes(row.slot) ||
+    !Object.hasOwn(legLabels, row.hold) ||
+    !Object.hasOwn(legLabels, row.invest)
+  ) {
+    throw Error("Invalid saved funding");
+  }
+  formatUsdc(row.budget);
+  return row;
+}
+
+export function PrivateDepositReview({ walletId, budget, review, funding }: Props) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [saved, setSaved] = useState<SavedFunding | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [ready, setReady] = useState(false);
   const [expires, setExpires] = useState(0);
+  const [reviewedBudget, setReviewedBudget] = useState<string | null>(null);
+  async function advance() {
+    if (!funding || busy || !loaded) return;
+    const input = saved?.budget ?? budget;
+    if (!input || (!saved && (!ready || reviewedBudget !== budget || expires <= Date.now())))
+      return;
+    setBusy(true);
+    setMessage("");
+    setReady(false);
+    setExpires(0);
+    try {
+      setSaved(
+        parseFunding(await funding.advance(walletId, input, saved?.id ?? "", saved?.slot ?? 0)),
+      );
+    } catch {
+      setMessage("Funding stopped. Check the saved payout before continuing.");
+      try {
+        setSaved(parseFunding(await funding.load(walletId)));
+      } catch {
+        setLoaded(false);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    let live = true;
+    if (funding && walletId)
+      void funding
+        .load(walletId)
+        .then(parseFunding)
+        .then((row) => {
+          if (live) {
+            setSaved(row);
+            setLoaded(true);
+          }
+        })
+        .catch(() => {
+          if (live) setMessage("Could not read saved funding. Reopen Earn to retry.");
+        });
+    return () => {
+      live = false;
+    };
+  }, [funding, walletId]);
   useEffect(() => {
     if (!expires) return;
     const timer = setTimeout(
-      () => setMessage("This estimate expired. Refresh the review."),
+      () => {
+        setReady(false);
+        setMessage("This estimate expired. Refresh the review.");
+      },
       Math.max(0, expires - Date.now()),
     );
     return () => clearTimeout(timer);
   }, [expires]);
   async function refresh() {
     if (!budget || busy) return;
+    setReviewedBudget(budget);
     setBusy(true);
+    setReady(false);
     setMessage("");
     setExpires(0);
     try {
@@ -73,6 +159,7 @@ export function PrivateDepositReview({ walletId, budget, review }: Props) {
           ? "This estimate expired. Refresh the review."
           : privateDepositReviewText(result),
       );
+      setReady((result as { status?: string }).status === "ready" && expiry > Date.now());
       setExpires(expiry);
     } catch {
       setMessage("Could not verify the private funding estimate. Try again.");
@@ -82,13 +169,33 @@ export function PrivateDepositReview({ walletId, budget, review }: Props) {
   }
   return (
     <>
-      <Button
-        label="Review private USDC funding"
-        disabled={busy || !walletId || !budget}
-        loading={busy}
-        onPress={() => void refresh()}
-      />
-      {!!message && <Typography accessibilityRole="alert">{message}</Typography>}
+      {!saved && (
+        <Button
+          label="Review private USDC funding"
+          disabled={busy || !walletId || !budget}
+          loading={busy}
+          onPress={() => void refresh()}
+        />
+      )}
+      {saved && (
+        <Typography>{`Funding ${formatUsdc(saved.budget)} USDC. Hold payout: ${legLabels[saved.hold]}. Investment payout: ${legLabels[saved.invest]}.`}</Typography>
+      )}
+      {funding && loaded && ((ready && reviewedBudget === budget) || (saved && saved.slot < 2)) && (
+        <Button
+          label={
+            saved && saved[saved.slot === 0 ? "hold" : "invest"] !== "unsigned"
+              ? "Resume saved payout"
+              : saved?.slot === 1
+                ? "Review and approve investment payout"
+                : "Review and approve hold payout"
+          }
+          disabled={busy}
+          onPress={() => void advance()}
+        />
+      )}
+      {!!message && (saved || reviewedBudget === budget) && (
+        <Typography accessibilityRole="alert">{message}</Typography>
+      )}
     </>
   );
 }

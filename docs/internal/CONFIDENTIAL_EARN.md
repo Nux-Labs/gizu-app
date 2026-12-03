@@ -251,8 +251,16 @@ deposit assuming the investment wallet receives the quoted USDC and has gas
 supplied separately. A disposable Ethereum fork measures deposit gas and the
 withdrawal reserve. The review expires and creates no payout or wallet allocation.
 
+After a successful review, the original iPhone can fund the two wallets in that
+cycle. Each payout gets its own fresh executable quote and passkey confirmation.
+The encrypted Earn journal retains the signed intent before submission. Reopening
+the review shows the saved amounts and progress. A retry uses the same signed
+intent, and the investment payout becomes available after the hold payout has a
+verified finalized Ethereum receipt. Funding ends with USDC in the two wallets.
+The user supplies any additional ETH and approves the vault deposit separately.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
-shared Rust policy and Swift encrypted journals. Source sponsorship, private
+shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
 payouts, Ethereum Fusion liquidity, Robinhood sponsored execution and the Android
 partial-withdrawal journey are not enabled by those capabilities. Sufficient
 Ethereum USDC/ETH and the applicable explicit review are still required; this is

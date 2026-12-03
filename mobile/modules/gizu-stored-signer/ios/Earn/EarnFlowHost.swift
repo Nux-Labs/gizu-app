@@ -99,6 +99,8 @@ internal final class EarnFlowJournal {
     var active: [Pointer]?
     var archive: String?
     var waiting: [String: String]?
+    var privateFundingBlob: String?
+    var completedFunding: [String:String]?
   }
   private func load() throws -> Contents {
     let wallet = try store.load()
@@ -128,6 +130,50 @@ internal final class EarnFlowJournal {
     }
     return digest
   }
+  func privateFunding() throws -> LegacyPrivateFunding? {
+    guard let digest = try load().privateFundingBlob else { return nil }
+    return try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob(digest))
+  }
+
+  func privateFunding(forCycle cycle: Int) throws -> LegacyPrivateFunding? {
+    if let latest = try privateFunding(), !latest.complete || latest.cycle == cycle { return latest }
+    guard let digest = try load().completedFunding?[String(cycle)] else { return nil }
+    return try JSONDecoder().decode(LegacyPrivateFunding.self, from:blob(digest))
+  }
+
+  func savePrivateFunding(_ next: LegacyPrivateFunding, replacing old: LegacyPrivateFunding?) throws {
+    var contents = try mutable()
+    let current = try contents.privateFundingBlob.map {
+      try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob($0))
+    }
+    if old == nil, let current {
+      try require(current.complete && next.cycle != current.cycle && contents.completedFunding?[String(next.cycle)] == nil)
+      var completed = contents.completedFunding ?? [:]
+      completed[String(current.cycle)] = contents.privateFundingBlob
+      contents.completedFunding = completed
+    } else { try require(current == old) }
+    try require(next.legs.count == 2)
+    for leg in next.legs {
+      try require((leg.quote == nil) == (leg.signed == nil))
+      try require(leg.signed != nil || (!leg.submitted && leg.received == nil && leg.scan == nil))
+    }
+    try require(next.legs[0].received != nil || next.legs[1] == LegacyPrivateFunding.Leg())
+    if let old {
+      try require(old.id == next.id && old.budget == next.budget && old.cycle == next.cycle)
+      for (index, pair) in zip(old.legs, next.legs).enumerated() {
+        let (before, after) = pair
+        if index != old.slot { try require(before == after) }
+        if before.submitted { try require(after.submitted) }
+        if before.received != nil { try require(before == after) }
+        if before.signed != nil {
+          try require(before.signed == after.signed && before.quote == after.quote)
+        }
+      }
+    }
+    contents.privateFundingBlob = try put(JSONEncoder().encode(next))
+    try write(contents)
+  }
+
   private func pointer(_ row: EarnFlowRecord) throws -> Pointer {
     var slim = row
     let registry = try put(Data(row.registry.utf8))

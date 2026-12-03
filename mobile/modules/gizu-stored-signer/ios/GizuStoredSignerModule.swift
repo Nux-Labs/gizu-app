@@ -372,6 +372,12 @@ public final class GizuStoredSignerModule: Module {
     AsyncFunction("readEarnBalance") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "readEarnBalance") { try await $0.readEarnBalance(walletId:walletId) }
     }
+    AsyncFunction("getPrivateEarnFunding") { (walletId: String, promise: Promise) in
+      self.run(promise, operation: "getPrivateEarnFunding") { try $0.savedPrivateFunding(walletId) }
+    }
+    AsyncFunction("advancePrivateEarnFunding") { (walletId: String, budget: String, id: String, slot: Int, promise: Promise) in
+      self.run(promise, operation: "advancePrivateEarnFunding") { try await $0.advancePrivateFunding(walletId,budget:budget,expectedId:id,slot:slot) }
+    }
     AsyncFunction("reviewPrivateEarnDeposit") { (walletId: String, budget: String, promise: Promise) in
       self.run(promise, operation: "reviewPrivateEarnDeposit") { try await $0.reviewPrivateEarnDeposit(walletId: walletId, budget: budget) }
     }

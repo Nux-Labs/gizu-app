@@ -87,6 +87,12 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     try await request("https://api.gizu.io/v1/earn/native/payout/preview", body)
   }
 
+  func ethereumFundingQuote(_ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/native/private-funding/prepare", body)
+  }
+  func ethereumFundingStatus(_ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/native/private-funding/status", body)
+  }
   func incomingDepositPreview(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/ethereum/incoming-deposit-preview", body, timeout: 45)
   }

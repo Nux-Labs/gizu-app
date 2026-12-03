@@ -2,7 +2,7 @@ import { PrivateDepositReview } from "./PrivateDepositReview";
 import { getStoredEarnSigner } from "@/services/wallet/nativeBridge";
 import { DepositJourneyScreen } from "./DepositJourneyScreen";
 import { LegacyEthereumDepositScreen } from "./LegacyEthereumDepositScreen";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 import type {
   NativeStackNavigationProp,
@@ -88,7 +88,8 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
 function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
   const earn = useEarn();
   const walletId = useFundingWallet().session.walletId ?? "";
-  const review = profile === "ethereum-usdc" && getStoredEarnSigner()?.reviewPrivateEarnDeposit;
+  const signer = useMemo(() => getStoredEarnSigner(), []);
+  const review = profile === "ethereum-usdc" && signer?.reviewPrivateEarnDeposit;
   const [amount, setAmount] = useState("");
   const [initialIntentId, setInitialIntentId] = useState<string | null>(null);
   const [requested, setRequested] = useState(false);
@@ -117,7 +118,7 @@ function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
       </Typography>
       <Typography>
         {review
-          ? "Enter your total private USDC budget to preview the two Ethereum payouts and the vault deposit. This review moves no funds."
+          ? "Enter your total private USDC budget to preview the two Ethereum payouts and the vault deposit. Review moves no funds. Each payout requires a separate approval."
           : "Choose an amount to create a saved distribution of fresh investment wallets. Every wallet invests in this vault after its fees and withdrawal reserve."}
       </Typography>
       <TextInput
@@ -136,10 +137,11 @@ function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
       )}
       {review && (
         <PrivateDepositReview
-          key={walletId + ":" + amount}
+          key={walletId}
           walletId={walletId}
           budget={depositBudgetAtoms(amount)}
           review={review}
+          funding={signer?.privateFunding}
         />
       )}
       {(!review || earn.prepareDistribution) && (

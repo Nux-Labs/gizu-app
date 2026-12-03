@@ -35,3 +35,45 @@ final class PrivateEarnPreviewTests: XCTestCase {
     XCTAssertEqual(result["vaultAtoms"] as? String, "850001")
   }
 }
+
+final class PrivateEarnFundingRecoveryTests: WalletTestCase {
+  @MainActor func testLostHoldResponseReplaysOnlySavedBytesAndUnlocksInvestmentAfterConfirmation() async throws {
+    let store = try storage(), wallet = try record(verified:true)
+    defer { wallet.close() }
+    try store.save(wallet)
+    let journal = EarnFlowJournal(store:store, record:wallet)
+    var hold = LegacyPrivateFunding(id:"private_test",budget:"10000000",cycle:0)
+    hold.legs[0].signed = "original hold signature"
+    hold.legs[0].quote = "original hold quote"
+    try journal.savePrivateFunding(hold,replacing:nil)
+    var delivered = [String]()
+    do {
+      _ = try await journal.submitPrivateFunding(hold,slot:0,authorize:{}) { signed in
+        delivered.append(signed)
+        throw WalletFailure.unavailable
+      }
+      XCTFail("Expected a lost response")
+    } catch WalletFailure.unavailable {}
+    let reopened = EarnFlowJournal(store:store,record:wallet)
+    let recovered = try XCTUnwrap(reopened.privateFunding())
+    XCTAssertEqual(recovered.legs[0].status,"submissionUnknown")
+    XCTAssertEqual(recovered.slot,0)
+    XCTAssertThrowsError(try assertCashoutCanStart(store:store,record:wallet))
+    var changed = recovered
+    changed.legs[0].signed = "replacement"
+    XCTAssertThrowsError(try reopened.savePrivateFunding(changed,replacing:recovered))
+    var pending = try await reopened.submitPrivateFunding(recovered,slot:0,authorize:{}) { delivered.append($0) }
+    XCTAssertEqual(delivered, ["original hold signature","original hold signature"])
+    _ = try await reopened.submitPrivateFunding(pending,slot:0,authorize:{}) { _ in XCTFail("Already submitted") }
+    let prior = pending
+    pending.legs[0].receipt = CashoutReceipt(transactionHash:"hold tx",logIndex:0,receivedAtoms:"990000",blockNumber:"1",blockHash:"block")
+    try reopened.savePrivateFunding(pending,replacing:prior)
+    XCTAssertEqual(try journal.privateFunding()?.slot,1)
+    var investment = pending
+    investment.legs[1].signed = "investment signature"
+    investment.legs[1].quote = "investment quote"
+    try journal.savePrivateFunding(investment,replacing:pending)
+    _ = try await journal.submitPrivateFunding(investment,slot:1,authorize:{}) { delivered.append($0) }
+    XCTAssertEqual(delivered.last,"investment signature")
+  }
+}
