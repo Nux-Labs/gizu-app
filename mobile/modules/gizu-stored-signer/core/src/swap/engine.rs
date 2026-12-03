@@ -28,8 +28,11 @@ const POLL_MS: u64 = 5_000;
 /// settled by the request deadline, and a Monad credit took about three minutes on mainnet.
 const QUOTE_MARGIN_MS: u64 = 10 * 60_000;
 const RESUBMIT_AFTER_POLLS: u32 = 36;
+/// Avalanche permit plans still name this fixed placeholder recipient.
 const PROBE_RECIPIENT: Address =
     alloy_primitives::address!("0x000000000000000000000000000000000000dEaD");
+/// Domain for the per-operation empty recipient that sizes ERC-4337 funding fees.
+const FUNDING_PROBE_DOMAIN: &[u8] = b"gizu/swap/funding-probe/v1";
 
 #[derive(uniffi::Enum, Debug, PartialEq, Eq)]
 pub enum SwapStep {
@@ -391,6 +394,10 @@ struct Data {
     funding_route_confirmed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     funding_source_reverted: bool,
+    /// Amount-only diagnostics for the last ambiguous funding credit:
+    /// (baseline, available, quoted minimum, quoted maximum).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    funding_credit_check: Option<(U256, U256, U256, U256)>,
 }
 
 /// One sale's credit from C's balance growth, as Earn's balance-delta-v1 settlement does.
@@ -745,6 +752,16 @@ impl Engine {
     fn permit_source(&self) -> bool {
         self.source_config().transport == "biconomy-permit"
     }
+    /// The real funding transfer goes to a fresh Aurora deposit address, so the fee probe must
+    /// also pay for creating an empty token balance. A funded holder such as 0xdEaD prices a
+    /// cheaper transfer, and the gateway then rejects a full-balance budget sized from it.
+    /// SourceChain verifies on chain that this address holds no source USDC before the probe.
+    fn funding_probe_recipient(&self) -> Address {
+        let mut preimage = FUNDING_PROBE_DOMAIN.to_vec();
+        preimage.extend_from_slice(self.m.source.as_slice());
+        preimage.extend_from_slice(self.m.id.as_bytes());
+        Address::from_slice(&keccak256(preimage)[12..])
+    }
     fn checked_permit_plan(
         &self,
         value: &Value,
@@ -931,6 +948,13 @@ impl Engine {
                                 call_data("allowance(address,address)", &[src, pm]),
                             ),
                         ),
+                        (
+                            "eth_call",
+                            Self::eth_call(
+                                self.source_config().usdc,
+                                call_data("balanceOf(address)", &[self.funding_probe_recipient()]),
+                            ),
+                        ),
                     ],
                 )
             }
@@ -1063,7 +1087,7 @@ impl Engine {
                 if self.permit_source() {
                     self.post(&self.funding_path("plan"),json!({"owner":self.m.source,"recipient":PROBE_RECIPIENT,"amount":d.budget.to_string(),"budget":d.budget.to_string()}))
                 } else {
-                    self.post(&self.funding_path("prepare"), json!({"owner": self.m.source.to_checksum(None), "recipient": PROBE_RECIPIENT.to_checksum(None), "amount": "1"}))
+                    self.post(&self.funding_path("prepare"), json!({"owner": self.m.source.to_checksum(None), "recipient": self.funding_probe_recipient().to_checksum(None), "amount": "1"}))
                 }
             }
             Step::FundingQuote { .. } => {
@@ -1918,6 +1942,11 @@ impl Engine {
                         self.m.paused = Some("AWAITING_DEPOSIT".into());
                         return Ok(());
                     }
+                    if !self.permit_source() && !rpc_uint(&value, 5)?.is_zero() {
+                        // A funded probe recipient would underprice the fresh deposit transfer.
+                        self.m.paused = Some("FUNDING_UNAVAILABLE".into());
+                        return Ok(());
+                    }
                     self.go(Step::FundingProbe);
                 }
             }
@@ -2564,18 +2593,21 @@ impl Engine {
                         .funding_quote
                         .as_ref()
                         .ok_or(SignerError::InvalidInput)?;
-                    match bounded_balance_credit(
-                        baseline,
-                        available,
-                        quote.min_amount_out,
-                        quote.amount_out,
-                    ) {
+                    // Aurora's amountOut is an estimate and settled credit can exceed it by a few
+                    // atoms (mainnet 2026-12-04: +70). Same-asset funding can never credit more
+                    // than it deposited, so the deposit bounds attribution, as sale credit does.
+                    let maximum = quote.amount_in.max(quote.amount_out);
+                    match bounded_balance_credit(baseline, available, quote.min_amount_out, maximum)
+                    {
                         BalanceCredit::Pending => self.wait(now, POLL_MS * 2),
                         BalanceCredit::Ambiguous => {
+                            self.m.data.funding_credit_check =
+                                Some((baseline, available, quote.min_amount_out, maximum));
                             self.m.data.access_token = None;
                             self.m.paused = Some("FUNDING_CREDIT_AMBIGUOUS".into());
                         }
                         BalanceCredit::Credited(amount) => {
+                            self.m.data.funding_credit_check = None;
                             self.m.data.available = amount;
                             self.m.data.credit_basis = Some("authenticated_balance_delta".into());
                             self.m.data.access_token = None;
@@ -3808,6 +3840,12 @@ impl Engine {
             "completionTarget": if self.private_sell() || self.fund_only() { "confidential" } else { "public" },
             "privateCreditedAtoms": if self.private_sell() || self.fund_only() { d.available.to_string() } else { "0".into() },
             "soldAtoms": d.orders.iter().fold(U256::ZERO, |sum, row| sum + row.sold_total).to_string(),
+            "fundingCreditCheck": d.funding_credit_check.map(|(baseline, available, minimum, maximum)| json!({
+                "baselineAtoms": baseline.to_string(),
+                "availableAtoms": available.to_string(),
+                "minimumAtoms": minimum.to_string(),
+                "maximumAtoms": maximum.to_string(),
+            })),
             "receivedUsdgAtoms": if self.sell() { d.orders.iter().fold(U256::ZERO, |sum, row| sum + row.received_total).to_string() } else { "0".into() },
             "legs": if self.private_sell() || self.fund_only() { 0 } else { self.legs() },
             "holders": self.sales(),

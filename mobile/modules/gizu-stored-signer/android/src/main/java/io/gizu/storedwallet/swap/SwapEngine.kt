@@ -1056,6 +1056,15 @@ internal class SwapEngine(
       "GizuSwap",
       "$event phase=${label("phase")} step=${label("step")} pause=${label("pausedCode")} request=$requestId status=$status elapsedMs=$elapsedMs",
     )
+    // Amounts only: the private balance before and after one funding credit and its quote range.
+    state.optJSONObject("fundingCreditCheck")?.let { check ->
+      fun atoms(key: String): String =
+        check.optString(key).takeIf { it.matches(Regex("[0-9]{1,78}")) } ?: "none"
+      Log.d(
+        "GizuSwap",
+        "fundingCreditCheck baseline=${atoms("baselineAtoms")} available=${atoms("availableAtoms")} minimum=${atoms("minimumAtoms")} maximum=${atoms("maximumAtoms")}",
+      )
+    }
   }
 
   override fun close() {
