@@ -532,3 +532,26 @@ tests with 14 optional skips; source/test typechecks, the production build,
 formatting and the offline gas-policy diagnostic passed. An independent reviewer
 found no actionable code issues. This follow-up changes backend preparation and
 documentation only; no hosted deployment or funded execution was performed.
+
+## December 3 native-withdrawal follow-up
+
+The remaining-chain check found Android's shared native-gas withdrawal review
+still used the exact quoted fee rate, unlike Android deposits and iOS withdrawal
+reviews. Fresh Android withdrawal reviews now reuse the deposit fee-budget helper:
+qualified approval, vault and return gas units times the upward-rounded fee rate
+with 5% headroom. This covers native-fee execution on Ethereum, Monad, Robinhood,
+Arbitrum and Avalanche. Base's USDC-sponsored branch keeps its reviewed per-operation
+cap; Avalanche permit source funding keeps its exact signed provider fee.
+
+The regression executes the real withdrawal review on each native-gas chain,
+checks the reviewed 5% allowance and refuses a native balance one atom below it.
+It then executes the redemption gas quote at the 5% boundary and verifies refusal
+above an explicit redemption sub-budget. Return allocation arithmetic is checked;
+this does not represent funded return execution. Saved or signed withdrawal
+portions keep their original approved cap. This native change requires a rebuilt
+Android client.
+
+Validation: all 723 Android Debug tests and all 723 Release tests passed with no
+failures or skips, and the standalone release APK built successfully. Formatting
+and the independent code review passed. No funded transactions were submitted,
+and this build has not been installed on the phone.
