@@ -4,6 +4,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -62,16 +64,55 @@ internal class NativeRpcTransport(
   private val requestHeaders: Map<String, String> = emptyMap(),
 ) {
   suspend fun post(payload: String): String {
-    val (status, body) = execute("POST", endpoint, payload)
-    if (status !in 200..299) {
+    // These endpoints only calculate unsigned terms. Re-read a moving reference before
+    // review; submission, sponsorship preparation and quote-binding routes never retry.
+    val freshFundingPlan =
+      endpoint in setOf(
+        EARN_NATIVE_BACKEND.removeSuffix("/native") + "/monad/funding-plan",
+        EARN_NATIVE_BACKEND.removeSuffix("/earn/native") + "/funding/8453/plan",
+        EARN_NATIVE_BACKEND.removeSuffix("/earn/native") + "/funding/42161/plan",
+      )
+    var refreshes = 0
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val (status, body) = execute("POST", endpoint, payload)
+      if (status in 200..299) return body
       val service =
         when {
           endpoint.endsWith("/v1/earn/monad/funding-plan") -> "funding-plan"
+          endpoint == EARN_PRIVATE_BALANCE_BACKEND -> "private-balance"
+          endpoint == "https://rpc.mainnet.near.org" -> "near-rpc"
+          endpoint == "$EARN_NATIVE_BACKEND/source-quote" -> "source-quote"
+          endpoint == "$EARN_NATIVE_BACKEND/quote-binding" -> "quote-binding"
+          endpoint.endsWith("/v1/funding/8453/plan") -> "base-funding-plan"
+          endpoint.endsWith("/v1/funding/42161/plan") -> "arbitrum-funding-plan"
+          endpoint.endsWith("/v1/funding/43114/plan") -> "avalanche-funding-plan"
           endpoint == "https://rpc.monad.xyz" -> "monad-rpc"
           endpoint == "https://rpc.mainnet.chain.robinhood.com" -> "robinhood-rpc"
           else -> "native-service"
         }
-      android.util.Log.w("GizuRpc", "request failed: service=$service status=$status")
+      val failureCode = runCatching { org.json.JSONObject(body).getString("code") }.getOrNull()
+      val diagnosticCode =
+        failureCode?.takeIf {
+          it in setOf(
+            "GAS_APPROVAL_UNSTABLE",
+            "GAS_BUDGET_EXCEEDED",
+            "GAS_ESTIMATE_REJECTED",
+            "GAS_STATE_CHANGED",
+            "GAS_TERMS_CHANGED",
+          )
+        } ?: safeEarnGatewayFailure(body)?.code ?: "UNCLASSIFIED"
+      runCatching {
+        android.util.Log.w(
+          "GizuRpc", "request failed: service=$service status=$status code=$diagnosticCode",
+        )
+      }
+      if (
+        freshFundingPlan && status == 409 && diagnosticCode == "GAS_STATE_CHANGED" && refreshes < 2
+      ) {
+        refreshes++
+        continue
+      }
       if (
         endpoint.startsWith("$EARN_NATIVE_BACKEND/") ||
           endpoint == EARN_NATIVE_BACKEND.removeSuffix("/native") + "/robinhood/deposit-preview"
@@ -79,7 +120,6 @@ internal class NativeRpcTransport(
         safeEarnGatewayFailure(body)?.let { throw it }
       throw RpcFailure(RpcFailureCode.HTTP)
     }
-    return body
   }
 
   suspend fun execute(method: String, url: String, body: String?): Pair<Int, String> {

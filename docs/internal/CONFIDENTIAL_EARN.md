@@ -394,3 +394,27 @@ Operational notes:
   amounts, addresses, tokens or signatures.
 - On a 3 USDC budget the 10% hold leg lost about half to a fixed route fee
   (0.2987 USDC in, 0.147037 USDG out).
+
+## December 3 Android funding review recovery
+
+The Galaxy S23 reproduced a Steakhouse USDG review failure before the vault
+preview: the Arbitrum unsigned funding-plan endpoint returned HTTP 409 with
+`GAS_STATE_CHANGED`. The app reduced that response to `previewUnavailable`; a
+manual fresh review could succeed with the same budget. Earlier funded-wallet
+preview fixes were still present.
+
+Android now requests a fresh unsigned plan up to twice after this specific
+reference-change response. Only the exact Monad, Base and Arbitrum funding-plan
+URLs qualify. Every request retains the original amount and budget, and returned
+plans still pass the existing reference, nonce, balance, fee and approval checks.
+Persistent drift, other failures and cancellation stop preparation. Submission,
+sponsorship preparation, quote binding and authenticated balance routes do not
+use this retry. Diagnostics contain fixed service labels and allowlisted error
+codes only; provider text, wallet identities and signed payloads are excluded.
+
+Verification: the transport regression suite reproduced the missing refresh
+behavior before implementation, then all four tests passed. Full Android Debug and Release
+signer suites each passed 712 tests, and the standalone release build passed.
+Two unsigned reviews completed on the connected Galaxy S23; the second observed
+Arbitrum reference-change responses and recovered automatically to a complete
+review. No deposit was confirmed or submitted during these checks.
