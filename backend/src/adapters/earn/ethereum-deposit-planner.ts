@@ -36,6 +36,18 @@ export type EthereumPlanRequest = {
   revision: number;
   existingSharesScope?: "include-existing";
 };
+type ExternalEthEstimate = {
+  status: "needsEth";
+  owner: string;
+  operationId: string;
+  revision: number;
+  chainId: 1;
+  depositGasWei: string;
+  withdrawalReserveWei: string;
+  balanceWei: string;
+  additionalEthWei: string;
+  expiresAtMs: number;
+};
 export type EthereumPlannerConfig = {
   rpcUrl: string;
   oneInchApiKey?: string;
@@ -401,7 +413,10 @@ export class EthereumDepositPlanner {
           ),
         );
         const token = ETHEREUM_PROFILE.usdc;
-        const startingSlot = await client.getStorageAt({ address: token, slot });
+        const startingSlot = await client.getStorageAt({
+          address: token,
+          slot,
+        });
         if (!startingSlot || BigInt(startingSlot) !== 0n)
           throw Error("Unexpected starting USDC state");
         await client.request({
@@ -432,7 +447,15 @@ export class EthereumDepositPlanner {
       ),
     };
   }
-  async plan(request: EthereumPlanRequest): Promise<EthereumDepositPlan> {
+  async plan(request: EthereumPlanRequest): Promise<EthereumDepositPlan>;
+  async plan(
+    request: EthereumPlanRequest,
+    gasFunding: "external",
+  ): Promise<EthereumDepositPlan | ExternalEthEstimate>;
+  async plan(
+    request: EthereumPlanRequest,
+    gasFunding?: "external",
+  ): Promise<EthereumDepositPlan | ExternalEthEstimate> {
     if (
       !/^0x[0-9a-f]{40}$/i.test(request.owner) ||
       /^0x0{40}$/i.test(request.owner) ||
@@ -621,6 +644,23 @@ export class EthereumDepositPlanner {
           };
           plan.planHash = keccak256(stringToHex(JSON.stringify(plan)));
           return freeze(plan);
+        }
+        if (gasFunding === "external") {
+          await this.providers.assertFresh(state, fees);
+          const expiresAtMs = Number(state.block.timestamp) * 1000 + 60000;
+          if (this.now() >= expiresAtMs) throw Error("Expired gas estimate");
+          return {
+            status: "needsEth",
+            chainId: 1,
+            owner,
+            operationId: request.operationId,
+            revision: request.revision,
+            depositGasWei: String(budget.depositWei),
+            withdrawalReserveWei: String(budget.withdrawWei),
+            balanceWei: String(state.eth),
+            additionalEthWei: String(shortfall),
+            expiresAtMs,
+          };
         }
         if (!this.providers.price || !this.providers.quote)
           throw new Error("Native bootstrap quote unavailable");

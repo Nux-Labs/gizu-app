@@ -37,6 +37,22 @@ final class PrivateEarnPreviewTests: XCTestCase {
 }
 
 final class PrivateEarnFundingRecoveryTests: WalletTestCase {
+  func testVaultHandoffRequiresBothReceiptsAndTheSameCycleAndInvestmentOwner() throws {
+    var row = LegacyPrivateFunding(id: "private_saved", budget: "1000000", cycle: 3)
+    let intent: [String: Any] = ["cycleIndex": 3, "status": "prepared", "profileId": "ethereum-usdc",
+      "destinations": [["role": "hold", "address": "held"], ["role": "invest", "address": "invested"]]]
+    row.legs[1].quote = #"{"destinationRecipient":"invested"}"#
+    let receipt = CashoutReceipt(transactionHash:"tx",logIndex:0,receivedAtoms:"890000",blockNumber:"1",blockHash:"block")
+    row.legs[1].receipt = receipt
+    XCTAssertThrowsError(try row.fundedSnapshot(intent:intent))
+    row.legs[0].receipt = receipt
+    XCTAssertEqual(try row.fundedSnapshot(intent:intent)["investmentReceivedAtoms"] as? String,"890000")
+    var differentCycle = intent
+    differentCycle["cycleIndex"] = 4
+    XCTAssertThrowsError(try row.fundedSnapshot(intent:differentCycle))
+    row.legs[1].quote = #"{"destinationRecipient":"held"}"#
+    XCTAssertThrowsError(try row.fundedSnapshot(intent:intent))
+  }
   @MainActor func testLostHoldResponseReplaysOnlySavedBytesAndUnlocksInvestmentAfterConfirmation() async throws {
     let store = try storage(), wallet = try record(verified:true)
     defer { wallet.close() }

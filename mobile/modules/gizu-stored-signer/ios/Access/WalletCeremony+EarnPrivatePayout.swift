@@ -254,6 +254,20 @@ internal struct LegacyPrivateFunding: Codable, Equatable {
   func snapshot() -> [String: Any] {
     ["id":id, "budget":budget, "slot":slot, "hold":legs[0].status, "invest":legs[1].status]
   }
+
+  func fundedSnapshot(intent: [String: Any]) throws -> [String: Any] {
+    guard complete, let received = legs[1].receipt?.receivedAtoms, received != "0",
+      let quote = legs[1].quote, intent["cycleIndex"] as? Int == cycle,
+      intent["status"] as? String == "prepared", intent["profileId"] as? String == "ethereum-usdc",
+      let destinations = intent["destinations"] as? [[String: Any]], destinations.count == 2,
+      destinations[1]["role"] as? String == "invest", let owner = destinations[1]["address"] as? String,
+      try rpcText(CashoutJSON.object(quote), "destinationRecipient").lowercased() == owner.lowercased()
+    else { throw WalletFailure.invalid }
+    var result = snapshot()
+    result["fundedIntent"] = intent
+    result["investmentReceivedAtoms"] = try FundingAtoms.validate(received)
+    return result
+  }
 }
 
 extension EarnFlowJournal {
@@ -275,11 +289,19 @@ extension EarnFlowJournal {
 
 @available(iOS 18.0, *)
 @MainActor extension WalletCeremony {
+  private func fundingSnapshot(_ row: LegacyPrivateFunding, wallet: WalletRecord) throws -> [String: Any] {
+    guard row.complete, row.cycle == wallet.earnCycleIndex, wallet.earnChain == 1,
+      !wallet.selectedVaultCycle, !wallet.earnRecoveryRequired, !wallet.discoveryRecoveryRequired
+    else { return row.snapshot() }
+    return try row.fundedSnapshot(intent: earnIntent(walletId: wallet.id))
+  }
+
   func savedPrivateFunding(_ walletId: String) throws -> Any {
     let wallet = try flowWallet(walletId)
     defer { wallet.close() }
     guard wallet.id == wallet.journalId else { return NSNull() }
-    return try EarnFlowJournal(store:store,record:wallet).privateFunding(forCycle:wallet.earnCycleIndex)?.snapshot() as Any? ?? NSNull()
+    guard let row = try EarnFlowJournal(store:store,record:wallet).privateFunding(forCycle:wallet.earnCycleIndex) else { return NSNull() }
+    return try fundingSnapshot(row,wallet:wallet)
   }
 
   func advancePrivateFunding(_ walletId: String, budget: String, expectedId: String, slot: Int) async throws -> [String:Any] {
@@ -293,7 +315,7 @@ extension EarnFlowJournal {
     let journal = EarnFlowJournal(store:store,record:wallet)
     let previous = try journal.privateFunding(forCycle:wallet.earnCycleIndex)
     if let previous, previous.id != expectedId || previous.slot != slot || previous.complete {
-      return previous.snapshot()
+      return try fundingSnapshot(previous,wallet:wallet)
     }
     try require(try FundingAtoms.validate(budget) == budget && budget.count > 1)
     if previous == nil {
@@ -413,7 +435,7 @@ extension EarnFlowJournal {
     let progress = try await status()
     guard progress["status"] as? String == "awaitingReceipt" else {
       try require(progress["status"] as? String == "pending")
-      return row.snapshot()
+      return try fundingSnapshot(row,wallet:wallet)
     }
     let scanner = CashoutReceipts(rpc:NativeMainnetPortfolioRPC(network:.ethereum), earnAsset:(1,EarnValues.usdc.lowercased()))
     let scan = try await scanner.scan(quote:quote,saved:row.legs[slot].scan)
@@ -430,6 +452,6 @@ extension EarnFlowJournal {
       try save()
       break
     }
-    return row.snapshot()
+    return try fundingSnapshot(row,wallet:wallet)
   }
 }

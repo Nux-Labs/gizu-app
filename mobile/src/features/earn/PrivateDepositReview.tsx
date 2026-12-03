@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
+import { decodeEarnWalletState } from "@/services/wallet/earnWallets";
+import type { EarnIntent } from "@/domain/earn/types";
 import { Button } from "@/components/atoms/Button";
 import { Typography } from "@/components/atoms/Typography";
 import { formatUsdc, formatMon } from "@/domain/wallet/amounts";
 
+export type FundedDeposit = { intent: EarnIntent; received: string };
 type Props = {
+  onContinue: (deposit: FundedDeposit) => void;
   walletId: string;
   budget: string | null;
   funding?: {
@@ -59,13 +63,15 @@ const legLabels = {
   confirmed: "Confirmed",
 };
 type SavedFunding = {
+  fundedIntent?: EarnIntent;
+  investmentReceivedAtoms?: string;
   id: string;
   budget: string;
   slot: number;
   hold: keyof typeof legLabels;
   invest: keyof typeof legLabels;
 };
-function parseFunding(value: unknown): SavedFunding | null {
+export function parseFunding(value: unknown, walletId: string): SavedFunding | null {
   if (value === null) return null;
   const row = value as SavedFunding;
   if (
@@ -79,10 +85,24 @@ function parseFunding(value: unknown): SavedFunding | null {
     throw Error("Invalid saved funding");
   }
   formatUsdc(row.budget);
-  return row;
+  const { fundedIntent, investmentReceivedAtoms, ...progress } = row;
+  if (!fundedIntent) return progress;
+  const intent = decodeEarnWalletState(fundedIntent, { walletId }, "ethereum-usdc");
+  if (
+    row.slot !== 2 ||
+    row.hold !== "confirmed" ||
+    row.invest !== "confirmed" ||
+    intent.status !== "prepared" ||
+    intent.distribution ||
+    !investmentReceivedAtoms ||
+    investmentReceivedAtoms === "0"
+  )
+    throw Error("Invalid funded wallet");
+  formatUsdc(investmentReceivedAtoms);
+  return { ...progress, fundedIntent: intent, investmentReceivedAtoms };
 }
 
-export function PrivateDepositReview({ walletId, budget, review, funding }: Props) {
+export function PrivateDepositReview({ walletId, budget, review, funding, onContinue }: Props) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState<SavedFunding | null>(null);
@@ -101,12 +121,15 @@ export function PrivateDepositReview({ walletId, budget, review, funding }: Prop
     setExpires(0);
     try {
       setSaved(
-        parseFunding(await funding.advance(walletId, input, saved?.id ?? "", saved?.slot ?? 0)),
+        parseFunding(
+          await funding.advance(walletId, input, saved?.id ?? "", saved?.slot ?? 0),
+          walletId,
+        ),
       );
     } catch {
       setMessage("Funding stopped. Check the saved payout before continuing.");
       try {
-        setSaved(parseFunding(await funding.load(walletId)));
+        setSaved(parseFunding(await funding.load(walletId), walletId));
       } catch {
         setLoaded(false);
       }
@@ -119,7 +142,7 @@ export function PrivateDepositReview({ walletId, budget, review, funding }: Prop
     if (funding && walletId)
       void funding
         .load(walletId)
-        .then(parseFunding)
+        .then((value) => parseFunding(value, walletId))
         .then((row) => {
           if (live) {
             setSaved(row);
@@ -179,6 +202,19 @@ export function PrivateDepositReview({ walletId, budget, review, funding }: Prop
       )}
       {saved && (
         <Typography>{`Funding ${formatUsdc(saved.budget)} USDC. Hold payout: ${legLabels[saved.hold]}. Investment payout: ${legLabels[saved.invest]}.`}</Typography>
+      )}
+      {saved?.fundedIntent && (
+        <>
+          <Typography>
+            Investment wallet received {formatUsdc(saved.investmentReceivedAtoms!)} USDC.
+          </Typography>
+          <Button
+            label="Continue to vault deposit"
+            onPress={() =>
+              onContinue({ intent: saved.fundedIntent!, received: saved.investmentReceivedAtoms! })
+            }
+          />
+        </>
       )}
       {funding && loaded && ((ready && reviewedBudget === budget) || (saved && saved.slot < 2)) && (
         <Button

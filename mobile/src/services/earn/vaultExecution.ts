@@ -2,6 +2,8 @@ import { investmentDestination } from "@/domain/earn/distribution";
 import { assertNotAborted } from "./abort";
 import { getSignerCapabilities, getStoredEarnVaultSigner } from "@/services/wallet/nativeBridge";
 import {
+  ExternalEthRequired,
+  earnAtoms,
   parseVaultOperations,
   parseVaultPlan,
   vaultProposal,
@@ -41,7 +43,7 @@ export function createEarnVaultExecutionService(
     async available() {
       return (await getSignerCapabilities()).earnVaultExecution === true;
     },
-    async plan(intent, kind, signal) {
+    async plan(intent, kind, signal, gasFunding) {
       if (intent.status !== "prepared" || intent.profileId !== "ethereum-usdc")
         throw new Error("This intent needs native execution support or recovery reconciliation.");
       if (!baseUrl) throw new Error("Earn planning is not configured.");
@@ -61,6 +63,7 @@ export function createEarnVaultExecutionService(
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               owner: investmentDestination(intent).address,
+              ...(gasFunding ? { gasFunding } : {}),
               operationId,
               revision,
             }),
@@ -75,6 +78,28 @@ export function createEarnVaultExecutionService(
           );
         const result = await response.json();
         assertNotAborted(controller.signal);
+        if (gasFunding === "external" && kind === "vaultDeposit" && result?.status === "needsEth") {
+          const amount = earnAtoms(result.additionalEthWei);
+          const reserve = earnAtoms(result.withdrawalReserveWei);
+          const remaining =
+            BigInt(earnAtoms(result.depositGasWei)) +
+            BigInt(reserve) -
+            BigInt(earnAtoms(result.balanceWei));
+          const checkedAt = now();
+          if (
+            result.owner?.toLowerCase() !== investmentDestination(intent).address.toLowerCase() ||
+            result.chainId !== 1 ||
+            result.operationId !== operationId ||
+            result.revision !== revision ||
+            remaining <= 0n ||
+            remaining !== BigInt(amount) ||
+            !Number.isSafeInteger(result.expiresAtMs) ||
+            result.expiresAtMs <= checkedAt ||
+            result.expiresAtMs > checkedAt + 65000
+          )
+            throw Error("Invalid investment wallet gas estimate.");
+          throw new ExternalEthRequired(amount, reserve, result.expiresAtMs);
+        }
         return parseVaultPlan(result, intent, kind, operationId, revision, now());
       } finally {
         clearTimeout(timeout);

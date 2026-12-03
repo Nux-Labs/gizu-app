@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { EarnInvestmentExitProof } from "@/domain/earn/investmentPositions";
+import { ExternalEthRequired } from "@/domain/earn/vaultExecution";
+import { investmentDestination } from "@/domain/earn/distribution";
+import { clipboardService } from "@/services/clipboard";
 import { View } from "react-native";
 import { Typography } from "@/components/atoms/Typography";
 import { Button } from "@/components/atoms/Button";
@@ -10,12 +13,13 @@ import { formatGwei, formatMon, formatUsdc } from "@/domain/wallet/amounts";
 import { EthereumLiquidityPanel } from "./EthereumLiquidityPanel";
 import { useEarn } from "./EarnProvider";
 import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
-function useVaultExecution(intent: EarnIntent) {
+function useVaultExecution(intent: EarnIntent, funded: boolean) {
   const portfolio = useOptionalMainnetWallet();
   const service = useEarn().vaultExecution;
   const [available, setAvailable] = useState(false),
     [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(false),
+    [shortfall, setShortfall] = useState<ExternalEthRequired | null>(null),
     [plan, setPlan] = useState<VaultPlan | null>(null),
     [operations, setOperations] = useState<VaultOperation[]>([]),
     [message, setMessage] = useState("");
@@ -93,8 +97,17 @@ function useVaultExecution(intent: EarnIntent) {
       setPlan(null);
       const abort = new AbortController();
       controller.current = abort;
-      const next = await service.plan(intent, kind, abort.signal);
-      if (attempt === generation.current) setPlan(next);
+      setShortfall(null);
+      try {
+        const next =
+          funded && kind === "vaultDeposit"
+            ? await service.plan(intent, kind, abort.signal, "external")
+            : await service.plan(intent, kind, abort.signal);
+        if (attempt === generation.current) setPlan(next);
+      } catch (err) {
+        if (!(err instanceof ExternalEthRequired)) throw err;
+        if (attempt === generation.current) setShortfall(err);
+      }
     });
   const update = (op: VaultOperation) =>
     setOperations((rows) => [...rows.filter((row) => row.operationId !== op.operationId), op]);
@@ -135,6 +148,7 @@ function useVaultExecution(intent: EarnIntent) {
     busy,
     plan,
     operations,
+    shortfall,
     message,
     review,
     execute,
@@ -149,10 +163,12 @@ export function VaultExecutionPanel({
   onWithdrawalComplete,
 }: {
   intent: EarnIntent;
-  presentation?: "legacy" | "investment" | "withdrawal";
+  presentation?: "legacy" | "investment" | "withdrawal" | "funded";
   onWithdrawalComplete?: (proof: EarnInvestmentExitProof) => void;
 }) {
-  const v = useVaultExecution(intent),
+  const funded = presentation === "funded";
+  const [copyMessage, setCopyMessage] = useState("");
+  const v = useVaultExecution(intent, funded),
     blocked = v.operations.some((op) => op.blocked),
     last = v.operations.at(-1),
     invested = last?.status === "invested" || last?.status === "residualShares",
@@ -164,6 +180,23 @@ export function VaultExecutionPanel({
     blocked ||
     intent.status !== "prepared" ||
     intent.profileId !== "ethereum-usdc";
+  const started = useRef(false);
+  useEffect(() => {
+    if (funded && !disabled && !invested && !withdrawn && !started.current) {
+      started.current = true;
+      void v.review("vaultDeposit");
+    }
+  }, [funded, disabled, invested, withdrawn, v]);
+  const [expiredEstimate, setExpiredEstimate] = useState<ExternalEthRequired | null>(null);
+  useEffect(() => {
+    if (!v.shortfall) return;
+    const estimate = v.shortfall;
+    const timer = setTimeout(
+      () => setExpiredEstimate(estimate),
+      Math.max(0, estimate.expiresAtMs - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [v.shortfall]);
   return (
     <Surface>
       <View className="gap-3 p-5">
@@ -183,9 +216,35 @@ export function VaultExecutionPanel({
             required.
           </Typography>
         )}
-        {presentation === "legacy" && (
+        {funded && !invested && !withdrawn && !blocked && v.shortfall && (
+          <>
+            <Typography variant="row">Add ETH on Ethereum mainnet</Typography>
+            <Typography selectable>{investmentDestination(intent).address}</Typography>
+            {expiredEstimate === v.shortfall ? (
+              <Typography>Gas estimate expired. Check the balance again.</Typography>
+            ) : (
+              <Typography>
+                Estimated additional ETH: {formatMon(v.shortfall.amountWei)} ETH, including a
+                withdrawal reserve of {formatMon(v.shortfall.reserveWei)} ETH.
+              </Typography>
+            )}
+            <Button
+              label="Copy investment wallet address"
+              variant="secondary"
+              onPress={() => {
+                void clipboardService.copy(investmentDestination(intent).address).then(
+                  () => setCopyMessage("Address copied."),
+                  () => setCopyMessage("Copy failed. Select the address to copy it."),
+                );
+              }}
+            />
+            {!!copyMessage && <Typography>{copyMessage}</Typography>}
+          </>
+        )}
+        {(presentation === "legacy" ||
+          (funded && !v.plan && !invested && !withdrawn && !blocked)) && (
           <Button
-            label="Review investment"
+            label={funded ? "Check balance again" : "Review investment"}
             disabled={disabled || invested || withdrawn}
             loading={v.busy}
             onPress={() => void v.review("vaultDeposit")}
@@ -322,6 +381,11 @@ export function VaultExecutionPanel({
             )}
           </View>
         ))}
+        {funded && invested && last?.kind === "vaultDeposit" && (
+          <Typography variant="heading">
+            Pendle USDC position · {formatUsdc(last.amountAtoms)} USDC deposited
+          </Typography>
+        )}
         {invested && (
           <Button
             label="Withdraw investment"
@@ -340,7 +404,7 @@ export function VaultExecutionPanel({
             needs zero shares, fresh quotes, gas and authenticated confidential credit.
           </Typography>
         )}
-        {intent.profileId === "ethereum-usdc" && (
+        {!funded && intent.profileId === "ethereum-usdc" && (
           <EthereumLiquidityPanel
             intent={intent}
             bootstrapPlan={v.plan}

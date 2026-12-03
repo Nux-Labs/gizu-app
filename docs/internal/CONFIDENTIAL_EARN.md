@@ -257,7 +257,13 @@ The encrypted Earn journal retains the signed intent before submission. Reopenin
 the review shows the saved amounts and progress. A retry uses the same signed
 intent, and the investment payout becomes available after the hold payout has a
 verified finalized Ethereum receipt. Funding ends with USDC in the two wallets.
-The user supplies any additional ETH and approves the vault deposit separately.
+Once both receipts are confirmed, **Continue to vault deposit** opens the same
+cycle’s investment wallet and shows its received USDC. Earn restores this entry
+after reopening. If more ETH is needed, the review shows the amount, including
+the withdrawal reserve, and lets the user copy the Ethereum investment address.
+**Check balance again** refreshes the estimate after a top-up. The vault deposit
+requires a separate approval. Saved vault operations resume through their journal,
+and a confirmed deposit displays the deposited USDC amount.
 
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
