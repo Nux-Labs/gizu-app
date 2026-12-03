@@ -248,7 +248,9 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
       native!,
       method === "discoverWallets" ||
         method === "cancelWalletDiscovery" ||
-        ((method === "getWalletRecoveryStatus" || method === "reviewRestoredPayments") &&
+        ((method === "getWalletRecoveryStatus" ||
+          method === "reviewRestoredPayments" ||
+          method === "syncWalletRecovery") &&
           Platform.OS === "ios")
         ? "walletDiscovery"
         : "walletRecovery",

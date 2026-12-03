@@ -51,6 +51,20 @@ export function WalletRecoveryAction({
                 Wallet recovery requires an updated native app with recovery support.
               </Typography>
             )}
+            {row?.canSyncCatalogue && (
+              <>
+                {row.revision > 0 && !row.synced && (
+                  <Typography variant="micro">
+                    Last uploaded catalogue revision {row.revision}
+                  </Typography>
+                )}
+                <Button
+                  label="Sync encrypted transfer activity"
+                  disabled={disabled}
+                  onPress={() => void v.sync()}
+                />
+              </>
+            )}
             {row?.canReviewRestoredPayments && (
               <Button
                 label="Pending payments"

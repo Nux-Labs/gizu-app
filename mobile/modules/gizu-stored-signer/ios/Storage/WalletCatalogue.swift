@@ -110,7 +110,7 @@ internal struct WalletCatalogue {
     bytes.map { String(format: "%02x", $0) }.joined()
   }
 
-  private static func validID(_ value: String) -> Bool {
+  static func validID(_ value: String) -> Bool {
     value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
   }
 

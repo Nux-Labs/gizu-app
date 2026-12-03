@@ -9,6 +9,10 @@ import { createWalletRecoveryService } from "@/services/wallet/recovery";
 
 const unavailable = "Wallet recovery is unavailable. Check your connection and try again.";
 const recoveryCopy: Record<string, string> = {
+  catalogueChanged:
+    "The saved catalogue changed on another device. Sync stopped to preserve that copy.",
+  incompatibleHistory:
+    "This wallet contains activity outside ordinary transfer recovery. iOS cannot upload a complete catalogue for it yet.",
   conflict: "Recovery metadata changed. Restore the saved wallet catalogue before syncing again.",
   rollback:
     "An older recovery revision was returned. Recovery is paused; keep your verified backup.",
@@ -135,7 +139,7 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
         ? !status?.canReviewRestoredPayments
         : kind === "discover"
           ? !capabilities.discovery
-          : !capabilities.recovery)
+          : !(capabilities.recovery || (kind === "sync" && status?.canSyncCatalogue)))
     )
       return;
     occupied.current = true;
@@ -167,7 +171,11 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
       } else {
         const next =
           kind === "sync" ? await service.sync(walletId) : await service.restore(walletId);
-        if (attempt === generation.current) accept(next);
+        if (attempt === generation.current) {
+          accept(next);
+          if (next.phase === "error")
+            setMessage(recoveryCopy[next.messageCode ?? ""] ?? unavailable);
+        }
       }
     } catch {
       await failed(attempt);

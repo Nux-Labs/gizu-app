@@ -104,9 +104,15 @@ public final class GizuStoredSignerModule: Module {
       defer { record.close() }
       try require(record.id == walletId && record.verified)
       let state = try WalletDiscoveryStore(storage: storage, record: record).load()
-      promise.resolve(state.status(
+      var status = state.status(
         recoveryRequired: record.earnRecoveryRequired, running: discoveryWalletId == walletId,
-        catalogueRevision: record.catalogueRevision))
+        catalogueRevision: record.catalogueRevision)
+      if WalletCatalogueWriter.eligible(record) {
+        status["canSyncCatalogue"] = true
+        let writer = WalletCatalogueWriter(store: storage, wallet: record, remote: WalletCatalogueRemote())
+        status["revision"] = try writer.state().revision
+      }
+      promise.resolve(status)
     } catch {
       promise.reject("UNAVAILABLE", "Wallet discovery status is unavailable.")
     }
@@ -148,6 +154,9 @@ public final class GizuStoredSignerModule: Module {
 
     AsyncFunction("getWalletRecoveryStatus") { (walletId: String, promise: Promise) in
       Task { @MainActor in self.discoveryStatus(walletId, promise: promise) }
+    }
+    AsyncFunction("syncWalletRecovery") { (walletId: String, promise: Promise) in
+      self.run(promise, operation: "syncWalletRecovery") { try await $0.syncWalletCatalogue(walletId) }
     }
     AsyncFunction("reviewRestoredPayments") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "reviewRestoredPayments") {

@@ -12,13 +12,16 @@ internal struct StoredReview {
   private let store: WalletStorage
   let journal: StoredOperationJournal
   private let rpc: StoredTransferRPC
+  private let checkpoint: () async throws -> Void
   private var signer: TransferOperation?
   init(
-    store: WalletStorage, journal: StoredOperationJournal, rpc: StoredTransferRPC = StoredMonadRPC()
+    store: WalletStorage, journal: StoredOperationJournal, rpc: StoredTransferRPC = StoredMonadRPC(),
+    checkpoint: @escaping () async throws -> Void = {}
   ) {
     self.store = store
     self.journal = journal
     self.rpc = rpc
+    self.checkpoint = checkpoint
   }
 
   func close() {
@@ -123,10 +126,13 @@ internal struct StoredReview {
     try authority()
     if review.retry {
       try await rebroadcastSavedTransaction(review, authority: authority)
-      return
+    } else {
+      try await signAndSubmitRemainingTransfers(review, authority: authority)
     }
-
-    try await signAndSubmitRemainingTransfers(review, authority: authority)
+    try authority()
+    // Signed evidence was acknowledged before submission. A follow-up status sync
+    // failure cannot undo a broadcast and must not turn it into a failed payment.
+    _ = try? await checkpoint()
   }
 
   private func signAndSubmitRemainingTransfers(
@@ -156,6 +162,8 @@ internal struct StoredReview {
       }
 
       try authority()
+      try await checkpoint()
+      try authority()
       try require(
         try await rpc.text("eth_sendRawTransaction", [signed.rawTransaction]).lowercased()
           == signed.transactionHash.lowercased())
@@ -181,6 +189,9 @@ internal struct StoredReview {
       $0.steps[step.index].status = .unknown
     }
 
+    try authority()
+    try await checkpoint()
+    try authority()
     try require(
       try await rpc.text("eth_sendRawTransaction", [raw]).lowercased() == hash.lowercased())
     try await reconcile(journal, rpc: rpc)

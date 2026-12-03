@@ -9,6 +9,47 @@ import org.junit.Test
 
 class WalletRecoveredHistoryTest {
   @Test
+  fun restoresTransferPublishedByIosBeforeBroadcast() {
+    val objects =
+      checkNotNull(javaClass.getResourceAsStream("/ios-signed-transfer-catalogue.json")).use {
+        JSONObject(it.bufferedReader().readText())
+      }
+    WalletRecoveryCrypto(ByteArray(32) { it.toByte() }).use { crypto ->
+      fun clear(id: String): ByteArray {
+        val obj = objects.getJSONObject(id)
+        return crypto.decrypt(id, obj.getLong("revision"), obj.getString("ciphertext"))
+      }
+      val manifest = JSONObject(String(clear(crypto.locator)))
+      val snapshot = JSONObject(String(clear(manifest.getJSONArray("pages").getString(0))))
+      val history = snapshot.getJSONArray("history")
+      val source =
+        JSONObject(history.getJSONObject(0).getString("data"))
+          .getJSONArray("operations")
+          .getJSONObject(0)
+      importer().import(history)
+      val journal =
+        OperationJournal(
+          files.getValue("gizu-operations-$current.enc"),
+          { key },
+          wallet,
+          current,
+        ) { _, _ ->
+          fail("Import must not submit a transfer")
+        }
+      val imported = journal.get(source.getString("operationId"))
+      val step = imported.steps().single()
+      assertEquals("unknown", step.getString("status"))
+      assertTrue(imported.blocked())
+      assertEquals(source.steps().single().getString("raw"), step.getString("raw"))
+      assertEquals(
+        source.steps().single().getString("transactionHash"),
+        step.getString("transactionHash"),
+      )
+      assertEquals("1000000000000000", step.getString("valueWei"))
+    }
+  }
+
+  @Test
   fun ownerCompletionRestoresAsLifecycleMetadataWithoutCreatingMinimumCredit() {
     val original = confirmedMinimumReturn("hoodTokenReturn")
     original.remove("minimumReturnReceipt")
