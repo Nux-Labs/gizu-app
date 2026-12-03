@@ -388,3 +388,66 @@ test("USDG vault Deposit opens the Robinhood native flow", async () => {
   expect(earn.prepare).not.toHaveBeenCalled();
   expect(screen.queryByText(/Deposits to this vault are not available/)).toBeNull();
 });
+
+test("reviews existing private USDC from Earn without preparing or funding an intent", async () => {
+  const review = jest.fn().mockResolvedValue({
+    status: "insufficient",
+    available: "250000",
+    expiresAtMs: Date.now() + 60000,
+  });
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    reviewPrivateEarnDeposit: review,
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+  });
+  const { earn } = setup();
+  await open();
+  const user = userEvent.setup();
+  await user.press(
+    screen.getByRole("button", { name: "Review an Ethereum deposit from private USDC" }),
+  );
+  await user.type(screen.getByLabelText("USDC deposit amount"), "1.25");
+  await user.press(screen.getByRole("button", { name: "Review private USDC funding" }));
+  expect(await screen.findByText(/Available private USDC: 0.25/)).toBeVisible();
+  expect(review).toHaveBeenCalledWith(walletId, "1250000");
+  expect(earn.prepare).not.toHaveBeenCalled();
+  await user.clear(screen.getByLabelText("USDC deposit amount"));
+  expect(screen.queryByText(/Available private USDC/)).toBeNull();
+});
+
+test("reopens a saved private payout before allowing the investment payout", async () => {
+  const saved = {
+    id: "private_recovered",
+    budget: "10000000",
+    slot: 0,
+    hold: "submissionUnknown",
+    invest: "unsigned",
+  };
+  const advance = jest
+    .fn()
+    .mockResolvedValueOnce({ ...saved, slot: 1, hold: "confirmed" })
+    .mockResolvedValueOnce({ ...saved, slot: 1, hold: "confirmed", invest: "pending" });
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+    reviewPrivateEarnDeposit: jest.fn(),
+    privateFunding: { load: jest.fn().mockResolvedValue(saved), advance },
+  });
+  setup();
+  await open();
+  const user = userEvent.setup();
+  await user.press(
+    screen.getByRole("button", { name: "Review an Ethereum deposit from private USDC" }),
+  );
+  await user.press(await screen.findByRole("button", { name: "Resume saved payout" }));
+  expect(advance).toHaveBeenNthCalledWith(1, walletId, "10000000", saved.id, 0);
+  await user.press(
+    await screen.findByRole("button", { name: "Review and approve investment payout" }),
+  );
+  expect(advance).toHaveBeenNthCalledWith(2, walletId, "10000000", saved.id, 1);
+  expect(
+    await screen.findByText(/Hold payout: Confirmed. Investment payout: Awaiting settlement/),
+  ).toBeVisible();
+});

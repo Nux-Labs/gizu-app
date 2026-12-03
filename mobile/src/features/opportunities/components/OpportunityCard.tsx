@@ -36,8 +36,7 @@ export function OpportunityCard({
   const position =
     (target && portfolioVaultPosition(wallet?.snapshot, target.vault)) ??
     (profileId ? portfolioVaultPosition(wallet?.snapshot, profileId) : null);
-  const hasPosition =
-    position && (!position.complete || BigInt(position.shareAtoms ?? position.observedAtoms) > 0n);
+  const hasPosition = position && BigInt(position.shareAtoms ?? position.observedAtoms) > 0n;
   const tvl = money.format(opportunity.tvl);
   const apr = rate(opportunity.totalApr);
   const label = opportunity.rateType === "apy" ? "net APY" : "total APR";

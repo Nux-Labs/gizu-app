@@ -248,7 +248,9 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
       native!,
       method === "discoverWallets" ||
         method === "cancelWalletDiscovery" ||
-        ((method === "getWalletRecoveryStatus" || method === "reviewRestoredPayments") &&
+        ((method === "getWalletRecoveryStatus" ||
+          method === "reviewRestoredPayments" ||
+          method === "syncWalletRecovery") &&
           Platform.OS === "ios")
         ? "walletDiscovery"
         : "walletRecovery",
@@ -657,7 +659,22 @@ export function getStoredEarnSigner() {
   if (!native?.getEarnIntent || !native.prepareEarnIntent) return null;
   const get = native.getEarnIntent.bind(native);
   const prepare = native.prepareEarnIntent.bind(native);
+  const review = native.reviewPrivateEarnDeposit?.bind(native);
   return {
+    ...(native.getPrivateEarnFunding && native.advancePrivateEarnFunding
+      ? {
+          privateFunding: {
+            load: native.getPrivateEarnFunding.bind(native),
+            advance: native.advancePrivateEarnFunding.bind(native),
+          },
+        }
+      : {}),
+    reviewPrivateEarnDeposit:
+      review &&
+      (async (walletId: string, budget: string) => {
+        await checked(native, "earnWallets");
+        return review(walletId, budget);
+      }),
     ...(native.prepareNewEarnDistributionIntent
       ? {
           async prepareNewEarnDistributionIntent(

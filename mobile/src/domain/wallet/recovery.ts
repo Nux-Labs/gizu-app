@@ -13,6 +13,7 @@ export type WalletRecoveryStatus = {
   synced: boolean;
   scannedThroughCycle: number;
   scannedCandidates?: number;
+  canSyncCatalogue?: boolean;
   canReviewRestoredPayments?: boolean;
   findings?: WalletDiscoveryFinding[];
   scanTargetCycle: number;
@@ -62,6 +63,8 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
   if (scannedThroughCycle > scanTargetCycle || (row.synced && revision === 0))
     throw new Error("Invalid wallet recovery progress.");
   const messageCodes = [
+    "catalogueChanged",
+    "incompatibleHistory",
     "backupUnavailable",
     "conflict",
     "tampered",
@@ -107,6 +110,7 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
   });
   return {
     version: 1,
+    ...(row.canSyncCatalogue === true ? { canSyncCatalogue: true } : {}),
     phase: row.phase as WalletRecoveryStatus["phase"],
     revision,
     synced: row.synced,

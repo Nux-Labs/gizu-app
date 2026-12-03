@@ -49,6 +49,10 @@ internal struct SwapHoldings {
     }
   }
 
+  static func recipientIndices(_ record: WalletRecord) throws -> [UInt32] {
+    try swapHoldingIndices(registry: record.roleRegistry, excluded: excluded(record))
+  }
+
   /// One chain only, the reader's own.
   func read(store: WalletStorage, target: String) async throws -> [String: Any] {
     try await Self.read(store: store, target: target, added: chain, chains: [chain]) { _ in rpc }
@@ -66,8 +70,7 @@ internal struct SwapHoldings {
     do {
       defer { record.close() }
       try require(record.verified)
-      indices = try swapHoldingIndices(
-        registry: record.roleRegistry, excluded: Self.excluded(record))
+      indices = try Self.recipientIndices(record)
       let selected = Set(indices)
       accounts = try await MainnetPortfolio.accounts(
         entropy: record.entropy, registry: record.roleRegistry
@@ -84,6 +87,7 @@ internal struct SwapHoldings {
     for chain in chains {
       var targets = try portfolio.targets(chainId: chain.rawValue)
       if chain == added && !requested.isEmpty && !targets.contains(requested) {
+        if targets.count == 256 { targets.removeLast() }
         targets.append(requested)
       }
       // A chain without tracked tokens is not read, except the reader's primary chain.

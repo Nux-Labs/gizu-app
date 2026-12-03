@@ -200,9 +200,14 @@ public-USDC Send remains unavailable. See [confidential withdrawals](../internal
 Without holdings, the sell form can price a selected token/amount but cannot sell.
 Holdings reads are read-only; failures retain previous results and prevent selling.
 Explicit selected-token discovery can find earlier purchases using the saved
-allocation registry. Android also runs a bounded read-only catalog-token sweep
-after the first portfolio read and at most daily (or after restore); iOS skips
-that sweep. Neither is an exhaustive asset index.
+allocation registry. After the first Home portfolio read, both platforms check
+untracked catalogue tokens on Robinhood and Base against eligible swap recipients.
+A successful check runs at most once per chain every 24 hours, and a restore
+starts a fresh schedule. Discovery covers current balances at known allocations.
+On iOS, the encrypted device-local discovery cache is independent of transfer
+catalogue sync. Home refreshes known stock balances and marks prior observations
+stale when a fresh balance is unavailable. A restored read-only wallet can
+discover holdings while spending remains locked.
 
 An unfinished operation must resume instead of being overwritten. Recovery preserves
 that work or scans at most the last 60 eligible allocations for stranded USDG.

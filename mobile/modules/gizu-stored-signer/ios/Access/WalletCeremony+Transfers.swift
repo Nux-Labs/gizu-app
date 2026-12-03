@@ -12,7 +12,13 @@ import UIKit
     -> [String: Any]
   {
     let journal = try journal()
-    let engine = StoredTransferEngine(store: store, journal: journal)
+    let engine = StoredTransferEngine(store: store, journal: journal) { [unowned self] in
+      let wallet = try store.load()
+      defer { wallet.close() }
+      try require(wallet.id == journal.walletId)
+      let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: WalletCatalogueRemote())
+      if try writer.enrolled() { _ = try await writer.sync(authority: checkAuthorization) }
+    }
     self.engine = engine
     let screen = try await presentWalletUI()
     screen.networkLabel = "GIZU · MONAD TESTNET"

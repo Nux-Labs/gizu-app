@@ -1,3 +1,4 @@
+import type { EthereumDepositPlanner } from "../../adapters/earn/ethereum-deposit-planner.ts";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import { z } from "zod";
@@ -20,7 +21,42 @@ export function registerEarnPreviewRoutes(
   app: FastifyInstance,
   deposit: Pick<RobinhoodDepositPreviewPlanner, "preview">,
   payout: Pick<EarnPayoutPreviewGateway, "preview">,
+  ethereum?: Pick<EthereumDepositPlanner, "previewIncomingDeposit">,
 ) {
+  if (ethereum)
+    app.withTypeProvider<ZodTypeProvider>().post(
+      "/v1/earn/ethereum/incoming-deposit-preview",
+      {
+        bodyLimit: 2048,
+        logLevel: "silent",
+        schema: {
+          body: z.object({ owner: addr, incomingAtoms: atoms }).strict(),
+        },
+      },
+      async ({ body }, reply) => {
+        reply.header("Cache-Control", "no-store");
+        try {
+          const result = await ethereum.previewIncomingDeposit(
+            body.owner,
+            BigInt(body.incomingAtoms),
+          );
+          return {
+            owner: body.owner,
+            incomingAtoms: body.incomingAtoms,
+            readOnly: true,
+            executionAvailable: false,
+            ...result,
+          };
+        } catch {
+          return reply
+            .code(503)
+            .send({
+              code: "EARN_GAS_PREVIEW_UNAVAILABLE",
+              message: "A fresh vault gas estimate is unavailable.",
+            });
+        }
+      },
+    );
   app.withTypeProvider<ZodTypeProvider>().post(
     "/v1/earn/robinhood/deposit-preview",
     {
@@ -63,7 +99,7 @@ export function registerEarnPreviewRoutes(
         body: z
           .object({
             ...binding,
-            profileChainId: z.literal(4663),
+            profileChainId: z.union([z.literal(1), z.literal(4663)]),
             confidentialAccount: addr,
             recipient: addr,
             amountAtoms: atoms,
@@ -79,7 +115,7 @@ export function registerEarnPreviewRoutes(
       } catch {
         return reply.code(503).send({
           code: "EARN_DEPOSIT_PREVIEW_UNAVAILABLE",
-          message: "This USDG route is unavailable. No funds have moved.",
+          message: "This payout route is unavailable. No funds have moved.",
         });
       }
     },

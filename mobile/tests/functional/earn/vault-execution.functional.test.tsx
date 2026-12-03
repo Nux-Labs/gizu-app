@@ -1,3 +1,5 @@
+import { ExternalEthRequired } from "@/domain/earn/vaultExecution";
+import { clipboardService } from "@/services/clipboard";
 import { openEarnLink } from "../../support/earnNavigation";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
 import { AbortController as NativeAbortController } from "abort-controller";
@@ -26,7 +28,7 @@ const intent: EarnIntent & {
 } = {
   status: "prepared",
   version: "gizu-earn-v1",
-  intentId: "earn-v1:wallet:ethereum-usdc",
+  intentId: `earn-v1:${walletId}:ethereum-usdc`,
   walletId,
   profileId: "ethereum-usdc",
   sourceAddress: address,
@@ -890,4 +892,50 @@ test("multi-account review authorizes each leg separately and gates payouts unti
     screen.getByRole("button", { name: "Review and authorize wallet 1 payout from account 4" }),
   ).toBeEnabled();
   expect(payout.execute).not.toHaveBeenCalled();
+});
+
+test("reopens the funded cycle, copies the investment address, refreshes gas and separately approves the vault deposit", async () => {
+  const advance = jest.fn();
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    reviewPrivateEarnDeposit: jest.fn(),
+    privateFunding: {
+      advance,
+      load: jest.fn().mockResolvedValue({
+        id: "private_saved",
+        budget: "10000000",
+        slot: 2,
+        hold: "confirmed",
+        invest: "confirmed",
+        fundedIntent: intent,
+        investmentReceivedAtoms: "8900000",
+      }),
+    },
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+  });
+  const copy = jest.spyOn(clipboardService, "copy").mockResolvedValue();
+  const vault = setup();
+  vault.plan.mockRejectedValueOnce(
+    new ExternalEthRequired("400000000000000", "100000000000000", Date.now() + 45000),
+  );
+  await open();
+  await userEvent.press(await screen.findByRole("button", { name: "Continue to vault deposit" }));
+  expect(
+    await screen.findByText("The investment wallet received 8.9 USDC on Ethereum."),
+  ).toBeVisible();
+  expect(await screen.findByText(/Estimated additional ETH: 0.0004 ETH/)).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Copy investment wallet address" }));
+  expect(copy).toHaveBeenCalledWith(invest);
+  await userEvent.press(screen.getByRole("button", { name: "Check balance again" }));
+  expect(vault.plan).toHaveBeenLastCalledWith(
+    expect.objectContaining({ intentId: intent.intentId }),
+    "vaultDeposit",
+    expect.anything(),
+    "external",
+  );
+  expect(vault.execute).not.toHaveBeenCalled();
+  await userEvent.press(await screen.findByRole("button", { name: "Authorize deposit" }));
+  expect(await screen.findByText(/Pendle USDC position · 9.95 USDC deposited/)).toBeVisible();
+  expect(advance).not.toHaveBeenCalled();
 });

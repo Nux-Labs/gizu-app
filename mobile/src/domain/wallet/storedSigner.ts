@@ -169,6 +169,7 @@ export type FundingCashObservation = {
   syncPending: boolean;
 };
 export type OwnedPortfolioPosition = OwnedPortfolioAsset & {
+  readOnly?: boolean;
   vault?: import("../earn/vaults").VaultRefV1;
   descriptor?: import("../earn/vaults").VaultDescriptorV1;
   walletGeneration?: string;
@@ -338,6 +339,14 @@ export interface StoredSignerContract {
   getSwapStatus(gateway: string): Promise<StoredSwapView | { phase: "NONE" }>;
   cancelSwap(gateway: string): Promise<StoredSwapView>;
   /** Native intent review, authorization and immutable public wallet pair. No signing. */
+  getPrivateEarnFunding?(walletId: string): Promise<unknown>;
+  advancePrivateEarnFunding?(
+    walletId: string,
+    budget: string,
+    id: string,
+    slot: number,
+  ): Promise<unknown>;
+  reviewPrivateEarnDeposit?(walletId: string, budget: string): Promise<unknown>;
   prepareEarnIntent?(walletId: string, profile: string): Promise<unknown>;
   getEarnIntent?(walletId: string): Promise<unknown>;
   /** Native-only authentication/signature and transport; public balance result only. */

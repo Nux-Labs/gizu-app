@@ -38,6 +38,7 @@ export function registerEarnPlanningRoutes(
                 .max(128)
                 .regex(/^[-a-zA-Z0-9_]+$/),
               revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+              gasFunding: z.literal("external").optional(),
               existingSharesScope: z.literal("include-existing").optional(),
             })
             .strict(),
@@ -47,7 +48,11 @@ export function registerEarnPlanningRoutes(
       async (request, reply) =>
         reply
           .header("Cache-Control", "no-store")
-          .send(await deposit.plan(request.body)),
+          .send(
+            request.body.gasFunding === "external"
+              ? await deposit.plan(request.body, "external")
+              : await deposit.plan(request.body),
+          ),
     );
   if (source)
     app.withTypeProvider<ZodTypeProvider>().post(

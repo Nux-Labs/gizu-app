@@ -238,8 +238,35 @@ details are in [portfolio](NATIVE_SIGNER_PORTFOLIO.md) and
 
 ## iOS parity rollout
 
+Home and Earn display a restored legacy Ethereum Pendle USDC position using the
+wallet addresses recorded by its saved cycles, including older hold/invest pairs
+and distributed investment wallets. iOS combines the shares and their estimated
+USDC value at one canonical block. An unsuccessful refresh shows the last
+verified observation when available. Restored positions are read-only.
+
+On the original iOS wallet, the legacy Ethereum deposit screen can review a budget
+from the shared private USDC balance. The review checks for pending wallet activity,
+requests separate quotes for the 10% hold and remaining investment payouts, and estimates the vault
+deposit assuming the investment wallet receives the quoted USDC and has gas
+supplied separately. A disposable Ethereum fork measures deposit gas and the
+withdrawal reserve. The review expires and creates no payout or wallet allocation.
+
+After a successful review, the original iPhone can fund the two wallets in that
+cycle. Each payout gets its own fresh executable quote and passkey confirmation.
+The encrypted Earn journal retains the signed intent before submission. Reopening
+the review shows the saved amounts and progress. A retry uses the same signed
+intent, and the investment payout becomes available after the hold payout has a
+verified finalized Ethereum receipt. Funding ends with USDC in the two wallets.
+Once both receipts are confirmed, **Continue to vault deposit** opens the same
+cycle’s investment wallet and shows its received USDC. Earn restores this entry
+after reopening. If more ETH is needed, the review shows the amount, including
+the withdrawal reserve, and lets the user copy the Ethereum investment address.
+**Check balance again** refreshes the estimate after a top-up. The vault deposit
+requires a separate approval. Saved vault operations resume through their journal,
+and a confirmed deposit displays the deposited USDC amount.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
-shared Rust policy and Swift encrypted journals. Source sponsorship, private
+shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
 payouts, Ethereum Fusion liquidity, Robinhood sponsored execution and the Android
 partial-withdrawal journey are not enabled by those capabilities. Sufficient
 Ethereum USDC/ETH and the applicable explicit review are still required; this is

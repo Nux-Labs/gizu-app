@@ -441,6 +441,7 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     anvilPath: secret.EARN_ANVIL_PATH,
     auroraApiKey: secret.AURORA_API_KEY,
   };
+  const ethereumDeposit = new EthereumDepositPlanner(ethereumPlannerConfig);
   registerEarnPreviewRoutes(
     app,
     new RobinhoodDepositPreviewPlanner(hoodConfig),
@@ -448,10 +449,11 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
       auroraApiKey: secret.AURORA_API_KEY,
       auroraFeeQualification: auroraFeeQualification,
     }),
+    ethereumDeposit,
   );
   registerEarnPlanningRoutes(
     app,
-    new EthereumDepositPlanner(ethereumPlannerConfig),
+    ethereumDeposit,
     fundingGateways[143].planner,
     new EthereumWithdrawalPlanner(ethereumPlannerConfig),
     new RobinhoodDepositPlanner(hoodConfig),

@@ -144,6 +144,27 @@ and inconclusive checks leave the payment pending. Final results are encrypted
 locally for this wallet generation. Checking a payment preserves the spending
 lock and all reservations. Earn, swaps and private payouts use separate journals.
 
+### Sync from an original iOS wallet
+
+**Account → Wallet recovery → Sync encrypted transfer activity** publishes the
+wallet’s allocation metadata and active and archived ordinary MON transfers.
+The user confirms with their passkey. Once enabled, signing or retrying an
+ordinary transfer requires the backend to acknowledge its encrypted snapshot
+before the app broadcasts it. A manual sync also captures later local status
+changes. Users still need their exported backup and original passkey.
+
+The writer accepts verified original wallets and checks the exact last
+acknowledged encrypted root before publishing. Backup-only and read-only
+restores cannot publish. A concurrent change or missing committed root stops
+the upload. An interrupted root write is retried using the same encrypted
+manifest. Page allocation and cleanup are recorded locally under the device key.
+
+The current cross-platform writer covers ordinary transfer journals. If the
+wallet contains Swap, holdings, Earn vault, private withdrawal, discovery or
+funding-reservation journals, it refuses the upload before publishing an
+incomplete recovery history. The Android importer test reads the snapshot
+produced by the Swift writer and checks the signed bytes and transaction hash.
+
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an
 optional operation ID. Reconciliation must preserve outstanding ownership,

@@ -79,6 +79,66 @@ extension WalletCeremony {
 
 @available(iOS 18.0, *)
 extension WalletCeremony {
+  func reviewPrivateEarnDeposit(walletId: String, budget: String) async throws -> [String: Any] {
+    try checkAuthorization()
+    try require(try FundingAtoms.validate(budget) != "0")
+    let wallet = try flowWallet(walletId)
+    defer { wallet.close() }
+    guard wallet.id == wallet.journalId, !wallet.discoveryRecoveryRequired, !wallet.earnRecoveryRequired
+    else { return ["status": "recovery"] }
+    let cycles = try JSONSerialization.jsonObject(with: Data(wallet.earnCycles.utf8)) as? [[String: Any]]
+    guard let cycles, [0,1].contains(wallet.earnChain), !wallet.selectedVaultCycle,
+      !cycles.contains(where: { $0["cycleIndex"] as? Int == wallet.earnCycleIndex && $0["distribution"] != nil })
+    else { return ["status": "cycleUnavailable"] }
+
+    func checkActivity() throws {
+      try assertCashoutCanStart(store: store, record: wallet)
+      try assertCashoutInactive(store: store, record: wallet)
+      let journal = EarnFlowJournal(store: store, record: wallet)
+      try require(try journal.reservedAdmissionIds().isEmpty)
+      for row in try journal.activeRows() where !row.cancelled {
+        guard case .complete = try row.next() else { throw WalletFailure.unavailable }
+      }
+    }
+    func checkCurrent() throws {
+      try checkPrivateRead(wallet)
+      let current = try flowWallet(walletId)
+      defer { current.close() }
+      try require(current.journalId == wallet.journalId && current.earnChain == wallet.earnChain &&
+        current.earnCycles == wallet.earnCycles && current.earnCycleIndex == wallet.earnCycleIndex &&
+        !current.discoveryRecoveryRequired && !current.earnRecoveryRequired)
+    }
+    do { try checkActivity() } catch { return ["status": "pending"] }
+    do { try checkPrivateRead(wallet) } catch {
+      let screen = try await presentWalletUI()
+      try await screen.confirm("Review private USDC funding",
+        "Allow Gizu to check your private balance and request estimates for your two Ethereum wallets. This only authorizes a balance read.")
+      _ = try await authorize(wallet.credential, walletId: walletId, purpose: "earn-private-review:v1")
+      let current = try flowWallet(walletId)
+      defer { current.close() }
+      try require(current.journalId == wallet.journalId)
+      try grantPrivateReads(current)
+    }
+    let balance = try await SwapFundingServices.readPrivateBalance(wallet, authority: checkCurrent)
+    let available = try rpcText(balance, "available")
+    let observed = (balance["timestampMs"] as? NSNumber)?.int64Value ?? 0
+    guard !FundingAtoms.less(available, budget) else {
+      return ["status":"insufficient","available":available,"expiresAtMs":observed + 60000]
+    }
+    let pair = try deriveEarnCycleAddresses(entropy:wallet.entropy, chainId:1, cycleIndex:UInt32(wallet.earnCycleIndex))
+    try require(pair.count == 2)
+    let account = try deriveAccountAddresses(entropy: wallet.entropy)[2]
+    let result = try await ConfidentialBalance().reviewIncomingFunding(
+      budget: budget, available: available, observed: observed, account: account,
+      holdOwner: pair[0], investOwner: pair[1], checkCurrent: checkCurrent)
+    try checkCurrent()
+    do { try checkActivity() } catch { return ["status":"pending"] }
+    if let expiry = result["expiresAtMs"] as? Int64, expiry <= Int64(Date().timeIntervalSince1970 * 1000) {
+      return ["status":"expired"]
+    }
+    return result
+  }
+
   func readEarnBalance(walletId:String) async throws -> [String:Any] {
     let identity=try store.load()
     let credential=identity.credential, journal=identity.journalId, chain=identity.earnChain, cycle=identity.earnCycleIndex

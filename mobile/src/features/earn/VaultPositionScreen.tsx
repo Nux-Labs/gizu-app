@@ -36,7 +36,7 @@ export function VaultPositionScreen({
       ? coverage.registeredCanWithdraw(vault.vault, amount)
       : false;
   const pendingDeposit = vault ? coverage.registeredPendingDeposit(vault.vault) : undefined;
-  const idle = amount !== null && BigInt(amount) === 0n && !canWithdraw;
+  const hasBalance = amount !== null && BigInt(amount) > 0n;
   const withdrawal = vault ? { vault } : { profileId: profileId! };
   return (
     <Screen>
@@ -84,7 +84,13 @@ export function VaultPositionScreen({
           )
         }
       />
-      {!idle && <Typography>Your funds remain invested until you choose to withdraw.</Typography>}
+      {position?.readOnly ? (
+        <Typography>Recovered position · read-only</Typography>
+      ) : (
+        hasBalance && (
+          <Typography>Your funds remain invested until you choose to withdraw.</Typography>
+        )
+      )}
       <Button
         label="Withdraw"
         disabled={!profile || !canWithdraw}

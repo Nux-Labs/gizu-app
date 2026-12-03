@@ -34,7 +34,11 @@ function validateOwner(owner: EarnOwner) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(owner.walletId))
     throw new Error("Verified source wallet required.");
 }
-function decode(value: unknown, owner: EarnOwner, requested?: EarnProfileId): EarnWalletState {
+export function decodeEarnWalletState(
+  value: unknown,
+  owner: EarnOwner,
+  requested?: EarnProfileId,
+): EarnWalletState {
   const row = object(value);
   if (
     !requested &&
@@ -176,7 +180,7 @@ export function createEarnWalletService(
         : await native.getEarnIntent(owner.walletId);
       if (attempt !== generation)
         throw new Error("Earn wallet operation cancelled. Check saved intent before retrying.");
-      return decode(value, owner, profile);
+      return decodeEarnWalletState(value, owner, profile);
     } finally {
       occupied = false;
     }
@@ -197,7 +201,7 @@ export function createEarnWalletService(
       if (!Array.isArray(rows) || rows.length > 256) throw new Error("Invalid native earn cycles.");
       const seen = new Set<string>();
       return rows.map((row) => {
-        const intent = decode(row, owner);
+        const intent = decodeEarnWalletState(row, owner);
         if (!("intentId" in intent) || seen.has(intent.intentId))
           throw new Error("Invalid native earn cycles.");
         seen.add(intent.intentId);
@@ -212,7 +216,7 @@ export function createEarnWalletService(
       const attempt = generation;
       const value = await native.prepareNewEarnIntent(owner.walletId, profile);
       if (attempt !== generation) throw new Error("Earn wallet operation cancelled.");
-      return decode(value, owner, profile) as EarnIntent;
+      return decodeEarnWalletState(value, owner, profile) as EarnIntent;
     },
     async prepareDistribution(owner, profile, budgetAtoms) {
       validateOwner(owner);
@@ -228,7 +232,7 @@ export function createEarnWalletService(
         budgetAtoms,
       );
       if (attempt !== generation) throw new Error("Earn wallet operation cancelled.");
-      const intent = decode(value, owner, profile) as EarnIntent;
+      const intent = decodeEarnWalletState(value, owner, profile) as EarnIntent;
       if (!intent.distribution) throw new Error("Native distribution plan is unavailable.");
       return intent;
     },
@@ -240,7 +244,7 @@ export function createEarnWalletService(
       if (!native?.selectEarnInvestmentSlot)
         throw new Error("Investment wallet selection requires the updated native build.");
       const attempt = generation;
-      const intent = decode(
+      const intent = decodeEarnWalletState(
         await native.selectEarnInvestmentSlot(owner.walletId, intentId, slot),
         owner,
       );
@@ -261,7 +265,7 @@ export function createEarnWalletService(
       const attempt = generation;
       const value = await native.selectEarnIntent(owner.walletId, intentId);
       if (attempt !== generation) throw new Error("Earn wallet operation cancelled.");
-      const intent = decode(value, owner);
+      const intent = decodeEarnWalletState(value, owner);
       if (!("intentId" in intent) || intent.intentId !== intentId)
         throw new Error("Selected earn cycle changed.");
       return intent;

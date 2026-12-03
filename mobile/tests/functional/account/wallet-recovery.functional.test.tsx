@@ -207,3 +207,16 @@ test("read-only iOS recovery opens read-only payment review for the active walle
   expect(api.sync).not.toHaveBeenCalled();
   expect(api.cancel).not.toHaveBeenCalled();
 });
+
+test("an original iOS wallet can sync transfer activity independently of catalogue restore", async () => {
+  const api = service();
+  api.available.mockResolvedValue({ recovery: false, discovery: true });
+  api.status.mockResolvedValue({ ...initial, canSyncCatalogue: true });
+  render(<WalletRecoveryAction walletId="original" service={api} />);
+  await userEvent.press(
+    await screen.findByRole("button", { name: "Sync encrypted transfer activity" }),
+  );
+  expect(api.sync).toHaveBeenCalledWith("original");
+  expect(await screen.findByText(/Recovery metadata synced · revision 3/)).toBeVisible();
+  expect(api.restore).not.toHaveBeenCalled();
+});

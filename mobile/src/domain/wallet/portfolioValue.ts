@@ -149,7 +149,10 @@ export function portfolioAssetValue(row: OwnedPortfolioAsset, vault = false): st
 function canonicalRows<T extends OwnedPortfolioAsset>(rows: readonly T[]): T[] {
   const unique = new Map<string, T>();
   for (const row of rows) {
-    const key = `${row.chainId}:${row.token.toLowerCase()}:${row.owner?.toLowerCase() ?? "aggregate"}`;
+    // iOS registered vault rows use a stable per-slot asset ID and omit the owner.
+    const identity =
+      row.owner?.toLowerCase() ?? ("vault" in row && row.vault ? row.assetId : "aggregate");
+    const key = `${row.chainId}:${row.token.toLowerCase()}:${identity}`;
     const previous = unique.get(key);
     if (
       !previous ||

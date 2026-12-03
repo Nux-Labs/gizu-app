@@ -120,3 +120,27 @@ test("the approval floor preview allows 7%, leaving headroom for the 5% signing 
   await gateway.preview(input);
   assert.equal(slippage, 700);
 });
+
+test("Ethereum payout preview pins mainnet USDC and rejects unreviewed provider charges", async () => {
+  const eth = { ...input, profileChainId: 1 as const };
+  const base = fetcher();
+  const gateway = new EarnPayoutPreviewGateway(
+    { auroraApiKey: "test", auroraFeeQualification: qualification },
+    async (url, init) => {
+      assert.equal(
+        JSON.parse(String(init?.body)).destinationAsset,
+        "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+      );
+      return base(url, init);
+    },
+    () => now,
+  );
+  assert.equal((await gateway.preview(eth)).profileChainId, 1);
+  await assert.rejects(
+    new EarnPayoutPreviewGateway(
+      { auroraApiKey: "test", auroraFeeQualification: qualification },
+      fetcher({ integratorFeeBps: 4 }),
+      () => now,
+    ).preview(eth),
+  );
+});

@@ -90,9 +90,23 @@ export type VaultOperation = {
     actualFeeWei?: string;
   }[];
 };
+export class ExternalEthRequired extends Error {
+  constructor(
+    readonly amountWei: string,
+    readonly reserveWei: string,
+    readonly expiresAtMs: number,
+  ) {
+    super("Additional ETH is required in the investment wallet.");
+  }
+}
 export interface EarnVaultExecutionService {
   available(): Promise<boolean>;
-  plan(intent: EarnIntent, kind: VaultKind, signal: AbortSignal): Promise<VaultPlan>;
+  plan(
+    intent: EarnIntent,
+    kind: VaultKind,
+    signal: AbortSignal,
+    gasFunding?: "external",
+  ): Promise<VaultPlan>;
   list(intent: EarnIntent): Promise<VaultOperation[]>;
   execute(intent: EarnIntent, plan: VaultPlan): Promise<VaultOperation>;
   resume(intent: EarnIntent, operation: VaultOperation): Promise<VaultOperation>;

@@ -226,3 +226,31 @@ test("explicit existing-share scope records old position independently from new 
   assert.equal(result.simulation.postDepositShares, "150");
   assert.equal(result.existingSharesScope, "include-existing");
 });
+
+test("external ETH top-up includes the withdrawal reserve and rechecks the funded wallet without Fusion", async () => {
+  let eth = 1n;
+  const planner = new EthereumDepositPlanner(
+    { rpcUrl: "https://rpc.invalid" },
+    deps({
+      readState: async () => ({ ...state, eth }),
+      price: async () =>
+        assert.fail("external funding must not request Fusion"),
+    }),
+    () => 1000000,
+  );
+  const request = { owner, revision: 1, operationId: "funded" };
+  const estimate = await planner.plan(request, "external");
+  assert.ok("additionalEthWei" in estimate);
+  assert.equal(estimate.owner, owner);
+  assert.equal(
+    BigInt(estimate.additionalEthWei),
+    BigInt(estimate.depositGasWei) +
+      BigInt(estimate.withdrawalReserveWei) -
+      eth,
+  );
+  eth += BigInt(estimate.additionalEthWei);
+  const plan = await planner.plan(request, "external");
+  assert.ok("depositAmount" in plan);
+  assert.equal(plan.fusion, null);
+  assert.equal(plan.depositAmount, "950000");
+});

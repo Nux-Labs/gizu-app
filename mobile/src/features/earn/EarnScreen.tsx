@@ -1,11 +1,14 @@
+import { PrivateDepositReview, parseFunding, type FundedDeposit } from "./PrivateDepositReview";
+import { getStoredEarnSigner } from "@/services/wallet/nativeBridge";
 import { DepositJourneyScreen } from "./DepositJourneyScreen";
 import { LegacyEthereumDepositScreen } from "./LegacyEthereumDepositScreen";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 import type {
   NativeStackNavigationProp,
   NativeStackScreenProps,
 } from "@react-navigation/native-stack";
+import { formatUsdc } from "@/domain/wallet/amounts";
 import { TextInput, View } from "react-native";
 import { Screen } from "@/components/templates/Screen";
 import { Typography } from "@/components/atoms/Typography";
@@ -13,6 +16,9 @@ import { Button } from "@/components/atoms/Button";
 import { Choice } from "@/components/molecules/Choice";
 import { Surface } from "@/components/molecules/Surface";
 import { BackAction } from "@/navigation/BackAction";
+import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
+import { VaultPositionSummary } from "@/features/wallet/VaultPositionCard";
+import { portfolioVaultPosition, vaultNames } from "@/domain/wallet/portfolioValue";
 import { useFundingWallet } from "@/features/wallet/WalletProvider";
 import { earnProfiles, type EarnProfileId } from "@/domain/earn/types";
 import { useEarn } from "./EarnProvider";
@@ -79,13 +85,36 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
   );
 }
 
+function FundedDepositScreen({ deposit }: { deposit: FundedDeposit }) {
+  return (
+    <Screen>
+      <BackAction fallback="Vaults" />
+      <Typography variant="title">Pendle USDC deposit</Typography>
+      <Typography>
+        The investment wallet received {formatUsdc(deposit.received)} USDC on Ethereum.
+      </Typography>
+      <VaultExecutionPanel
+        key={deposit.intent.intentId}
+        intent={deposit.intent}
+        presentation="funded"
+      />
+    </Screen>
+  );
+}
+
 /** Each new catalog Deposit request starts a fresh cycle; existing investments stay intact. */
 function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
   const earn = useEarn();
+  const walletId = useFundingWallet().session.walletId ?? "";
+  const signer = useMemo(() => getStoredEarnSigner(), []);
+  const review = profile === "ethereum-usdc" && signer?.reviewPrivateEarnDeposit;
+  const [funded, setFunded] = useState<FundedDeposit | null>(null);
   const [amount, setAmount] = useState("");
   const [initialIntentId, setInitialIntentId] = useState<string | null>(null);
   const [requested, setRequested] = useState(false);
   const intent = earn.state && "intentId" in earn.state ? earn.state : null;
+  if (funded && funded.intent.walletId === walletId && earn.state?.status !== "recoveryRequired")
+    return <FundedDepositScreen deposit={funded} />;
   if (requested && intent && intent.intentId !== initialIntentId && intent.profileId === profile)
     return (
       <LegacyEthereumDepositScreen
@@ -109,8 +138,9 @@ function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
         {earnProfiles[profile].vault}
       </Typography>
       <Typography>
-        Choose an amount to create a saved distribution of fresh investment wallets. Every wallet
-        invests in this vault after its fees and withdrawal reserve.
+        {review
+          ? "Enter your total private USDC budget to preview the two Ethereum payouts and the vault deposit. Review moves no funds. Each payout requires a separate approval."
+          : "Choose an amount to create a saved distribution of fresh investment wallets. Every wallet invests in this vault after its fees and withdrawal reserve."}
       </Typography>
       <TextInput
         accessibilityLabel="USDC deposit amount"
@@ -126,17 +156,29 @@ function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
           Recover your existing earn activity before starting another deposit.
         </Typography>
       )}
-      <Button
-        label="Prepare deposit wallets"
-        disabled={!canStart}
-        loading={earn.busy}
-        onPress={() => {
-          setInitialIntentId(intent?.intentId ?? null);
-          setRequested(true);
-          const budget = depositBudgetAtoms(amount);
-          if (budget) void earn.prepareDistribution?.(profile, budget);
-        }}
-      />
+      {review && (
+        <PrivateDepositReview
+          key={walletId}
+          walletId={walletId}
+          budget={depositBudgetAtoms(amount)}
+          review={review}
+          onContinue={setFunded}
+          funding={signer?.privateFunding}
+        />
+      )}
+      {(!review || earn.prepareDistribution) && (
+        <Button
+          label="Prepare deposit wallets"
+          disabled={!canStart}
+          loading={earn.busy}
+          onPress={() => {
+            setInitialIntentId(intent?.intentId ?? null);
+            setRequested(true);
+            const budget = depositBudgetAtoms(amount);
+            if (budget) void earn.prepareDistribution?.(profile, budget);
+          }}
+        />
+      )}
       {earn.message !== "" && <Typography accessibilityRole="alert">{earn.message}</Typography>}
       {!earn.state && !earn.loading && (
         <Button
@@ -158,6 +200,39 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
   const profiles = profile ? [profile] : (Object.keys(earnProfiles) as EarnProfileId[]);
   const intent = earn.state && "intentId" in earn.state ? earn.state : null;
   const recovery = earn.state?.status === "recoveryRequired";
+  const portfolio = useOptionalMainnetWallet();
+  const restoredPosition = portfolioVaultPosition(portfolio?.snapshot, "ethereum-usdc");
+  const showRestoredPosition =
+    restoredPosition?.readOnly &&
+    (!restoredPosition.complete || restoredPosition.shareAtoms !== "0");
+  const privateSigner = useMemo(() => getStoredEarnSigner(), []);
+  const [completed, setCompleted] = useState<FundedDeposit | null>(null);
+  const [openFunded, setOpenFunded] = useState(false);
+  const walletId = wallet.session.walletId;
+  const selectedId = intent?.intentId;
+  useEffect(() => {
+    let live = true;
+    if (walletId && privateSigner?.privateFunding && selectedId && !recovery) {
+      void privateSigner.privateFunding
+        .load(walletId)
+        .then((value) => {
+          const saved = parseFunding(value, walletId);
+          if (live && saved?.fundedIntent?.intentId === selectedId && saved.investmentReceivedAtoms)
+            setCompleted({ intent: saved.fundedIntent, received: saved.investmentReceivedAtoms });
+        })
+        .catch(() => {});
+    }
+    return () => {
+      live = false;
+    };
+  }, [walletId, privateSigner, selectedId, recovery]);
+  const currentDeposit =
+    !recovery &&
+    completed?.intent.walletId === walletId &&
+    completed?.intent.intentId === selectedId
+      ? completed
+      : null;
+  if (openFunded && currentDeposit) return <FundedDepositScreen deposit={currentDeposit} />;
   if (newDeposit)
     return newDeposit === "robinhood-usdg" ? (
       <DepositJourneyScreen profileId={newDeposit} />
@@ -169,6 +244,27 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
       <BackAction fallback="Home" />
       <Typography variant="title">Deposit</Typography>
       <Typography>Use USDC from your wallet.</Typography>
+      {currentDeposit && (
+        <Button label="Continue to vault deposit" onPress={() => setOpenFunded(true)} />
+      )}
+      {!currentDeposit &&
+        !recovery &&
+        (!intent || (intent.profileId === "ethereum-usdc" && !intent.distribution)) &&
+        getStoredEarnSigner()?.reviewPrivateEarnDeposit && (
+          <Button
+            label="Review an Ethereum deposit from private USDC"
+            variant="secondary"
+            onPress={() => setNewDeposit("ethereum-usdc")}
+          />
+        )}
+      {showRestoredPosition && (
+        <Surface>
+          <View className="gap-2 p-5">
+            <Typography variant="heading">{vaultNames["ethereum-usdc"]}</Typography>
+            <VaultPositionSummary position={restoredPosition} />
+          </View>
+        </Surface>
+      )}
       {earn.cycles.length > 1 &&
         earn.cycles
           .filter((cycle) => !profile || cycle.profileId === profile)
@@ -200,7 +296,9 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
         <Typography accessibilityLiveRegion="polite">Checking saved earn intent…</Typography>
       ) : intent ? (
         <>
-          <Typography variant="heading">{earnProfiles[intent.profileId].name}</Typography>
+          {(!showRestoredPosition || intent.profileId !== "ethereum-usdc") && (
+            <Typography variant="heading">{earnProfiles[intent.profileId].name}</Typography>
+          )}
           <Button
             label="View saved investment"
             variant="secondary"

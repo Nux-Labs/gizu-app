@@ -69,7 +69,7 @@ public final class GizuStoredSignerModule: Module {
           // reviewed read paths are available until native reconciliation is complete.
           switch operation.description {
           case "getWalletState", "createWallet", "restoreWallet", "openWallet", "discoverWallets",
-            "getMainnetPortfolio", "getSwapDeposit", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
+            "getMainnetPortfolio", "sweepSwapAssets", "getSwapDeposit", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
             break
           default:
             try scope.store.requireReconciledCatalogue()
@@ -104,9 +104,15 @@ public final class GizuStoredSignerModule: Module {
       defer { record.close() }
       try require(record.id == walletId && record.verified)
       let state = try WalletDiscoveryStore(storage: storage, record: record).load()
-      promise.resolve(state.status(
+      var status = state.status(
         recoveryRequired: record.earnRecoveryRequired, running: discoveryWalletId == walletId,
-        catalogueRevision: record.catalogueRevision))
+        catalogueRevision: record.catalogueRevision)
+      if WalletCatalogueWriter.eligible(record) {
+        status["canSyncCatalogue"] = true
+        let writer = WalletCatalogueWriter(store: storage, wallet: record, remote: WalletCatalogueRemote())
+        status["revision"] = try writer.state().revision
+      }
+      promise.resolve(status)
     } catch {
       promise.reject("UNAVAILABLE", "Wallet discovery status is unavailable.")
     }
@@ -148,6 +154,9 @@ public final class GizuStoredSignerModule: Module {
 
     AsyncFunction("getWalletRecoveryStatus") { (walletId: String, promise: Promise) in
       Task { @MainActor in self.discoveryStatus(walletId, promise: promise) }
+    }
+    AsyncFunction("syncWalletRecovery") { (walletId: String, promise: Promise) in
+      self.run(promise, operation: "syncWalletRecovery") { try await $0.syncWalletCatalogue(walletId) }
     }
     AsyncFunction("reviewRestoredPayments") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "reviewRestoredPayments") {
@@ -363,6 +372,15 @@ public final class GizuStoredSignerModule: Module {
     AsyncFunction("readEarnBalance") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "readEarnBalance") { try await $0.readEarnBalance(walletId:walletId) }
     }
+    AsyncFunction("getPrivateEarnFunding") { (walletId: String, promise: Promise) in
+      self.run(promise, operation: "getPrivateEarnFunding") { try $0.savedPrivateFunding(walletId) }
+    }
+    AsyncFunction("advancePrivateEarnFunding") { (walletId: String, budget: String, id: String, slot: Int, promise: Promise) in
+      self.run(promise, operation: "advancePrivateEarnFunding") { try await $0.advancePrivateFunding(walletId,budget:budget,expectedId:id,slot:slot) }
+    }
+    AsyncFunction("reviewPrivateEarnDeposit") { (walletId: String, budget: String, promise: Promise) in
+      self.run(promise, operation: "reviewPrivateEarnDeposit") { try await $0.reviewPrivateEarnDeposit(walletId: walletId, budget: budget) }
+    }
     AsyncFunction("prepareEarnIntent") { (walletId: String, profile: String, promise: Promise) in
       self.run(promise, operation: "prepareEarnIntent") { try await $0.prepareEarnIntent(walletId: walletId, profile: profile) }
     }
@@ -418,6 +436,13 @@ public final class GizuStoredSignerModule: Module {
         try await $0.startSwap(
           target: target, amountAtoms: amountAtoms.isEmpty ? nil : amountAtoms, gateway: gateway,
           chainId: UInt64(clamping: chainId ?? 4663))
+      }
+    }
+    AsyncFunction("sweepSwapAssets") { (chainId: Int, tokens: [String], promise: Promise) in
+      self.run(promise, operation: "sweepSwapAssets", timeout: 60_000_000_000) { scope in
+        guard let chain = SwapChain(rawValue: UInt64(clamping: chainId)) else { throw WalletFailure.invalid }
+        return try await SwapAssetSweep(chain: chain, rpc: NativeMainnetPortfolioRPC(network: chain.network))
+          .discover(store: scope.store, catalogue: tokens)
       }
     }
     AsyncFunction("getSwapHoldings") { (target: String, chainId: Int?, promise: Promise) in

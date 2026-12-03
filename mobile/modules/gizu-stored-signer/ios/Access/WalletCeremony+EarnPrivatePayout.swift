@@ -230,3 +230,228 @@ private extension EarnNextAction {
     return false
   }
 }
+
+internal struct LegacyPrivateFunding: Codable, Equatable {
+  struct Leg: Codable, Equatable {
+    var quote: String?
+    var signed: String?
+    var submitted = false
+    var scan: CashoutScan?
+    var receipt: CashoutReceipt?
+    var received: String? { receipt?.receivedAtoms }
+    var status: String {
+      if received != nil { return "confirmed" }
+      if submitted { return "pending" }
+      return signed == nil ? "unsigned" : "submissionUnknown"
+    }
+  }
+  let id: String
+  let budget: String
+  let cycle: Int
+  var legs = [Leg(), Leg()]
+  var complete: Bool { legs.allSatisfy { $0.received != nil } }
+  var slot: Int { legs.firstIndex { $0.received == nil } ?? 2 }
+  func snapshot() -> [String: Any] {
+    ["id":id, "budget":budget, "slot":slot, "hold":legs[0].status, "invest":legs[1].status]
+  }
+
+  func fundedSnapshot(intent: [String: Any]) throws -> [String: Any] {
+    guard complete, let received = legs[1].receipt?.receivedAtoms, received != "0",
+      let quote = legs[1].quote, intent["cycleIndex"] as? Int == cycle,
+      intent["status"] as? String == "prepared", intent["profileId"] as? String == "ethereum-usdc",
+      let destinations = intent["destinations"] as? [[String: Any]], destinations.count == 2,
+      destinations[1]["role"] as? String == "invest", let owner = destinations[1]["address"] as? String,
+      try rpcText(CashoutJSON.object(quote), "destinationRecipient").lowercased() == owner.lowercased()
+    else { throw WalletFailure.invalid }
+    var result = snapshot()
+    result["fundedIntent"] = intent
+    result["investmentReceivedAtoms"] = try FundingAtoms.validate(received)
+    return result
+  }
+}
+
+extension EarnFlowJournal {
+  // The provider can see only bytes read back from the durable encrypted record.
+  // An interrupted response leaves those exact bytes available for the next attempt.
+  @MainActor func submitPrivateFunding(_ expected: LegacyPrivateFunding, slot: Int,
+    authorize: () throws -> Void, submit: (String) async throws -> Void) async throws -> LegacyPrivateFunding {
+    guard var current = try privateFunding(), current == expected, current.slot == slot,
+      current.legs.indices.contains(slot), let signed = current.legs[slot].signed else { throw WalletFailure.invalid }
+    if current.legs[slot].submitted { return current }
+    try authorize()
+    try await submit(signed)
+    try authorize()
+    current.legs[slot].submitted = true
+    try savePrivateFunding(current, replacing:expected)
+    return current
+  }
+}
+
+@available(iOS 18.0, *)
+@MainActor extension WalletCeremony {
+  private func fundingSnapshot(_ row: LegacyPrivateFunding, wallet: WalletRecord) throws -> [String: Any] {
+    guard row.complete, row.cycle == wallet.earnCycleIndex, wallet.earnChain == 1,
+      !wallet.selectedVaultCycle, !wallet.earnRecoveryRequired, !wallet.discoveryRecoveryRequired
+    else { return row.snapshot() }
+    return try row.fundedSnapshot(intent: earnIntent(walletId: wallet.id))
+  }
+
+  func savedPrivateFunding(_ walletId: String) throws -> Any {
+    let wallet = try flowWallet(walletId)
+    defer { wallet.close() }
+    guard wallet.id == wallet.journalId else { return NSNull() }
+    guard let row = try EarnFlowJournal(store:store,record:wallet).privateFunding(forCycle:wallet.earnCycleIndex) else { return NSNull() }
+    return try fundingSnapshot(row,wallet:wallet)
+  }
+
+  func advancePrivateFunding(_ walletId: String, budget: String, expectedId: String, slot: Int) async throws -> [String:Any] {
+    let wallet = try flowWallet(walletId)
+    defer { wallet.close() }
+    try require(wallet.id == wallet.journalId && !wallet.discoveryRecoveryRequired && !wallet.earnRecoveryRequired &&
+      !wallet.selectedVaultCycle && [0,1].contains(wallet.earnChain))
+    guard let history = try JSONSerialization.jsonObject(with: Data(wallet.earnCycles.utf8)) as? [[String:Any]],
+      !history.contains(where: { $0["cycleIndex"] as? Int == wallet.earnCycleIndex && $0["distribution"] != nil })
+    else { throw WalletFailure.invalid }
+    let journal = EarnFlowJournal(store:store,record:wallet)
+    let previous = try journal.privateFunding(forCycle:wallet.earnCycleIndex)
+    if let previous, previous.id != expectedId || previous.slot != slot || previous.complete {
+      return try fundingSnapshot(previous,wallet:wallet)
+    }
+    try require(try FundingAtoms.validate(budget) == budget && budget.count > 1)
+    if previous == nil {
+      try require(expectedId.isEmpty && slot == 0)
+      try assertCashoutCanStart(store:store,record:wallet)
+    }
+    try require(try CashoutJournal(store:store,record:wallet).active() == nil &&
+      journal.reservedAdmissionIds().isEmpty && journal.activeRows().isEmpty)
+    try assertSwapInactiveForPrivateSpend(store:store,record:wallet)
+    try require(try EarnVaultJournal(store:store,record:wallet).all().allSatisfy { !$0.blocked })
+    var row = previous ?? LegacyPrivateFunding(id:"private_" + UUID().uuidString, budget:budget, cycle:wallet.earnCycleIndex)
+    try require(row.budget == budget && row.cycle == wallet.earnCycleIndex && row.slot == slot)
+    var persisted = previous
+    func save() throws {
+      try checkAuthorization()
+      try journal.savePrivateFunding(row, replacing:persisted)
+      persisted = row
+    }
+    let api = ConfidentialBalance()
+    let account = try deriveAccountAddresses(entropy:wallet.entropy)[2]
+    let owners = try deriveEarnCycleAddresses(entropy:wallet.entropy, chainId:1, cycleIndex:UInt32(row.cycle))
+    let hold = String(budget.dropLast())
+    let amount = slot == 0 ? hold : FundingAtoms.subtract(budget, hold)
+    let owner = owners[slot]
+    let role = slot == 0 ? "hold" : "invest"
+    let op = row.id + "_" + String(slot)
+    func auth() async throws -> [String:Any] {
+      try checkPrivateRead(wallet)
+      let proof = try await earnSharedReturnRead(wallet, account:account, api:api)
+      try checkPrivateRead(wallet)
+      return ["standard":"erc191","payload":proof.payload,"signature":proof.signature]
+    }
+    do { try checkPrivateRead(wallet) } catch {
+      let screen = try await presentWalletUI()
+      try await screen.confirm("Check private funding", "Allow a private balance and payout status check.")
+      _ = try await authorize(wallet.credential,walletId:walletId,purpose:"earn-private-funding-read")
+      try grantPrivateReads(wallet)
+    }
+
+    let submitter = NativeCashoutGateway(authenticate:{ _ in throw WalletFailure.invalid })
+    if row.legs[slot].signed == nil {
+      let quote = try await api.ethereumFundingQuote(["version":2,"profileChainId":1,"operationId":op,
+        "signedData":try await auth(),"recipient":owner,"amountAtoms":amount])
+      let balance = try await SwapFundingServices.readPrivateBalance(wallet) { try self.checkPrivateRead(wallet) }
+      try require(try !FundingAtoms.less(rpcText(balance,"available"), slot == 0 ? budget : amount))
+      let source: [String:Any] = ["kind":"swap","profileChainId":0,"cycleIndex":0,"address":account,"amountAtoms":budget]
+      let proposal: [String:Any] = ["version":2,"kind":"privateEarnPayout","operationId":row.id,"revision":1,
+        "profileChainId":1,"cycleIndex":row.cycle,"leg":role,"splitOffsetAtoms":"0","creditedAtoms":budget,
+        "amountAtoms":amount,"expectedSigner":account,"expectedRecipient":owner,"minimumDestinationAtoms":try rpcText(quote,"minimumDestinationAtoms"),
+        "deadlineMs":try CashoutJSON.uint(quote,"expiresAtMs"),"source":source]
+      let core = try PrivateEarnPayoutOperation(proposal:CashoutJSON.text(proposal), entropy:wallet.entropy)
+      defer { core.invalidate() }
+      let intent = try EarnValues.object(quote["intent"] as Any)
+      let payload = try rpcText(intent,"payload")
+      let nonce = try rpcText(CashoutJSON.object(payload),"nonce")
+      for saved in row.legs.compactMap(\.signed) {
+        let message = try rpcText(CashoutJSON.object(saved),"payload")
+        try require(try rpcText(CashoutJSON.object(message),"nonce") != nonce)
+      }
+      try CashoutJournal(store:store,record:wallet).assertFreshNonce(source:account,nonce:nonce,operationId:op,index:slot)
+      let evidence = try CashoutJSON.text(["nonce":nonce,
+        "payloadHash":cashoutHash(payload),"reservationId":"0x" + randomBytes().map { String(format:"%02x",$0) }.joined(),
+        "reservedAtoms":amount,"unresolved":false])
+      let prepared = try CashoutJSON.text(quote)
+      _ = try core.prepare(preparedJson:prepared,balanceJson:CashoutJSON.text(balance),journalEvidence:evidence)
+      let hash = try core.reviewHash()
+      let screen = try await presentWalletUI()
+      let minimum = try rpcText(quote,"minimumDestinationAtoms")
+      let quoteBody = try EarnValues.object(quote["quoteResponse"] as Any)
+      let terms = try EarnValues.object(quoteBody["quote"] as Any)
+      let estimated = try FundingAtoms.validate(rpcText(terms,"amountOut"))
+      let fee = try CashoutJSON.uint(quote,"providerFeeBps")
+      let message = """
+        Total private USDC budget: \(cashoutUSDC(budget)).
+        Send \(cashoutUSDC(amount)) USDC from your shared private balance.
+        Ethereum \(role) wallet: \(owner)
+        Updated estimate: \(cashoutUSDC(estimated)) USDC. Guaranteed minimum: \(cashoutUSDC(minimum)) USDC.
+        Provider fee: \(fee) bps. Maximum total deduction: \(cashoutUSDC(FundingAtoms.subtract(amount, minimum))) USDC.
+        This approval covers only this payout. Depositing into the vault requires a separate approval.
+        """
+      try await screen.confirm("Approve the " + role + " payout", message)
+      _ = try await authorize(wallet.credential,walletId:walletId,purpose:"earn-private-payout:" + hash)
+      try checkAuthorization()
+      try store.bindEarnChain(wallet,chain:1)
+      try core.approve(reviewHash:hash)
+      row.legs[slot].quote = prepared
+      row.legs[slot].signed = try core.sign(journalEvidence:evidence)
+      try save()
+    }
+    guard let signed = row.legs[slot].signed, let prepared = row.legs[slot].quote else { throw WalletFailure.invalid }
+    do {
+      row = try await journal.submitPrivateFunding(row,slot:slot,authorize:checkAuthorization) {
+        let acknowledgement = try await submitter.submit($0)
+        // A hashless response can still settle. Keep exact replay available until a receipt proves delivery.
+        guard let hash = acknowledgement["intentHash"] as? String, !hash.isEmpty, hash.utf8.count <= 256
+        else { throw WalletFailure.unavailable }
+      }
+      persisted = row
+    } catch { try checkAuthorization() }
+    let quote = try CashoutJSON.object(prepared)
+    func status(_ hash: String? = nil) async throws -> [String:Any] {
+      var body: [String:Any] = ["signedData":try await auth(),"recoveryEnvelope":try rpcText(quote,"recoveryEnvelope"),
+        "submittedIntent":try CashoutJSON.object(signed)]
+      body["destinationTransactionHash"] = hash
+      let proof = try await api.ethereumFundingStatus(body)
+      try require(proof["authenticated"] as? Bool == true && proof["operationScoped"] as? Bool == true &&
+        proof["verification"] as? String == "signed-route-receipt-v1" && proof["operationId"] as? String == op)
+      for key in ["destinationRecipient","confidentialAccount","destinationToken","assetId","destinationAssetId",
+        "amountAtoms","minimumDestinationAtoms"] {
+        try require(try rpcText(proof,key).lowercased() == rpcText(quote,key).lowercased())
+      }
+      let observed = try CashoutJSON.uint(proof,"observedAtMs")
+      let age = Date().timeIntervalSince1970 * 1000 - Double(observed)
+      try require(proof["destinationChainId"] as? Int == 1 && (-5000...60000).contains(age))
+      return proof
+    }
+    let progress = try await status()
+    guard progress["status"] as? String == "awaitingReceipt" else {
+      try require(progress["status"] as? String == "pending")
+      return try fundingSnapshot(row,wallet:wallet)
+    }
+    let scanner = CashoutReceipts(rpc:NativeMainnetPortfolioRPC(network:.ethereum), earnAsset:(1,EarnValues.usdc.lowercased()))
+    let scan = try await scanner.scan(quote:quote,saved:row.legs[slot].scan)
+    row.legs[slot].scan = scan
+    try save()
+    for hash in scan.transactionHashes {
+      // Unrelated ERC-20 transfers can appear in the same recipient scan.
+      guard let proof = try? await status(hash), proof["status"] as? String == "paid",
+        let receipt = proof["receipt"] as? [String:Any] else { try checkAuthorization(); continue }
+      var used = Set<String>()
+      let received = try await confirmEarnPayoutReceipts([receipt],hashes:[hash],quote:quote,scanner:scanner,used:&used)
+      try require(try received == rpcText(proof,"receivedAtoms") && !FundingAtoms.less(received,rpcText(quote,"minimumDestinationAtoms")))
+      row.legs[slot].receipt = try JSONDecoder().decode(CashoutReceipt.self, from:JSONSerialization.data(withJSONObject:receipt))
+      try save()
+      break
+    }
+    return try fundingSnapshot(row,wallet:wallet)
+  }
+}
