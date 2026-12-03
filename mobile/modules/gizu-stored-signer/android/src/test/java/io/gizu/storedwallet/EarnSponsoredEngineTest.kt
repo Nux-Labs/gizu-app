@@ -10,6 +10,135 @@ import uniffi.gizu_stored_signer_core.*
 
 class EarnSponsoredEngineTest {
   @Test
+  fun slowQuoteBindingRefreshesStateBeforeUnsignedValidation() = runBlocking {
+    preparationRefreshesStateAfterProviderDelay(delayQuote = true)
+  }
+
+  @Test
+  fun slowSuccessfulSponsorshipRefreshesStateBeforeFinalReview() = runBlocking {
+    preparationRefreshesStateAfterProviderDelay(delayQuote = false)
+  }
+
+  private suspend fun preparationRefreshesStateAfterProviderDelay(delayQuote: Boolean) {
+    val journal = setup()
+    val rpc = Rpc()
+    var clock = 100uL
+    val provider =
+      object : TransferRpc {
+        override suspend fun call(method: String, params: JSONArray): Any {
+          val result = rpc.call(method, params)
+          if (method == "pm_getPaymasterData" && !delayQuote) clock += 16uL
+          return result
+        }
+      }
+    val signer =
+      Signer(onPrepare = { check(clock - it.observedAt <= 15uL) { "Stale signing state" } })
+    EarnSponsoredEngine(
+        store(),
+        journal,
+        rpc,
+        provider,
+        { _, _ -> signer },
+        { state().copy(observedAt = clock) },
+        {
+          if (delayQuote) clock += 16uL
+          null
+        },
+      )
+      .use { engine ->
+        val review = engine.prepare("hood-1", 1)
+        assertEquals("operation", review.kind)
+        assertFalse(journal.get("hood-1").has("signedUserOperation"))
+        assertFalse(journal.get("hood-1").has("authorization"))
+        assertEquals(0, signatures)
+        assertEquals(0, rpc.sent)
+      }
+  }
+
+  @Test
+  fun sponsorshipStateChangesCannotBeAdoptedByAnUnsignedReview() = runBlocking {
+    for (change in
+      listOf<(NativeSponsoredState) -> NativeSponsoredState>(
+        { it.copy(entryPointNonce = "0x1") },
+        { it.copy(transactionNonce = 5uL, latestTransactionNonce = 5uL) },
+        { it.copy(senderCode = "0x") },
+        { it.copy(tokenCodeHash = "0x" + "c".repeat(64)) },
+        { it.copy(tokenBalanceAtoms = "1") },
+      )) {
+      val journal = setup()
+      val rpc = Rpc()
+      var current = state()
+      val provider =
+        object : TransferRpc {
+          override suspend fun call(method: String, params: JSONArray): Any {
+            val result = rpc.call(method, params)
+            if (method == "pm_getPaymasterData") current = change(current)
+            return result
+          }
+        }
+      EarnSponsoredEngine(
+          store(),
+          journal,
+          rpc,
+          provider,
+          { _, _ -> Signer() },
+          { current },
+          { null },
+        )
+        .use { engine ->
+          assertThrows(Exception::class.java) { runBlocking { engine.prepare("hood-1", 1) } }
+          assertFalse(journal.get("hood-1").has("signedUserOperation"))
+          assertFalse(journal.get("hood-1").has("authorization"))
+          assertEquals(0, signatures)
+          assertEquals(0, rpc.sent)
+        }
+    }
+  }
+
+  @Test
+  fun delegationRefreshesPublicStateAfterQuoteBindingWithoutSigning() = runBlocking {
+    val journal = setup()
+    val derived = deriveEarnCycleAddresses(ByteArray(32), 4663uL, 0u)[1]
+    journal.update("hood-1", 1) { it.getJSONObject("proposal").put("expectedFrom", derived) }
+    val rpc = Rpc()
+    val provider =
+      object : TransferRpc {
+        override suspend fun call(method: String, params: JSONArray): Any =
+          if (method == "eth_supportedEntryPoints") JSONArray().put(EARN_ENTRY_POINT)
+          else rpc.call(method, params)
+      }
+    var quoteLoaded = false
+    EarnSponsoredEngine(
+        store(),
+        journal,
+        rpc,
+        provider,
+        { _, _ -> error("Delegation uses the native signer") },
+        {
+          state()
+            .copy(
+              owner = derived,
+              senderCode = "0x",
+              observedAt =
+                (System.currentTimeMillis() / 1000 - if (quoteLoaded) 0 else 16).toULong(),
+            )
+        },
+        {
+          quoteLoaded = true
+          null
+        },
+      )
+      .use { engine ->
+        val review = engine.prepare("hood-1", 2)
+        assertEquals("delegation", review.kind)
+        assertFalse(journal.get("hood-1").has("authorization"))
+        assertFalse(journal.get("hood-1").has("signedUserOperation"))
+        assertEquals(0, signatures)
+        assertEquals(0, rpc.sent)
+      }
+  }
+
+  @Test
   fun fundsMovedAfterReviewStopSigningWithAnInsufficientFundsResult() = runBlocking {
     val journal = setup()
     val rpc = Rpc()
@@ -429,6 +558,7 @@ class EarnSponsoredEngineTest {
   private inner class Signer(
     private val changed: Boolean = false,
     private val onSign: () -> Unit = {},
+    private val onPrepare: (NativeSponsoredState) -> Unit = {},
   ) : NativeSponsoredSigner {
     private var unsigned = ""
 
@@ -439,6 +569,7 @@ class EarnSponsoredEngineTest {
       quote: NativeEarnQuoteBinding?,
       authorization: NativeSignedEarnAuthorization?,
     ): String {
+      onPrepare(state)
       unsigned = userOperation
       return if (changed) "changed review" else "full exact review"
     }

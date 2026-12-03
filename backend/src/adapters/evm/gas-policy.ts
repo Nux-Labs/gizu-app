@@ -120,6 +120,20 @@ export function fundingApproval(cap: bigint, profile: FundingProfile): bigint {
   const target = mulDiv(cap, 101n, 100n, "ceil");
   return target > upperBound ? upperBound : target;
 }
+/** Reserve 5% market movement before funding terms are reviewed or sponsored. */
+export function fundingGasPrices(quoted: {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+}) {
+  const maximum = uint256(quoted.maxFeePerGas, true);
+  const priority = uint256(quoted.maxPriorityFeePerGas);
+  if (priority > maximum) throw new Error("Invalid funding gas prices");
+  return {
+    maxFeePerGas: mulDiv(maximum, 105n, 100n, "ceil"),
+    maxPriorityFeePerGas: mulDiv(priority, 105n, 100n, "ceil"),
+  };
+}
+
 /** A feasible reserve never shrinks while calldata and provider quotes change. */
 export function feeEnvelope(
   previousBudget: bigint,

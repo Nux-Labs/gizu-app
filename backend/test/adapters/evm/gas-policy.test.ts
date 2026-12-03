@@ -226,37 +226,67 @@ test("Swap approvals across small protocol caps satisfy unchanged native bounds"
   }
 });
 
-test("bounded preverification headroom covers small Arbitrum estimate drift before final sponsorship", async () => {
+test("five-percent preverification headroom covers four-percent drift and its exact boundary", async () => {
+  for (const laterEstimate of [104n, 105n]) {
+    let estimates = 0;
+    const refreshed: (typeof op)[] = [];
+    const sponsorships: `0x${string}`[] = [];
+    const result = await estimateWithFreshPaymaster(
+      op,
+      async () => ({
+        callGasLimit: 1n,
+        preVerificationGas: estimates++ === 0 ? 100n : laterEstimate,
+        verificationGasLimit: 1n,
+        paymasterPostOpGasLimit: 1n,
+        paymasterVerificationGasLimit: 1n,
+      }),
+      async (current) => {
+        refreshed.push({ ...current });
+        const paymasterData =
+          `${op.paymasterData.slice(0, -2)}${refreshed.length.toString(16).padStart(2, "0")}` as `0x${string}`;
+        sponsorships.push(paymasterData);
+        return {
+          paymaster,
+          paymasterData,
+          paymasterPostOpGasLimit: 1n,
+          paymasterVerificationGasLimit: 1n,
+        };
+      },
+      { preVerificationGasMarginBps: 500n },
+    );
+    assert.equal(result.preVerificationGas, 105n);
+    assert.equal(estimates, 2);
+    assert.equal(refreshed.at(-1)!.preVerificationGas, 105n);
+    assert.equal(result.paymasterData, sponsorships.at(-1));
+  }
+});
+
+test("gas above the five-percent boundary requires new sponsorship before returning", async () => {
   let estimates = 0;
-  const refreshed: (typeof op)[] = [];
-  const sponsorships: `0x${string}`[] = [];
+  const refreshedLimits: bigint[] = [];
   const result = await estimateWithFreshPaymaster(
     op,
     async () => ({
       callGasLimit: 1n,
-      preVerificationGas: 100n + BigInt(estimates++),
+      preVerificationGas: estimates++ === 0 ? 100n : 106n,
       verificationGasLimit: 1n,
       paymasterPostOpGasLimit: 1n,
       paymasterVerificationGasLimit: 1n,
     }),
     async (current) => {
-      refreshed.push({ ...current });
-      const paymasterData =
-        `${op.paymasterData.slice(0, -2)}${refreshed.length.toString(16).padStart(2, "0")}` as `0x${string}`;
-      sponsorships.push(paymasterData);
+      refreshedLimits.push(current.preVerificationGas);
       return {
         paymaster,
-        paymasterData,
+        paymasterData: op.paymasterData,
         paymasterPostOpGasLimit: 1n,
         paymasterVerificationGasLimit: 1n,
       };
     },
-    { preVerificationGasMarginBps: 100n },
+    { preVerificationGasMarginBps: 500n },
   );
-  assert.equal(result.preVerificationGas, 101n);
-  assert.equal(estimates, 2);
-  assert.equal(refreshed.at(-1)!.preVerificationGas, 101n);
-  assert.equal(result.paymasterData, sponsorships.at(-1));
+  assert.equal(result.preVerificationGas, 112n);
+  assert.equal(estimates, 3);
+  assert.deepEqual(refreshedLimits, [1n, 105n, 112n]);
 });
 
 test("preverification headroom still rejects persistent estimates above the reserved limits", async () => {
@@ -274,7 +304,7 @@ test("preverification headroom still rejects persistent estimates above the rese
         paymasterPostOpGasLimit: 1n,
         paymasterVerificationGasLimit: 1n,
       }),
-      { preVerificationGasMarginBps: 100n },
+      { preVerificationGasMarginBps: 500n },
     ),
     { code: "GAS_APPROVAL_UNSTABLE" },
   );

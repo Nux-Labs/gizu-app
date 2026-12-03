@@ -15,7 +15,11 @@ import {
   formatUserOperationRequest,
   toSimple7702SmartAccount,
 } from "viem/account-abstraction";
-import { fundingFeeCap, assertPaymasterValidity } from "../evm/gas-policy.ts";
+import {
+  fundingFeeCap,
+  fundingGasPrices,
+  assertPaymasterValidity,
+} from "../evm/gas-policy.ts";
 import { estimateWithFreshPaymaster } from "../evm/token-paymaster.ts";
 import { GasPolicyError, deterministicGasError } from "../evm/gas-errors.ts";
 import {
@@ -187,7 +191,9 @@ export class PimlicoMonadFunding {
           "Unsupported funding account state.",
         );
       const pimlico = this.pimlico();
-      const fees = (await pimlico.getUserOperationGasPrice()).standard;
+      const fees = fundingGasPrices(
+        (await pimlico.getUserOperationGasPrice()).standard,
+      );
       const bundler = createSmartAccountClient({
         account,
         client: this.client,
@@ -230,6 +236,9 @@ export class PimlicoMonadFunding {
                 entryPointAddress: entryPoint08Address,
                 context: { token: token },
               }),
+            {
+              preVerificationGasMarginBps: sourceChainId === 42161 ? 500n : 0n,
+            },
           ),
         "swap",
         sourceChainId,

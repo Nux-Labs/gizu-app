@@ -181,6 +181,85 @@ class GuardedVaultRpcTest {
   }
 
   @Test
+  fun reviewedGasBudgetAbsorbsFivePercentRiseAndKeepsApprovedCapAndReserveHard() = runBlocking {
+    val descriptor =
+      JSONObject()
+        .put("executionPolicyId", "test")
+        .put("chainId", 1)
+        .put("family", "erc4626")
+        .put("address", vault)
+        .put("asset", JSONObject().put("address", token))
+    val policy =
+      object : EarnVaultRuntimePolicy {
+        override val key = EarnVaultRouteKey.from(descriptor)
+        override val routerAddress = router
+        override val supportedAssets = setOf(token)
+        override val vaultRuntimeHashes = setOf(codeHash)
+        override val requiredActions = setOf("deposit")
+        override val codeHashes = mapOf(token to codeHash, router to codeHash)
+
+        override suspend fun runtimeHash(chainId: Int, address: String) = codeHash
+
+        override suspend fun checkLifecycleReadiness(descriptor: JSONObject) {}
+      }
+    // 320,000 qualified gas units at rate 200; reviewed rate 210, reserve 84,000,000.
+    val (maximum, reserve) =
+      guardedEoaDepositGasBudget(200.toBigInteger(), 60000, 200000, 10.toBigInteger())
+    var baseFee = 100L
+    var balance = 151200000L
+    val rpc =
+      object : TransferRpc {
+        override suspend fun call(method: String, params: JSONArray): Any =
+          when (method) {
+            "eth_chainId" -> "0x1"
+            "eth_getBlockByNumber" ->
+              JSONObject()
+                .put("number", "0x5")
+                .put("hash", hash)
+                .put("parentHash", parent)
+                .put("baseFeePerGas", "0x" + baseFee.toString(16))
+                .put("timestamp", "0x" + (System.currentTimeMillis() / 1000).toString(16))
+            "eth_getTransactionCount" -> "0x1"
+            "eth_getBalance" -> "0x" + balance.toString(16)
+            "eth_getCode" -> if (params.getString(0) == owner) "0x" else "0x6000"
+            "eth_maxPriorityFeePerGas" -> "0x0"
+            "eth_estimateGas" -> "0x7530"
+            "eth_call" ->
+              "0x" +
+                when (params.getJSONObject(0).getString("data").take(10)) {
+                  "0x38d52e0f" -> earnAddressWord(token)
+                  "0x313ce567" -> earnNumberWord("6")
+                  else -> earnNumberWord("100")
+                }
+            else -> error(method)
+          }
+      }
+    suspend fun quote() =
+      GuardedVaultGasPlanner(policy, rpc, true, 60000, 200000)
+        .quote(descriptor, owner, "deposit", "5", "1", maximum.toString(), reserve.toString())
+    assertEquals("64000000", quote().maximumGasCostWei)
+    baseFee = 105
+    val moved = quote()
+    assertEquals("67200000", moved.maximumGasCostWei)
+    assertEquals(listOf(60000L, 60000L, 200000L), moved.limits)
+    baseFee = 106
+    assertThrows(IllegalStateException::class.java) { runBlocking { quote() } }
+    baseFee = 105
+    balance--
+    assertThrows(IllegalStateException::class.java) { runBlocking { quote() } }
+    Unit
+  }
+
+  @Test
+  fun reviewedGasBudgetRoundsRateUpAndFundsItsUnchangedWithdrawalReserve() {
+    val (fee, reserve) =
+      guardedEoaDepositGasBudget(201.toBigInteger(), 60000, 200000, 10.toBigInteger())
+    assertEquals("67840000", fee.toString())
+    assertEquals("84420000", reserve.toString())
+    assertEquals("152260000", (fee + reserve).toString())
+  }
+
+  @Test
   fun signedRuntimeAcceptsDistinctVaultsAndRejectsChangedProxyImplementation(): Unit = runBlocking {
     val impl = "0x" + "5".repeat(40)
     val descriptor =
