@@ -13,6 +13,9 @@ import { Button } from "@/components/atoms/Button";
 import { Choice } from "@/components/molecules/Choice";
 import { Surface } from "@/components/molecules/Surface";
 import { BackAction } from "@/navigation/BackAction";
+import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
+import { VaultPositionSummary } from "@/features/wallet/VaultPositionCard";
+import { portfolioVaultPosition, vaultNames } from "@/domain/wallet/portfolioValue";
 import { useFundingWallet } from "@/features/wallet/WalletProvider";
 import { earnProfiles, type EarnProfileId } from "@/domain/earn/types";
 import { useEarn } from "./EarnProvider";
@@ -158,6 +161,11 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
   const profiles = profile ? [profile] : (Object.keys(earnProfiles) as EarnProfileId[]);
   const intent = earn.state && "intentId" in earn.state ? earn.state : null;
   const recovery = earn.state?.status === "recoveryRequired";
+  const portfolio = useOptionalMainnetWallet();
+  const restoredPosition = portfolioVaultPosition(portfolio?.snapshot, "ethereum-usdc");
+  const showRestoredPosition =
+    restoredPosition?.readOnly &&
+    (!restoredPosition.complete || restoredPosition.shareAtoms !== "0");
   if (newDeposit)
     return newDeposit === "robinhood-usdg" ? (
       <DepositJourneyScreen profileId={newDeposit} />
@@ -169,6 +177,14 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
       <BackAction fallback="Home" />
       <Typography variant="title">Deposit</Typography>
       <Typography>Use USDC from your wallet.</Typography>
+      {showRestoredPosition && (
+        <Surface>
+          <View className="gap-2 p-5">
+            <Typography variant="heading">{vaultNames["ethereum-usdc"]}</Typography>
+            <VaultPositionSummary position={restoredPosition} />
+          </View>
+        </Surface>
+      )}
       {earn.cycles.length > 1 &&
         earn.cycles
           .filter((cycle) => !profile || cycle.profileId === profile)
@@ -200,7 +216,9 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
         <Typography accessibilityLiveRegion="polite">Checking saved earn intent…</Typography>
       ) : intent ? (
         <>
-          <Typography variant="heading">{earnProfiles[intent.profileId].name}</Typography>
+          {(!showRestoredPosition || intent.profileId !== "ethereum-usdc") && (
+            <Typography variant="heading">{earnProfiles[intent.profileId].name}</Typography>
+          )}
           <Button
             label="View saved investment"
             variant="secondary"

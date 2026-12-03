@@ -6,7 +6,7 @@ import { AppRoot } from "@/application/AppRoot";
 import { createStoredWalletAccess } from "@/services/wallet/storedAccess";
 import { defaultPreferences } from "@/domain/preferences";
 import { deferred } from "../../support/renderApp";
-import { earnProfiles } from "@/domain/earn/types";
+import { earnProfiles, type EarnWalletService } from "@/domain/earn/types";
 import { tokenCatalogService } from "@/services/tokenCatalog";
 import { fundingCapabilityService } from "@/services/wallet/fundingCapabilities";
 import { depositNetworks } from "@/domain/wallet/depositNetworks";
@@ -109,7 +109,7 @@ afterEach(() => {
   Object.defineProperty(Platform, "Version", { configurable: true, value: originalVersion });
 });
 
-function setup() {
+function setup(earnWalletService?: EarnWalletService) {
   const native = {
     getSwapDeposit: jest.fn().mockResolvedValue({ fundingAddress: address }),
     getWalletState: jest.fn().mockResolvedValue(state),
@@ -132,6 +132,7 @@ function setup() {
   const clipboard = { copy: jest.fn().mockResolvedValue(undefined) };
   render(
     <AppRoot
+      earnWalletService={earnWalletService}
       mainnetPortfolioService={portfolio}
       accessService={createStoredWalletAccess(() => native)}
       walletBalanceService={balance}
@@ -194,6 +195,51 @@ test("Home combines vault value with liquid USDC and shows one named vault posit
   expect(screen.queryByRole("button", { name: "Tokens and vault positions" })).toBeNull();
   await openEarnLink();
   expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
+});
+
+test("a restored Ethereum vault position appears once on Home and Earn without preparing a deposit", async () => {
+  const prepare = jest.fn();
+  const { portfolio } = setup({
+    load: async () => ({ status: "recoveryRequired" }),
+    prepare,
+    cancel: jest.fn(),
+  });
+  const token = earnProfiles["ethereum-usdc"].vault.toLowerCase();
+  portfolio.getMainnetPortfolio.mockResolvedValue({
+    ...mainnetPortfolio(walletId, address),
+    positions: [
+      {
+        assetId: `1:${token}`,
+        chainId: 1,
+        token,
+        symbol: "USDC",
+        decimals: 6,
+        shareDecimals: 18,
+        readOnly: true,
+        shareAtoms: "200",
+        observedAtoms: "200",
+        balanceAtoms: "200",
+        underlyingAtoms: "3000000",
+        observedUnderlyingAtoms: "3000000",
+        valueUsdcAtoms: "3000000",
+        complete: true,
+        stale: false,
+        checkedAt: Date.now(),
+        valuationUnavailable: false,
+        conversionEstimated: true,
+      },
+    ],
+  });
+  await open();
+  expect(await screen.findByRole("button", { name: "View Pendle USDC position" })).toBeVisible();
+  expect(screen.getAllByText("3 USDC deposited")).toHaveLength(1);
+  await userEvent.press(screen.getByRole("button", { name: "View Pendle USDC position" }));
+  expect(await screen.findByText("Recovered position · read-only")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Withdraw" })).toBeDisabled();
+  await openEarnLink();
+  expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
+  expect(screen.getAllByText("3 USDC deposited")).toHaveLength(1);
+  expect(prepare).not.toHaveBeenCalled();
 });
 
 test("mainnet Home and Earn share the native portfolio without another source RPC", async () => {

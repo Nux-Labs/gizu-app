@@ -169,6 +169,7 @@ export type FundingCashObservation = {
   syncPending: boolean;
 };
 export type OwnedPortfolioPosition = OwnedPortfolioAsset & {
+  readOnly?: boolean;
   vault?: import("../earn/vaults").VaultRefV1;
   descriptor?: import("../earn/vaults").VaultDescriptorV1;
   walletGeneration?: string;

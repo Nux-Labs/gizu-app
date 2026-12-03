@@ -151,10 +151,10 @@ internal struct MainnetPortfolio {
     value["confidentialStale"] = !privateComplete
     value["confidentialSyncPending"] = !privateComplete
     value["confidentialReadRequired"] = !privateComplete
-    let descriptorRows = try await EarnVaultPortfolio.positions(current, fundingRPC: fundingRPC, clock: clock, cache: cache)
-    if !descriptorRows.isEmpty {
-      value["positions"] = descriptorRows
-      let complete = descriptorRows.allSatisfy { $0["complete"] as? Bool == true }
+    let vaultPositions = try await EarnVaultPortfolio.positions(current, fundingRPC: fundingRPC, clock: clock, cache: cache)
+    if !vaultPositions.isEmpty {
+      value["positions"] = vaultPositions
+      let complete = vaultPositions.allSatisfy { $0["complete"] as? Bool == true }
       value["ownedBalanceComplete"] = (value["ownedBalanceComplete"] as? Bool ?? true) && complete
       value["ownedSyncPending"] = (value["ownedSyncPending"] as? Bool ?? false) || !complete
       value["ownedStale"] = (value["ownedStale"] as? Bool ?? false) || !complete

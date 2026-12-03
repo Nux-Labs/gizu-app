@@ -238,6 +238,12 @@ details are in [portfolio](NATIVE_SIGNER_PORTFOLIO.md) and
 
 ## iOS parity rollout
 
+Home and Earn display a restored legacy Ethereum Pendle USDC position using the
+wallet addresses recorded by its saved cycles, including older hold/invest pairs
+and distributed investment wallets. iOS combines the shares and their estimated
+USDC value at one canonical block. An unsuccessful refresh shows the last
+verified observation when available. Restored positions are read-only.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, private
 payouts, Ethereum Fusion liquidity, Robinhood sponsored execution and the Android

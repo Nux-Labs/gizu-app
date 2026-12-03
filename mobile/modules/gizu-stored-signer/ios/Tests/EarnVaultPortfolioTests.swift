@@ -7,7 +7,9 @@ final class EarnVaultPortfolioTests: WalletTestCase {
     let chain: Int
     var held = 25
     var fail = false
-    let token = "0x" + String(repeating: "9", count: 40)
+    var ownersRead = [String]()
+    var assetDecimals = 8
+    var token = "0x" + String(repeating: "9", count: 40)
     let hash = "0x" + String(repeating: "a", count: 64)
     init(_ chain: Int) { self.chain = chain }
 
@@ -26,8 +28,10 @@ final class EarnVaultPortfolioTests: WalletTestCase {
             pin["requireCanonical"] as? Bool == true else { throw WalletFailure.unavailable }
           switch String(data.prefix(10)) {
           case "0x38d52e0f": return "0x" + (try EarnValues.addressWord(token))
-          case "0x313ce567": return word(call["to"] == token ? 8 : 18)
-          case "0x70a08231": return word(held)
+          case "0x313ce567": return word(call["to"] == token ? assetDecimals : 18)
+          case "0x70a08231":
+            ownersRead.append("0x" + data.suffix(40))
+            return word(held)
           case "0x4cdad506":
             XCTAssertEqual(data.dropFirst(10), word(held).dropFirst(2))
             return word(2 * held)
@@ -36,6 +40,56 @@ final class EarnVaultPortfolioTests: WalletTestCase {
         default: throw WalletFailure.invalid
         }
       }
+    }
+  }
+
+  func testRestoredLegacyEthereumPositionsAggregateOnceAndKeepLastGoodBalance() async throws {
+    for cycles in ["[]", #"[{"chainId":1,"cycleIndex":1},{"chainId":1,"cycleIndex":2,"distribution":{"weightsBps":[4000,6000]}},{"chainId":4663,"cycleIndex":3}]"#] {
+      let backup = try WalletRecord(id: id, credential: credential(), entropy: Data(0..<32),
+        verified: true, earnChain: 1, earnCycleIndex: 1, earnCycles: cycles)
+      let store = try storage()
+      try store.restore(backup)
+      let restored = try store.load()
+      defer { backup.close(); restored.close() }
+      let cache = FundingPortfolioCache(store: store, walletId: id, generation: restored.journalId)
+      let rpc = Observer(1)
+      rpc.token = EarnValues.usdc.lowercased()
+      rpc.assetDecimals = 6
+      var expected = try deriveEarnCycleAddresses(entropy: restored.entropy, chainId: 1, cycleIndex: 1)
+      if cycles != "[]" {
+        expected += try deriveEarnDistributionAddresses(entropy: restored.entropy, chainId: 1,
+          cycleIndex: 2, count: 2)
+      }
+      func read() async throws -> [String: Any] {
+        let rows = try await EarnVaultPortfolio.positions(restored, fundingRPC: { chain in
+          XCTAssertEqual(chain, 1)
+          return rpc
+        }, clock: { 123 }, cache: cache)
+        XCTAssertEqual(rows.count, 1)
+        return try XCTUnwrap(rows.first)
+      }
+      rpc.fail = true
+      let unavailable = try await read()
+      XCTAssertTrue(unavailable["underlyingAtoms"] is NSNull)
+      XCTAssertTrue(unavailable["observedUnderlyingAtoms"] is NSNull)
+      rpc.fail = false
+      let fresh = try await read()
+      XCTAssertEqual(rpc.ownersRead.sorted(), expected.map { $0.lowercased() }.sorted())
+      XCTAssertEqual(fresh["assetId"] as? String, "1:" + EarnValues.vault.lowercased())
+      XCTAssertEqual(fresh["shareAtoms"] as? String, String(expected.count * 25))
+      XCTAssertEqual(fresh["valueUsdcAtoms"] as? String, String(expected.count * 50))
+      XCTAssertNil(fresh["vault"])
+      XCTAssertEqual(fresh["readOnly"] as? Bool, true)
+      rpc.fail = true
+      let stale = try await read()
+      XCTAssertEqual(stale["stale"] as? Bool, true)
+      XCTAssertTrue(stale["valueUsdcAtoms"] is NSNull)
+      XCTAssertEqual(stale["observedUnderlyingAtoms"] as? String, String(expected.count * 50))
+      rpc.fail = false
+      rpc.held = 0
+      let empty = try await read()
+      XCTAssertEqual(empty["valueUsdcAtoms"] as? String, "0")
+      XCTAssertTrue(try store.load().earnRecoveryRequired)
     }
   }
 

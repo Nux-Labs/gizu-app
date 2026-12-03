@@ -87,6 +87,33 @@ test("registered vault lookup aggregates its slots without merging another USDC 
   ).toBeNull();
 });
 
+test("a legacy Ethereum aggregate and registered slots at the same vault retain distinct balances", () => {
+  const token = earnProfiles["ethereum-usdc"].vault.toLowerCase();
+  const vault: VaultRefV1 = {
+    vaultId: `eip155:1:0x${token.slice(2)}`,
+    descriptorHash: `0x${"22".repeat(32)}`,
+    registryRevision: "1",
+  };
+  const legacy = position({
+    chainId: 1,
+    token,
+    assetId: `1:${token}`,
+    underlyingAtoms: "10",
+    valueUsdcAtoms: "10",
+  });
+  const registered = [0, 1].map((slot) => ({
+    ...legacy,
+    vault,
+    assetId: `slot-${slot}`,
+    underlyingAtoms: "5",
+    valueUsdcAtoms: "5",
+  }));
+  const wallet = { ...snapshot(), positions: [...registered, legacy, ...registered] };
+  expect(portfolioVaultPosition(wallet, "ethereum-usdc")?.underlyingAtoms).toBe("10");
+  expect(portfolioVaultPosition(wallet, vault)?.underlyingAtoms).toBe("10");
+  expect(portfolioValue(wallet).vaultAtoms).toBe("20");
+});
+
 test("display total adds owned tokens and vault underlying without changing spendable total", () => {
   const native = { ...snapshot(), ownedAssets: [asset()], positions: [position()] };
   expect(portfolioValue(native)).toEqual({

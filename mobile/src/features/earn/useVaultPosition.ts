@@ -609,8 +609,9 @@ export function useSharedWithdrawalState() {
           !covered[investmentPositionKey(row)],
       ),
     canWithdraw: (profileId: EarnProfileId) => {
-      if (!earn) return true;
       const position = portfolioVaultPosition(wallet?.snapshot, profileId);
+      if (position?.readOnly) return false;
+      if (!earn) return true;
       return vaultWithdrawalAvailable({
         amountAtoms: position ? portfolioAssetAmount(position, true) : null,
         positions,
