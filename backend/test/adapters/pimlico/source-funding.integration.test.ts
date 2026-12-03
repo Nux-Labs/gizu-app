@@ -25,7 +25,7 @@ const simpleAbi = parseAbi([
 function rpcMock(
   changedNonce = false,
   entryPointSequence = 0n,
-  drift: "none" | "entrypoint" | "market" = "none",
+  drift: "none" | "entrypoint" | "market" | "preverification" = "none",
   allowance = 0n,
   sourceChainId = 143,
 ) {
@@ -157,7 +157,12 @@ function rpcMock(
           estimates++;
           result = {
             callGasLimit: "0x1",
-            preVerificationGas: estimates === 1 ? "0x1" : "0x2",
+            preVerificationGas:
+              drift === "preverification"
+                ? "0x" + (99 + estimates).toString(16)
+                : estimates === 1
+                  ? "0x1"
+                  : "0x2",
             verificationGasLimit: "0x1",
             paymasterPostOpGasLimit: "0x1",
             paymasterVerificationGasLimit: "0x1",
@@ -206,7 +211,7 @@ for (const [chainId, token] of [
     });
     assert.equal(preview.chainId, chainId);
     assert.equal(preview.token.toLowerCase(), token.toLowerCase());
-    assert.equal(preview.feeCap, "8");
+    assert.equal(preview.feeCap, chainId === 42161 ? "9" : "8");
     const gateway = new PimlicoMonadFunding(
       "offline-secret",
       "https://offline-funding.invalid",
@@ -475,4 +480,42 @@ test("Swap retains an existing allowance covering the protocol cap without a cei
   const transfer = decodeFunctionData({ abi: erc20Abi, data: decoded.args[2] });
   assert.equal(transfer.functionName, "transfer");
   assert.equal(transfer.args[1], 993n);
+});
+
+test("Arbitrum funding reserves bounded L1-data gas headroom instead of chasing small fresh estimates", async (t) => {
+  const mock = rpcMock(false, 0n, "preverification", 0n, 42161);
+  t.mock.method(globalThis, "fetch", mock.fetcher);
+  const result = await new MonadFundingPlanner(
+    "offline-secret",
+    "https://offline-arbitrum.invalid",
+    () => 1000000,
+    42161,
+  ).prepare({ owner, recipient, amount: "100", budget: "1000" });
+  assert.equal(result.operation.preVerificationGas, "0x67");
+  assert.equal(result.feeCap, "109");
+  assert.ok(BigInt(result.amount) + BigInt(result.feeCap) <= 1000n);
+  assert.ok(
+    mock.methods.every(
+      (method) => !method.includes("send") && !method.includes("sign"),
+    ),
+  );
+});
+
+test("Arbitrum gas headroom cannot consume the fixed source budget", async (t) => {
+  const mock = rpcMock(false, 0n, "preverification", 0n, 42161);
+  t.mock.method(globalThis, "fetch", mock.fetcher);
+  await assert.rejects(
+    new MonadFundingPlanner(
+      "offline-secret",
+      "https://offline-arbitrum.invalid",
+      () => 1000000,
+      42161,
+    ).prepare({ owner, recipient, amount: "100", budget: "208" }),
+    { code: "GAS_BUDGET_EXCEEDED" },
+  );
+  assert.ok(
+    mock.methods.every(
+      (method) => !method.includes("send") && !method.includes("sign"),
+    ),
+  );
 });

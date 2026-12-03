@@ -114,7 +114,7 @@ internal class NativeRpcTransport(
         continue
       }
       if (
-        endpoint.startsWith("$EARN_NATIVE_BACKEND/") ||
+        freshFundingPlan || endpoint.startsWith("$EARN_NATIVE_BACKEND/") ||
           endpoint == EARN_NATIVE_BACKEND.removeSuffix("/native") + "/robinhood/deposit-preview"
       )
         safeEarnGatewayFailure(body)?.let { throw it }
@@ -211,6 +211,16 @@ internal fun safeEarnGatewayFailure(body: String): EarnGatewayFailure? {
     }
   val message =
     when (code) {
+      "GAS_APPROVAL_UNSTABLE" ->
+        "Network fee sponsorship could not stabilize. Saved progress is preserved; review the remaining fees before continuing."
+      "GAS_BUDGET_EXCEEDED" ->
+        "Current network fees exceed the approved budget. Saved progress is preserved; review fresh limits before continuing."
+      "GAS_ESTIMATE_REJECTED" ->
+        "The transfer did not pass network fee and sponsorship checks. Saved progress is preserved; review the remaining steps before continuing."
+      "GAS_STATE_CHANGED" ->
+        "The funding network changed during fee estimation. Saved progress is preserved; review fresh fees before continuing."
+      "GAS_TERMS_CHANGED" ->
+        "Network sponsorship terms changed or expired. Saved progress is preserved; review fresh fees before continuing."
       "EARN_DEPOSIT_PREVIEW_UNAVAILABLE" ->
         "Fresh deposit fee estimates are unavailable. Saved progress is preserved; retry the remaining review."
       "EARN_AURORA_FEE_UNQUALIFIED" ->

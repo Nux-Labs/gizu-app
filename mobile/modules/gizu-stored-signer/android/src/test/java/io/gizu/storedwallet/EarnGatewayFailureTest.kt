@@ -5,6 +5,23 @@ import org.junit.Test
 
 class EarnGatewayFailureTest {
   @Test
+  fun gasPolicyRejectionsKeepSafeSpecificRecoveryInstructions() {
+    for (code in listOf(
+      "GAS_APPROVAL_UNSTABLE", "GAS_BUDGET_EXCEEDED", "GAS_ESTIMATE_REJECTED",
+      "GAS_STATE_CHANGED", "GAS_TERMS_CHANGED",
+    )) {
+      val failure = safeEarnGatewayFailure(
+        """{"code":"$code","message":"secret-provider-sentinel"}"""
+      )
+      assertNotNull(code, failure)
+      assertEquals(code, failure!!.code)
+      assertFalse(failure.message!!.contains("secret-provider-sentinel"))
+      assertTrue(failure.message!!.contains("review", ignoreCase = true))
+      assertTrue(failure.message!!.contains("Saved progress"))
+    }
+  }
+
+  @Test
   fun feePreviewFailurePreservesSavedProgressWithoutClaimingNoFundsMoved() {
     val failure =
       safeEarnGatewayFailure(

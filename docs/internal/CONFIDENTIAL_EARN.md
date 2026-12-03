@@ -391,3 +391,37 @@ signer suites each passed 712 tests, and the standalone release build passed.
 Two unsigned reviews completed on the connected Galaxy S23; the second observed
 Arbitrum reference-change responses and recovered automatically to a complete
 review. No deposit was confirmed or submitted during these checks.
+
+## December 3 sponsorship instability and transport errors
+
+A later saved-deposit recovery failed at the Arbitrum funding-plan endpoint with
+HTTP 422 `GAS_APPROVAL_UNSTABLE`. This is distinct from the reference-change
+response covered by the earlier Android retry. The native funding-plan decoder
+dropped the structured failure, and the generic bridge formatter displayed the
+internal transport code `HTTP`.
+
+Android now retains allowlisted gas-policy failures from the exact funding-plan
+endpoints, uses safe recovery instructions for transport failures, and preserves
+sponsorship rejection as the journal pause reason without signing or creating
+payouts. Provider response text remains private. An unstable approval is not
+automatically retried.
+
+The approved read-only hosted probes succeeded with varying
+Arbitrum preverification gas. A local installed-SDK reproduction demonstrated
+that small successive increases can exhaust the four sponsorship/estimate
+passes. Unsigned Arbitrum funding plans now reserve 1% preverification-gas
+headroom when an estimate rises, refresh sponsorship for those limits, then
+estimate that exact sponsored operation again. The existing source budget and
+final approval bounds still apply. Other chains and final-data preparation paths
+keep their existing margins. Regression tests reject persistent growth and
+headroom that would exceed the original source budget.
+
+The backend production build, source/test typechecks and complete backend suite
+passed (673 passed, 14 optional skips). The backend patch requires the normal
+merge to `main` and AWS CodePipeline release; installing an Android APK does not
+deploy it to `api.gizu.io`. Hosted resolution must be checked after that release.
+
+Android Debug and Release signer suites each passed 716 tests. The standalone
+APK passed signing/alignment checks and was installed in place on the same
+Galaxy S23 installation; no startup errors were observed. The saved wallet and
+deposit were retained. No financial submission was initiated during diagnosis.
