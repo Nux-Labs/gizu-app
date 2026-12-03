@@ -57,3 +57,46 @@ test("preview route fails closed before any funding when provider is unavailable
     await app.close();
   }
 });
+
+test("incoming Ethereum gas review accepts only the investment owner and expected payout", async () => {
+  const app = Fastify();
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  const unused = {
+    preview: async () => {
+      throw Error("unexpected payout request");
+    },
+  };
+  registerEarnPreviewRoutes(app, unused, unused, {
+    previewIncomingDeposit: async (owner, amount) => {
+      assert.equal(owner, address);
+      assert.equal(amount, 900001n);
+      return {
+        vaultAtoms: "850001",
+        depositGasWei: "100",
+        reserveWei: "200",
+        additionalEthWei: "300",
+      };
+    },
+  });
+  const payload = { owner: address, incomingAtoms: "900001" };
+  const send = (data: object) =>
+    app.inject({
+      method: "POST",
+      url: "/v1/earn/ethereum/incoming-deposit-preview",
+      payload: data,
+    });
+  try {
+    const response = await send(payload);
+    assert.equal(response.json().vaultAtoms, "850001");
+    assert.equal(response.json().executionAvailable, false);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal((await send({ ...payload, hold: address })).statusCode, 400);
+    assert.equal(
+      (await send({ ...payload, confidentialAccount: address })).statusCode,
+      400,
+    );
+  } finally {
+    await app.close();
+  }
+});

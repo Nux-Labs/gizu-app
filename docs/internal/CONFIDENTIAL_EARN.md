@@ -244,6 +244,13 @@ and distributed investment wallets. iOS combines the shares and their estimated
 USDC value at one canonical block. An unsuccessful refresh shows the last
 verified observation when available. Restored positions are read-only.
 
+On the original iOS wallet, the legacy Ethereum deposit screen can review a budget
+from the shared private USDC balance. The review checks for pending wallet activity,
+requests separate quotes for the 10% hold and remaining investment payouts, and estimates the vault
+deposit assuming the investment wallet receives the quoted USDC and has gas
+supplied separately. A disposable Ethereum fork measures deposit gas and the
+withdrawal reserve. The review expires and creates no payout or wallet allocation.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, private
 payouts, Ethereum Fusion liquidity, Robinhood sponsored execution and the Android

@@ -388,3 +388,30 @@ test("USDG vault Deposit opens the Robinhood native flow", async () => {
   expect(earn.prepare).not.toHaveBeenCalled();
   expect(screen.queryByText(/Deposits to this vault are not available/)).toBeNull();
 });
+
+test("reviews existing private USDC from Earn without preparing or funding an intent", async () => {
+  const review = jest.fn().mockResolvedValue({
+    status: "insufficient",
+    available: "250000",
+    expiresAtMs: Date.now() + 60000,
+  });
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    reviewPrivateEarnDeposit: review,
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+  });
+  const { earn } = setup();
+  await open();
+  const user = userEvent.setup();
+  await user.press(
+    screen.getByRole("button", { name: "Review an Ethereum deposit from private USDC" }),
+  );
+  await user.type(screen.getByLabelText("USDC deposit amount"), "1.25");
+  await user.press(screen.getByRole("button", { name: "Review private USDC funding" }));
+  expect(await screen.findByText(/Available private USDC: 0.25/)).toBeVisible();
+  expect(review).toHaveBeenCalledWith(walletId, "1250000");
+  expect(earn.prepare).not.toHaveBeenCalled();
+  await user.clear(screen.getByLabelText("USDC deposit amount"));
+  expect(screen.queryByText(/Available private USDC/)).toBeNull();
+});

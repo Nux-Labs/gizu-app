@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { payoutLegSchema, type PayoutLeg } from "./distribution.ts";
 import { auroraApi } from "../aurora/http.ts";
-import { privateUsdcAssetId, robinhoodUsdgAssetId } from "../aurora/assets.ts";
+import {
+  ethereumUsdcAssetId,
+  privateUsdcAssetId,
+  robinhoodUsdgAssetId,
+} from "../aurora/assets.ts";
 import {
   qualifyAuroraFees,
   type AuroraFeeQualification,
 } from "./fee-policy.ts";
 type Input = {
-  profileChainId: 4663;
+  profileChainId: 1 | 4663;
   confidentialAccount: string;
   recipient: string;
   amountAtoms: string;
@@ -40,7 +44,7 @@ export class EarnPayoutPreviewGateway {
   ) {}
   async preview(input: Input) {
     if (
-      input.profileChainId !== 4663 ||
+      ![1, 4663].includes(input.profileChainId) ||
       !this.config.auroraApiKey ||
       !/^[-a-zA-Z0-9_]{1,128}$/.test(input.operationId) ||
       !Number.isSafeInteger(input.revision) ||
@@ -64,7 +68,10 @@ export class EarnPayoutPreviewGateway {
         confidentiality: "advanced",
         amount: atoms(input.amountAtoms),
         originAsset: privateUsdcAssetId,
-        destinationAsset: robinhoodUsdgAssetId,
+        destinationAsset:
+          input.profileChainId === 1
+            ? ethereumUsdcAssetId
+            : robinhoodUsdgAssetId,
         // The approved floor is 7% below the estimate: the signing quote uses 5% (see private-payout),
         // so its guaranteed minimum stays above this floor through ~2% of drift between review and signing.
         slippageTolerance: 700,
@@ -82,8 +89,9 @@ export class EarnPayoutPreviewGateway {
       this.fetcher,
       this.now,
       request,
-      "payoutRobinhood",
+      input.profileChainId === 1 ? "payoutEthereum" : "payoutRobinhood",
       quotedAtMs,
+      input.profileChainId === 1,
     );
     return {
       kind: "preview" as const,
@@ -92,7 +100,7 @@ export class EarnPayoutPreviewGateway {
       assumption: "indicative-unfunded-confidential-route" as const,
       operationId: input.operationId,
       revision: input.revision,
-      profileChainId: 4663 as const,
+      profileChainId: input.profileChainId,
       leg: input.leg,
       recipient: input.recipient,
       amountAtoms: input.amountAtoms,

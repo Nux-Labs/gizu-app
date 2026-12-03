@@ -1,3 +1,5 @@
+import { PrivateDepositReview } from "./PrivateDepositReview";
+import { getStoredEarnSigner } from "@/services/wallet/nativeBridge";
 import { DepositJourneyScreen } from "./DepositJourneyScreen";
 import { LegacyEthereumDepositScreen } from "./LegacyEthereumDepositScreen";
 import { useState } from "react";
@@ -85,6 +87,8 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
 /** Each new catalog Deposit request starts a fresh cycle; existing investments stay intact. */
 function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
   const earn = useEarn();
+  const walletId = useFundingWallet().session.walletId ?? "";
+  const review = profile === "ethereum-usdc" && getStoredEarnSigner()?.reviewPrivateEarnDeposit;
   const [amount, setAmount] = useState("");
   const [initialIntentId, setInitialIntentId] = useState<string | null>(null);
   const [requested, setRequested] = useState(false);
@@ -112,8 +116,9 @@ function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
         {earnProfiles[profile].vault}
       </Typography>
       <Typography>
-        Choose an amount to create a saved distribution of fresh investment wallets. Every wallet
-        invests in this vault after its fees and withdrawal reserve.
+        {review
+          ? "Enter your total private USDC budget to preview the two Ethereum payouts and the vault deposit. This review moves no funds."
+          : "Choose an amount to create a saved distribution of fresh investment wallets. Every wallet invests in this vault after its fees and withdrawal reserve."}
       </Typography>
       <TextInput
         accessibilityLabel="USDC deposit amount"
@@ -129,17 +134,27 @@ function CatalogEarnStart({ profile }: { profile: EarnProfileId }) {
           Recover your existing earn activity before starting another deposit.
         </Typography>
       )}
-      <Button
-        label="Prepare deposit wallets"
-        disabled={!canStart}
-        loading={earn.busy}
-        onPress={() => {
-          setInitialIntentId(intent?.intentId ?? null);
-          setRequested(true);
-          const budget = depositBudgetAtoms(amount);
-          if (budget) void earn.prepareDistribution?.(profile, budget);
-        }}
-      />
+      {review && (
+        <PrivateDepositReview
+          key={walletId + ":" + amount}
+          walletId={walletId}
+          budget={depositBudgetAtoms(amount)}
+          review={review}
+        />
+      )}
+      {(!review || earn.prepareDistribution) && (
+        <Button
+          label="Prepare deposit wallets"
+          disabled={!canStart}
+          loading={earn.busy}
+          onPress={() => {
+            setInitialIntentId(intent?.intentId ?? null);
+            setRequested(true);
+            const budget = depositBudgetAtoms(amount);
+            if (budget) void earn.prepareDistribution?.(profile, budget);
+          }}
+        />
+      )}
       {earn.message !== "" && <Typography accessibilityRole="alert">{earn.message}</Typography>}
       {!earn.state && !earn.loading && (
         <Button
@@ -177,6 +192,15 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
       <BackAction fallback="Home" />
       <Typography variant="title">Deposit</Typography>
       <Typography>Use USDC from your wallet.</Typography>
+      {!recovery &&
+        (!intent || (intent.profileId === "ethereum-usdc" && !intent.distribution)) &&
+        getStoredEarnSigner()?.reviewPrivateEarnDeposit && (
+          <Button
+            label="Review an Ethereum deposit from private USDC"
+            variant="secondary"
+            onPress={() => setNewDeposit("ethereum-usdc")}
+          />
+        )}
       {showRestoredPosition && (
         <Surface>
           <View className="gap-2 p-5">

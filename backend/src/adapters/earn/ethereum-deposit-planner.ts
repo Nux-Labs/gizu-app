@@ -1,5 +1,7 @@
 import {
   createPublicClient,
+  encodeAbiParameters,
+  toHex,
   erc20Abi,
   getAddress,
   http,
@@ -20,7 +22,11 @@ import {
 } from "./policy.ts";
 import type { Fees, ReferenceBlock } from "./policy.ts";
 import { ETHEREUM_PROFILE, balance } from "./vault.ts";
-import { simulateDeposit } from "./fork-simulation.ts";
+import {
+  simulateDeposit,
+  simulateDepositOnFork,
+  withPinnedFork,
+} from "./fork-simulation.ts";
 import type { DepositSimulation } from "./fork-simulation.ts";
 import { FusionQuoteProvider } from "./fusion-quote.ts";
 import type { FusionProposal } from "./fusion-quote.ts";
@@ -360,6 +366,70 @@ export class EthereumDepositPlanner {
         )
           throw new Error("State or fee changed during planning");
       },
+    };
+  }
+  async previewIncomingDeposit(address: string, incoming: bigint) {
+    const owner = getAddress(address);
+    const state = await this.providers.readState(owner);
+    if (
+      !this.config.anvilPath ||
+      incoming <= 50000n ||
+      incoming >= 1n << 255n ||
+      state.ownerCode !== "0x" ||
+      state.usdc ||
+      state.weth ||
+      state.shares
+    )
+      throw Error(
+        "Preview requires an unused investment wallet and a positive deposit",
+      );
+    const amount = incoming - 50000n;
+    const fees = feePolicy(state.block, state.tips);
+    const simulated = await withPinnedFork(
+      {
+        ...this.config,
+        anvilPath: this.config.anvilPath,
+        block: state.block,
+      },
+      async (client, signal) => {
+        // Ethereum USDC's balances mapping. Verify both the raw slot (including
+        // the blacklist bit) and the public balance before accepting the assumption.
+        const slot = keccak256(
+          encodeAbiParameters(
+            [{ type: "address" }, { type: "uint256" }],
+            [owner, 9n],
+          ),
+        );
+        const token = ETHEREUM_PROFILE.usdc;
+        const startingSlot = await client.getStorageAt({ address: token, slot });
+        if (!startingSlot || BigInt(startingSlot) !== 0n)
+          throw Error("Unexpected starting USDC state");
+        await client.request({
+          method: "anvil_setStorageAt",
+          params: [token, slot, toHex(incoming, { size: 32 })],
+        } as never);
+        if ((await balance(client, token, owner)) !== incoming)
+          throw Error("Unverified incoming USDC assumption");
+        return simulateDepositOnFork(
+          client,
+          { block: state.block, owner, amount, initialShares: 0n },
+          signal,
+        );
+      },
+    );
+    const budget = gasBudget(
+      simulated.deposit.map((row) => row.estimatedGas),
+      simulated.withdrawal.map((row) => row.estimatedGas),
+      fees,
+    );
+    await this.providers.assertFresh(state, fees);
+    return {
+      vaultAtoms: String(amount),
+      depositGasWei: String(budget.depositWei),
+      reserveWei: String(budget.withdrawWei),
+      additionalEthWei: String(
+        budget.totalWei > state.eth ? budget.totalWei - state.eth : 0n,
+      ),
     };
   }
   async plan(request: EthereumPlanRequest): Promise<EthereumDepositPlan> {

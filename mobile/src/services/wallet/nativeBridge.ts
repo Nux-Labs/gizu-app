@@ -659,7 +659,12 @@ export function getStoredEarnSigner() {
   if (!native?.getEarnIntent || !native.prepareEarnIntent) return null;
   const get = native.getEarnIntent.bind(native);
   const prepare = native.prepareEarnIntent.bind(native);
+  const review = native.reviewPrivateEarnDeposit?.bind(native);
   return {
+    reviewPrivateEarnDeposit: review && (async (walletId: string, budget: string) => {
+      await checked(native, "earnWallets");
+      return review(walletId, budget);
+    }),
     ...(native.prepareNewEarnDistributionIntent
       ? {
           async prepareNewEarnDistributionIntent(
