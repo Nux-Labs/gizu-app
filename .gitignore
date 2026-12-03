@@ -29,3 +29,6 @@ mobile/android/
 mobile/coverage/
 mobile/.husky/_/
 mobile/.credentials/
+
+# brand.gizu.io build output
+deploy/brand/dist/

@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import AsciiChameleon from '../chameleon/AsciiChameleon'
-import { DOCS_URL, REPOSITORY_URL, TELEGRAM_URL } from '../links'
+import { DOCS_URL, LANDING_URL, REPOSITORY_URL, TELEGRAM_URL } from '../links'
 
 type LogoAsset = {
   id: string
@@ -252,7 +252,7 @@ export default function BrandPage() {
       <header className="sticky top-0 z-50 border-b border-white/[0.07] bg-ink/85 backdrop-blur-md">
         <div className="shell flex h-14 items-center justify-between gap-4 sm:h-16">
           <a
-            href="/"
+            href={LANDING_URL}
             aria-label="Gizu home"
             className="inline-flex items-center gap-2 text-[17px] font-medium tracking-[-0.03em] text-white sm:gap-2.5 sm:text-[19px]"
           >
@@ -262,7 +262,7 @@ export default function BrandPage() {
 
           <nav aria-label="Brand navigation" className="flex items-center">
             <a
-              href="/"
+              href={LANDING_URL}
               className="inline-flex min-h-10 items-center gap-1.5 text-[13px] font-medium text-white/65 transition-colors hover:text-white sm:text-[14px]"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -971,10 +971,10 @@ export default function BrandPage() {
         <div className="shell py-8 sm:py-10">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <nav aria-label="Brand footer" className="flex flex-wrap items-center gap-x-5 gap-y-1.5 sm:gap-x-7">
-              <a href="/" className="inline-flex min-h-10 items-center text-[13px] text-white/60 hover:text-white">
+              <a href={LANDING_URL} className="inline-flex min-h-10 items-center text-[13px] text-white/60 hover:text-white">
                 Home
               </a>
-              <a href="/#faq" className="inline-flex min-h-10 items-center text-[13px] text-white/60 hover:text-white">
+              <a href={`${LANDING_URL}/#faq`} className="inline-flex min-h-10 items-center text-[13px] text-white/60 hover:text-white">
                 FAQ
               </a>
               <a
