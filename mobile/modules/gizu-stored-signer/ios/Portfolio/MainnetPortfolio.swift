@@ -119,6 +119,21 @@ internal struct MainnetPortfolio {
         ]
       }
     }
+    var stocks = [[String: Any]]()
+    if observeReceivers {
+      let eligible = Set(try SwapHoldings.recipientIndices(current))
+      let holders = accounts.filter { eligible.contains($0.accountIndex) }.map { $0.address.lowercased() }
+      for chain in SwapChain.allCases {
+        let transport = fundingRPC?(Int(chain.rawValue)) ?? NativeMainnetPortfolioRPC(network: chain.network)
+        let reader = SwapAssetSweep(chain: chain, rpc: BudgetedPortfolioRPC(upstream: transport))
+        stocks += try await reader.ownedRows(ledger: saved.portfolio, holders: holders, now: clock())
+      }
+      if stocks.contains(where: { $0["complete"] as? Bool == false }) {
+        value["ownedBalanceComplete"] = false
+        value["ownedStale"] = true
+        value["ownedSyncPending"] = true
+      }
+    }
     value["ownedAssets"] = [
       [
           "assetId": ConfidentialBalance.assetId,
@@ -130,7 +145,7 @@ internal struct MainnetPortfolio {
         "valuationUnavailable": !privateComplete, "complete": privateComplete,
         "stale": !privateComplete, "checkedAt": privateSnapshot.checkedAt,
       ]
-      ] + receiverAssets
+      ] + receiverAssets + stocks
     value["confidentialKnownAtoms"] = privateAtoms ?? "0"
     value["confidentialComplete"] = privateComplete
     value["confidentialStale"] = !privateComplete

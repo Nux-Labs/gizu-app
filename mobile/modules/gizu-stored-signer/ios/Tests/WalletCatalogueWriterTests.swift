@@ -87,6 +87,20 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     XCTAssertTrue(history.data.contains(try XCTUnwrap(signed.steps[0].transactionHash)))
   }
 
+  @MainActor func testStockDiscoveryCacheNeverBlocksTransferCatalogueSync() async throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    try store.create(wallet)
+    let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: CatalogueServer())
+    let cache = SwapPortfolioStore(store: store, record: wallet).discovery
+    let token = "0x" + String(repeating: "a", count: 40)
+    try cache.save(.init(checkedAt: 1, tokens: []), chain: .base)
+    _ = try await writer.sync {}
+    try cache.save(.init(checkedAt: 2, tokens: [token]), chain: .base)
+    try cache.saveBalances([token: .init(atoms: "5", checkedAt: 2)], chain: .base)
+    _ = try await writer.sync {}
+  }
+
   @MainActor func testIncludesArchivedTransfersAcrossMultiplePages() async throws {
     let store = try storage()
     let wallet = try record(verified: true)

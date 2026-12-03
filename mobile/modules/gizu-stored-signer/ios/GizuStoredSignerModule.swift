@@ -69,7 +69,7 @@ public final class GizuStoredSignerModule: Module {
           // reviewed read paths are available until native reconciliation is complete.
           switch operation.description {
           case "getWalletState", "createWallet", "restoreWallet", "openWallet", "discoverWallets",
-            "getMainnetPortfolio", "getSwapDeposit", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
+            "getMainnetPortfolio", "sweepSwapAssets", "getSwapDeposit", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
             break
           default:
             try scope.store.requireReconciledCatalogue()
@@ -427,6 +427,13 @@ public final class GizuStoredSignerModule: Module {
         try await $0.startSwap(
           target: target, amountAtoms: amountAtoms.isEmpty ? nil : amountAtoms, gateway: gateway,
           chainId: UInt64(clamping: chainId ?? 4663))
+      }
+    }
+    AsyncFunction("sweepSwapAssets") { (chainId: Int, tokens: [String], promise: Promise) in
+      self.run(promise, operation: "sweepSwapAssets", timeout: 60_000_000_000) { scope in
+        guard let chain = SwapChain(rawValue: UInt64(clamping: chainId)) else { throw WalletFailure.invalid }
+        return try await SwapAssetSweep(chain: chain, rpc: NativeMainnetPortfolioRPC(network: chain.network))
+          .discover(store: scope.store, catalogue: tokens)
       }
     }
     AsyncFunction("getSwapHoldings") { (target: String, chainId: Int?, promise: Promise) in

@@ -5,6 +5,7 @@ internal final class SwapPortfolioStore {
   private let store: WalletStorage
   private let name: String
   private let aad: Data
+  let discovery: SwapDiscoveryCache
   private let walletId: String
   private struct Summary: Codable {
     let operationId: String
@@ -44,6 +45,7 @@ internal final class SwapPortfolioStore {
   }
   init(store: WalletStorage, record: WalletRecord) {
     self.store = store
+    discovery = SwapDiscoveryCache(store: store, walletId: record.id, generation: record.journalId)
     walletId = record.id
     name = "gizu-holdings-\(record.journalId).enc"
     aad = Data("gizu-holdings:v1:\(record.id):\(record.journalId)".utf8)
@@ -91,12 +93,17 @@ internal final class SwapPortfolioStore {
   }
   /// Tracked tokens on one chain, in the order they were first seen.
   func targets(chainId: UInt64 = SwapChain.robinhood.rawValue) throws -> [String] {
+    guard let chain = SwapChain(rawValue: chainId) else { throw WalletFailure.invalid }
+    let purchased = try purchasedTargets(chainId: chainId)
+    let known = Set(purchased)
+    return purchased + (try discovery.state(chain).tokens.filter { !known.contains($0) }.prefix(256 - purchased.count))
+  }
+  func purchasedTargets(chainId: UInt64) throws -> [String] {
     try (load().assets ?? []).filter { $0.chainId == chainId }.map(\.token)
   }
   /// The one chain whose ledger tracks `token`; a token on two chains is refused, not guessed.
   func chainOf(_ token: String) throws -> UInt64 {
-    let chains = Set(
-      try (load().assets ?? []).filter { $0.token == token.lowercased() }.map(\.chainId))
+    let chains = try SwapChain.allCases.filter { try targets(chainId: $0.rawValue).contains(token.lowercased()) }.map(\.rawValue)
     guard chains.count == 1, let chain = chains.first else { throw WalletFailure.invalid }
     return chain
   }
