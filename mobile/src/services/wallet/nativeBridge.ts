@@ -661,16 +661,20 @@ export function getStoredEarnSigner() {
   const prepare = native.prepareEarnIntent.bind(native);
   const review = native.reviewPrivateEarnDeposit?.bind(native);
   return {
-    ...(native.getPrivateEarnFunding && native.advancePrivateEarnFunding ? {
-      privateFunding: {
-        load: native.getPrivateEarnFunding.bind(native),
-        advance: native.advancePrivateEarnFunding.bind(native),
-      },
-    } : {}),
-    reviewPrivateEarnDeposit: review && (async (walletId: string, budget: string) => {
-      await checked(native, "earnWallets");
-      return review(walletId, budget);
-    }),
+    ...(native.getPrivateEarnFunding && native.advancePrivateEarnFunding
+      ? {
+          privateFunding: {
+            load: native.getPrivateEarnFunding.bind(native),
+            advance: native.advancePrivateEarnFunding.bind(native),
+          },
+        }
+      : {}),
+    reviewPrivateEarnDeposit:
+      review &&
+      (async (walletId: string, budget: string) => {
+        await checked(native, "earnWallets");
+        return review(walletId, budget);
+      }),
     ...(native.prepareNewEarnDistributionIntent
       ? {
           async prepareNewEarnDistributionIntent(
