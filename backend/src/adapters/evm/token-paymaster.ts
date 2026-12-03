@@ -4,6 +4,7 @@ import {
   fundingApproval,
   fundingApprovalUpperBound,
   uint256,
+  mulDiv,
   type TokenGasOperation,
 } from "./gas-policy.ts";
 export type PaymasterOperation = TokenGasOperation & {
@@ -29,12 +30,22 @@ export async function estimateWithFreshPaymaster<T extends PaymasterOperation>(
   initial: T,
   estimate: (operation: T) => Promise<GasEstimate>,
   refresh: (operation: T) => Promise<Sponsorship>,
+  options: { preVerificationGasMarginBps?: bigint } = {},
 ): Promise<T> {
+  const marginBps = uint256(options.preVerificationGasMarginBps ?? 0n);
+  if (marginBps > 10000n) throw new Error("Invalid preverification gas margin");
   let operation = initial;
-  const cover = (provided: unknown, measured: unknown, positive = false) => {
+  const cover = (
+    provided: unknown,
+    measured: unknown,
+    positive = false,
+    paddingBps = 0n,
+  ) => {
     const previous = uint256(provided, positive),
       latest = uint256(measured, positive);
-    return latest > previous ? latest : previous;
+    return latest > previous
+      ? mulDiv(latest, 10000n + paddingBps, 10000n, "ceil")
+      : previous;
   };
   const gasFields = [
     "callGasLimit",
@@ -74,6 +85,7 @@ export async function estimateWithFreshPaymaster<T extends PaymasterOperation>(
         sponsored.preVerificationGas,
         gas.preVerificationGas,
         true,
+        marginBps,
       ),
       verificationGasLimit: cover(
         sponsored.verificationGasLimit,

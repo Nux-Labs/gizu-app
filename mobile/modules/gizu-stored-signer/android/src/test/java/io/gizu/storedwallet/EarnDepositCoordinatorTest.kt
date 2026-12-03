@@ -7,6 +7,29 @@ import org.junit.Test
 
 class EarnDepositCoordinatorTest {
   @Test
+  fun fundingPlanSponsorshipRejectionStaysPausedWithoutSigningOrPayouts() = runBlocking {
+    for (code in listOf("GAS_APPROVAL_UNSTABLE", "GAS_ESTIMATE_REJECTED")) {
+      DepositFixtures.record().use { record ->
+        val journal = testDepositJournal()
+        val id = journal.loadOrCreate(record, 4663, null).getString("journeyId")
+        val review = DepositFixtures.review(record).put("journeyId", id)
+        journal.saveReview(id, 1, review)
+        val engines = Engines(record).apply {
+          fundingPlanFailure = safeEarnGatewayFailure("""{"code":"$code"}""")!!
+        }
+        val coordinator = EarnDepositCoordinator(journal, engines)
+        val grant = EarnDepositApproval.fromReview(record, review).apply { approveAfterPasskey(1000) }
+        coordinator.confirmed(id, 2, grant)
+        assertEquals("sponsorshipUnavailable", journal.publicSnapshot(id)["pauseReason"])
+        coordinator.reconcile(id)
+        assertEquals("sponsorshipUnavailable", journal.publicSnapshot(id)["pauseReason"])
+        assertEquals(0, engines.signed)
+        assertEquals(0, engines.payoutCreates)
+      }
+    }
+  }
+
+  @Test
   fun descriptorJourneyCannotStartFundingThroughLegacyApproval() = runBlocking {
     DepositFixtures.record().use { record ->
       val journal = testDepositJournal()
@@ -108,6 +131,7 @@ class EarnDepositCoordinatorTest {
     var failedSource = false
     var failedSignatureCommit = false
     var sponsorshipFailure = false
+    var fundingPlanFailure: EarnGatewayFailure? = null
     var failedPayoutRead = false
     val readySources = mutableSetOf<String>()
     var now = 1002L
@@ -181,6 +205,7 @@ class EarnDepositCoordinatorTest {
       val row = child(stage, id)
       val slot = row.getJSONObject("proposal").optInt("investmentSlot", -1)
       if (stage == "deposit" && slot == failDepositSlot) error("Slot deposit terms changed")
+      fundingPlanFailure?.let { throw it }
       if (sponsorshipFailure) throw EarnRpcRejection("pm_getPaymasterData", -32000, "REJECTED")
       check(!failedSignatureCommit) { "Atomic child commit failed before submission" }
       grant.assertPrepared(

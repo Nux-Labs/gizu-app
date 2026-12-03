@@ -14,11 +14,16 @@ internal class WalletExists :
 internal fun nativeWalletFailureMessage(error: Exception): String =
   when (error) {
     is RpcFailure ->
-      if (error.code == RpcFailureCode.INSUFFICIENT_FUNDS)
-        "Your available balance no longer covers this amount and its fees."
-      else
-        error.message
-          ?: "Could not verify the current network state. Your saved progress is preserved."
+      when (error.code) {
+        RpcFailureCode.INSUFFICIENT_FUNDS ->
+          "Your available balance no longer covers this amount and its fees."
+        RpcFailureCode.NETWORK ->
+          "Could not connect to the network service. Your saved progress is preserved; try again shortly."
+        RpcFailureCode.TIMEOUT ->
+          "The network check timed out. Your saved progress is preserved; check it before retrying."
+        else ->
+          "The network service could not verify this request. Your saved progress is preserved; review the remaining steps before retrying."
+      }
     is NativeCeremonyTimeout ->
       if (error.reviewExpired)
         "This review expired after five minutes. Open a fresh review to continue."

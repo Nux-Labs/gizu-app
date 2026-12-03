@@ -384,6 +384,10 @@ export class MonadFundingPlanner {
                 entryPointAddress: entryPoint08Address,
                 context: { token },
               }),
+            // Arbitrum's L1-data estimate can rise slightly at each refresh. Reserve
+            // 1% before refreshing sponsorship, then estimate the exact new data.
+            // The outer approval and source-budget checks still bind the full cap.
+            { preVerificationGasMarginBps: chainId === 42161 ? 100n : 0n },
           );
         },
         "earn",

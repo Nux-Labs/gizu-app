@@ -10,6 +10,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeFundingPlanRefreshTest {
+  @Test
+  fun fundingApprovalInstabilityIsPreservedWithoutRetryingOrExposingProviderText() = runBlocking {
+    val requests = mutableListOf<String>()
+    val failure = runCatching {
+      transport(EARN_NATIVE_BACKEND.removeSuffix("/earn/native") + "/funding/42161/plan", requests) {
+        422 to """{"code":"GAS_APPROVAL_UNSTABLE","message":"secret-provider-sentinel"}"""
+      }.post(request)
+    }.exceptionOrNull()
+    assertTrue(failure is EarnGatewayFailure)
+    assertEquals("GAS_APPROVAL_UNSTABLE", (failure as EarnGatewayFailure).code)
+    assertTrue(failure.message!!.contains("sponsorship"))
+    assertFalse(failure.message!!.contains("secret-provider-sentinel"))
+    assertEquals(1, requests.size)
+  }
+
   private val request =
     """{"owner":"0x1111111111111111111111111111111111111111","recipient":"0x2222222222222222222222222222222222222222","amount":"1","budget":"1500000"}"""
   private val changed = """{"code":"GAS_STATE_CHANGED","message":"private-provider-sentinel"}"""
@@ -62,8 +77,8 @@ class NativeFundingPlanRefreshTest {
         409 to changed
       }.post(request)
     }.exceptionOrNull()
-    assertTrue(failure is RpcFailure)
-    assertEquals(RpcFailureCode.HTTP, (failure as RpcFailure).code)
+    assertTrue(failure is EarnGatewayFailure)
+    assertEquals("GAS_STATE_CHANGED", (failure as EarnGatewayFailure).code)
     assertEquals(3, requests.size)
     assertFalse(failure.message!!.contains("private-provider-sentinel"))
   }
