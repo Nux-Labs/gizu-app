@@ -136,23 +136,28 @@ internal final class EarnFlowJournal {
   }
 
   func privateFunding(forCycle cycle: Int) throws -> LegacyPrivateFunding? {
-    if let latest = try privateFunding(), !latest.complete || latest.cycle == cycle { return latest }
+    if let latest = try privateFunding(), latest.reserved || latest.cycle == cycle { return latest }
     guard let digest = try load().completedFunding?[String(cycle)] else { return nil }
     return try JSONDecoder().decode(LegacyPrivateFunding.self, from:blob(digest))
   }
 
-  func savePrivateFunding(_ next: LegacyPrivateFunding, replacing old: LegacyPrivateFunding?) throws {
+  func savePrivateFunding(_ next: LegacyPrivateFunding, replacing old: LegacyPrivateFunding?, expiredGas: Bool = false) throws {
     var contents = try mutable()
     let current = try contents.privateFundingBlob.map {
       try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob($0))
     }
-    if old == nil, let current {
-      try require(current.complete && next.cycle != current.cycle && contents.completedFunding?[String(next.cycle)] == nil)
+    if let current, next.cycle != current.cycle {
+      try require(!current.reserved)
       var completed = contents.completedFunding ?? [:]
+      let archived = try completed.removeValue(forKey: String(next.cycle)).map {
+        try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob($0))
+      }
+      try require(archived == old)
       completed[String(current.cycle)] = contents.privateFundingBlob
       contents.completedFunding = completed
     } else { try require(current == old) }
-    try require(next.legs.count == 2)
+    try EarnGasFunding.validateTransition(from: old?.gas, to: next.gas, expired: expiredGas)
+    try require(next.legs.count == 2 && (next.gas == nil || next.complete))
     for leg in next.legs {
       try require((leg.quote == nil) == (leg.signed == nil))
       try require(leg.signed != nil || (!leg.submitted && leg.received == nil && leg.scan == nil))

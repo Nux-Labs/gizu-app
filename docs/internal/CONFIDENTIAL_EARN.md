@@ -261,13 +261,18 @@ Once both receipts are confirmed, **Continue to vault deposit** opens the same
 cycle’s investment wallet and shows its received USDC. Earn restores this entry
 after reopening. If more ETH is needed, the review shows the amount, including
 the withdrawal reserve, and lets the user copy the Ethereum investment address.
-**Check balance again** refreshes the estimate after a top-up. The vault deposit
+The original wallet also offers **Use USDC for gas**. The native review shows the exact USDC
+input, minimum ETH output and estimated remaining deposit. The permit and executable
+Fusion order each require a passkey approval. The encrypted journal retains the signed
+order before submission and a retry uses the same payload. **Check gas funding** verifies
+the finalized order fill, USDC spent and ETH balance increase before refreshing the deposit.
+**Check balance again** refreshes the estimate after a manual top-up. The vault deposit
 requires a separate approval. Saved vault operations resume through their journal,
 and a confirmed deposit displays the deposited USDC amount.
 
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
-payouts, Ethereum Fusion liquidity, Robinhood sponsored execution and the Android
+payouts, general Ethereum liquidity operations, Robinhood sponsored execution and the Android
 partial-withdrawal journey are not enabled by those capabilities. Sufficient
 Ethereum USDC/ETH and the applicable explicit review are still required; this is
 not an end-to-end iOS Earn funding journey. Shared Rust support alone does not

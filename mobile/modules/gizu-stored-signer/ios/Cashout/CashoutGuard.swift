@@ -38,7 +38,7 @@ internal func assertCashoutCanStart(store: WalletStorage, record: WalletRecord) 
 }
 
 internal func assertNoReservedEarnPayout(store: WalletStorage, record: WalletRecord) throws {
-  try require(try EarnFlowJournal(store: store, record: record).privateFunding()?.complete != false)
+  try require(try EarnFlowJournal(store: store, record: record).privateFunding()?.reserved != true)
   let rows = try EarnFlowJournal(store:store,record:record).activeRows()
   try require(rows.allSatisfy { row in
     row.payoutBlob == nil || row.children.filter { $0.engine == "private-payout" }.allSatisfy { $0.status == .complete }
@@ -76,6 +76,6 @@ internal func assertCashoutSwapFinished(_ state: [String: Any]) throws {
 }
 
 internal func assertCashoutInactive(store: WalletStorage, record: WalletRecord) throws {
-  try require(try EarnFlowJournal(store: store, record: record).privateFunding()?.complete != false)
+  try require(try EarnFlowJournal(store: store, record: record).privateFunding()?.reserved != true)
   try require(try CashoutJournal(store: store, record: record).active() == nil)
 }

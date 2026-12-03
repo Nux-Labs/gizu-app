@@ -99,9 +99,13 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
 
   func ethereumDepositPlan(owner: String, operationId: String) async throws -> [String: Any] {
     try await request("https://api.gizu.io/v1/earn/ethereum/deposit-plan",
-      ["owner": owner, "operationId": operationId, "revision": 1, "existingSharesScope": "include-existing"])
+      ["owner": owner, "operationId": operationId, "revision": 1, "existingSharesScope": "include-existing"], timeout: 60)
   }
 
+  enum FusionEndpoint: String { case quote, submit, status }
+  func fusion(_ endpoint: FusionEndpoint, _ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/native/fusion/" + endpoint.rawValue, body)
+  }
   func vaultCapabilities() async throws -> [String: Any] {
     try await request("https://api.gizu.io/v1/earn/capabilities", nil)
   }

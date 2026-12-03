@@ -248,6 +248,8 @@ internal struct LegacyPrivateFunding: Codable, Equatable {
   let id: String
   let budget: String
   let cycle: Int
+  var gas: EarnGasFunding?
+  var reserved: Bool { !complete || gas?.pending == true }
   var legs = [Leg(), Leg()]
   var complete: Bool { legs.allSatisfy { $0.received != nil } }
   var slot: Int { legs.firstIndex { $0.received == nil } ?? 2 }

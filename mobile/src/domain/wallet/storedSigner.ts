@@ -339,6 +339,11 @@ export interface StoredSignerContract {
   getSwapStatus(gateway: string): Promise<StoredSwapView | { phase: "NONE" }>;
   cancelSwap(gateway: string): Promise<StoredSwapView>;
   /** Native intent review, authorization and immutable public wallet pair. No signing. */
+  earnGasFunding?(
+    walletId: string,
+    intentId: string,
+    action: "load" | "start" | "order" | "retry" | "check",
+  ): Promise<unknown>;
   getPrivateEarnFunding?(walletId: string): Promise<unknown>;
   advancePrivateEarnFunding?(
     walletId: string,

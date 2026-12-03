@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EarnInvestmentExitProof } from "@/domain/earn/investmentPositions";
 import { ExternalEthRequired } from "@/domain/earn/vaultExecution";
 import { investmentDestination } from "@/domain/earn/distribution";
@@ -13,7 +13,28 @@ import { formatGwei, formatMon, formatUsdc } from "@/domain/wallet/amounts";
 import { EthereumLiquidityPanel } from "./EthereumLiquidityPanel";
 import { useEarn } from "./EarnProvider";
 import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
+import { getStoredEarnSigner } from "@/services/wallet/nativeBridge";
+
+type GasStage = "none" | "permit" | "signed" | "pending" | "filled";
+function gasStage(value: unknown): GasStage {
+  const stage = value && typeof value === "object" && "stage" in value ? value.stage : null;
+  if (
+    stage === "none" ||
+    stage === "permit" ||
+    stage === "signed" ||
+    stage === "pending" ||
+    stage === "filled"
+  )
+    return stage;
+  throw new Error("Saved gas funding could not be read.");
+}
+
 function useVaultExecution(intent: EarnIntent, funded: boolean) {
+  const gasFunding = useMemo(
+    () => (funded ? getStoredEarnSigner()?.gasFunding : undefined),
+    [funded],
+  );
+  const [gas, setGas] = useState<GasStage>("none");
   const portfolio = useOptionalMainnetWallet();
   const service = useEarn().vaultExecution;
   const [available, setAvailable] = useState(false),
@@ -35,7 +56,13 @@ function useVaultExecution(intent: EarnIntent, funded: boolean) {
       setAvailable(enabled);
       if (enabled && intent.profileId === "ethereum-usdc" && intent.status === "prepared") {
         const rows = await service.list(intent);
-        if (attempt === generation.current) setOperations(rows);
+        const stage = gasFunding
+          ? gasStage(await gasFunding(intent.walletId, intent.intentId, "load"))
+          : "none";
+        if (attempt === generation.current) {
+          setOperations(rows);
+          setGas(stage);
+        }
       }
     } catch (error) {
       if (attempt === generation.current) {
@@ -45,7 +72,7 @@ function useVaultExecution(intent: EarnIntent, funded: boolean) {
     } finally {
       if (attempt === generation.current) setLoading(false);
     }
-  }, [intent, service]);
+  }, [intent, service, gasFunding]);
   useEffect(() => {
     const attempt = ++generation.current;
     void Promise.resolve().then(() => {
@@ -91,23 +118,38 @@ function useVaultExecution(intent: EarnIntent, funded: boolean) {
       void portfolio?.refreshAfterAction();
     }
   };
-  const review = (kind: VaultKind) =>
+  const requestPlan = async (kind: VaultKind) => {
+    const attempt = generation.current;
+    setPlan(null);
+    setShortfall(null);
+    const abort = new AbortController();
+    controller.current = abort;
+    try {
+      const next =
+        funded && kind === "vaultDeposit"
+          ? await service.plan(intent, kind, abort.signal, "external")
+          : await service.plan(intent, kind, abort.signal);
+      if (attempt === generation.current) setPlan(next);
+    } catch (error) {
+      if (!(error instanceof ExternalEthRequired)) throw error;
+      if (attempt === generation.current) setShortfall(error);
+    }
+  };
+  const review = (kind: VaultKind) => run(() => requestPlan(kind));
+  const advanceGas = (action: "start" | "order" | "retry" | "check") =>
     run(async () => {
+      if (!gasFunding) return;
       const attempt = generation.current;
-      setPlan(null);
-      const abort = new AbortController();
-      controller.current = abort;
-      setShortfall(null);
+      let stage: GasStage;
       try {
-        const next =
-          funded && kind === "vaultDeposit"
-            ? await service.plan(intent, kind, abort.signal, "external")
-            : await service.plan(intent, kind, abort.signal);
-        if (attempt === generation.current) setPlan(next);
-      } catch (err) {
-        if (!(err instanceof ExternalEthRequired)) throw err;
-        if (attempt === generation.current) setShortfall(err);
+        stage = gasStage(await gasFunding(intent.walletId, intent.intentId, action));
+      } catch (error) {
+        if (attempt === generation.current) await refresh();
+        throw error;
       }
+      if (attempt !== generation.current) return;
+      setGas(stage);
+      if (stage === "filled" || stage === "none") await requestPlan("vaultDeposit");
     });
   const update = (op: VaultOperation) =>
     setOperations((rows) => [...rows.filter((row) => row.operationId !== op.operationId), op]);
@@ -143,6 +185,9 @@ function useVaultExecution(intent: EarnIntent, funded: boolean) {
       if (attempt === generation.current) update(next);
     });
   return {
+    gasFunding,
+    gas,
+    advanceGas,
     available,
     loading,
     busy,
@@ -180,13 +225,15 @@ export function VaultExecutionPanel({
     blocked ||
     intent.status !== "prepared" ||
     intent.profileId !== "ethereum-usdc";
+  const gasPending = v.gas === "signed" || v.gas === "permit" || v.gas === "pending";
   const started = useRef(false);
   useEffect(() => {
-    if (funded && !disabled && !invested && !withdrawn && !started.current) {
+    if (gasPending) started.current = true;
+    if (funded && !gasPending && !disabled && !invested && !withdrawn && !started.current) {
       started.current = true;
       void v.review("vaultDeposit");
     }
-  }, [funded, disabled, invested, withdrawn, v]);
+  }, [funded, gasPending, disabled, invested, withdrawn, v]);
   const [expiredEstimate, setExpiredEstimate] = useState<ExternalEthRequired | null>(null);
   useEffect(() => {
     if (!v.shortfall) return;
@@ -216,7 +263,38 @@ export function VaultExecutionPanel({
             required.
           </Typography>
         )}
-        {funded && !invested && !withdrawn && !blocked && v.shortfall && (
+        {funded && gasPending && (
+          <>
+            <Typography variant="row">USDC gas funding</Typography>
+            <Typography>
+              {v.gas === "permit"
+                ? "USDC permission saved. Review the swap to fund gas."
+                : v.gas === "signed"
+                  ? "Signed gas order saved. Check its status before retrying."
+                  : "Gas order submitted. Waiting for ETH settlement."}
+            </Typography>
+            {v.gas === "permit" && (
+              <Button
+                label="Review gas swap"
+                disabled={disabled}
+                onPress={() => void v.advanceGas("order")}
+              />
+            )}
+            {v.gas === "signed" && (
+              <Button
+                label="Retry saved gas order"
+                disabled={disabled}
+                onPress={() => void v.advanceGas("retry")}
+              />
+            )}
+            <Button
+              label="Check gas funding"
+              disabled={disabled}
+              onPress={() => void v.advanceGas("check")}
+            />
+          </>
+        )}
+        {funded && !gasPending && !invested && !withdrawn && !blocked && v.shortfall && (
           <>
             <Typography variant="row">Add ETH on Ethereum mainnet</Typography>
             <Typography selectable>{investmentDestination(intent).address}</Typography>
@@ -227,6 +305,13 @@ export function VaultExecutionPanel({
                 Estimated additional ETH: {formatMon(v.shortfall.amountWei)} ETH, including a
                 withdrawal reserve of {formatMon(v.shortfall.reserveWei)} ETH.
               </Typography>
+            )}
+            {v.gasFunding && v.gas === "none" && expiredEstimate !== v.shortfall && (
+              <Button
+                label="Use USDC for gas"
+                disabled={disabled}
+                onPress={() => void v.advanceGas("start")}
+              />
             )}
             <Button
               label="Copy investment wallet address"
@@ -242,7 +327,7 @@ export function VaultExecutionPanel({
           </>
         )}
         {(presentation === "legacy" ||
-          (funded && !v.plan && !invested && !withdrawn && !blocked)) && (
+          (funded && !gasPending && !v.plan && !invested && !withdrawn && !blocked)) && (
           <Button
             label={funded ? "Check balance again" : "Review investment"}
             disabled={disabled || invested || withdrawn}
