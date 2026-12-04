@@ -249,6 +249,8 @@ extension EarnFlowJournal {
       let json = gas.orderJSON, let hash = gas.orderHash
     else { throw WalletFailure.invalid }
     if gas.submitted || !gas.pending { return saved }
+    try await checkpointSignedActivity(authority: authorize)
+    try authorize()
     let response = try await send(CashoutJSON.object(json))
     try authorize()
     try require(try EarnValues.hash(rpcText(response, "orderHash")) == hash)

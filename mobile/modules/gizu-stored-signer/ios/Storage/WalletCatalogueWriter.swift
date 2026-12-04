@@ -1,5 +1,24 @@
 import Foundation
 
+internal protocol EarnCatalogueJournal {
+  var store: WalletStorage { get }
+  var walletId: String { get }
+  var generation: String { get }
+  var catalogueRemote: CatalogueObjects { get }
+}
+
+extension EarnCatalogueJournal {
+  @MainActor func checkpointSignedActivity(authority: () throws -> Void) async throws {
+    do {
+      try await WalletCatalogueWriter.syncIfEnrolled(store: store, walletId: walletId, generation: generation,
+        remote: catalogueRemote, authority: authority)
+    } catch {
+      try authority()
+      throw WalletCatalogueWriter.ActivityFailure.syncPending
+    }
+  }
+}
+
 /// The checkpoint lives under the device key and original wallet generation. A restored
 /// backup must never adopt a remote revision as its own starting point.
 @MainActor internal struct WalletCatalogueWriter {
@@ -29,6 +48,50 @@ import Foundation
 
   func enrolled() throws -> Bool { try store.files.exists(file) }
 
+  static func syncIfEnrolled(store: WalletStorage, walletId: String, generation: String,
+    remote: CatalogueObjects, authority: () throws -> Void) async throws {
+    let current = try store.load()
+    defer { current.close() }
+    try require(current.id == walletId && current.journalId == generation)
+    let writer = Self(store: store, wallet: current, remote: remote)
+    guard try writer.enrolled() else { return }
+    _ = try await writer.sync(authority: authority)
+    try authority()
+  }
+
+  enum ActivityFailure: Error { case syncPending }
+  enum ActivitySync { case command, observation }
+
+  /// The command can persist progress even when its provider returns an error.
+  /// Never replay the command merely to retry publishing its latest journal.
+  static func trackingActivity<T>(store: WalletStorage, remote: CatalogueObjects,
+    mode: ActivitySync = .command, authority: () throws -> Void, action: () async throws -> T) async throws -> T {
+    let original = try store.load()
+    original.close() // Only its identity and journal location are needed across the command.
+    let enrolled = try Self(store: store, wallet: original, remote: remote).enrolled()
+    guard enrolled else { return try await action() }
+
+    func publish() async throws {
+      try authority()
+      let latest = try store.load()
+      defer { latest.close() }
+      try require(latest.id == original.id && latest.journalId == original.journalId)
+      _ = try await Self(store: store, wallet: latest, remote: remote).sync(onlyIfChanged: true, authority: authority)
+    }
+    let result: T
+    do { result = try await action() }
+    catch {
+      try? await publish()
+      throw error
+    }
+    do { try await publish() }
+    catch {
+      try authority()
+      if mode == .command { throw ActivityFailure.syncPending }
+    }
+    return result
+  }
+
   func state() throws -> State {
     guard try store.files.exists(file) else { return State() }
     guard let key = try store.keys.existing() else { throw WalletFailure.unavailable }
@@ -49,13 +112,21 @@ import Foundation
     let swap = StoredSwapFile(store: store, record: wallet)
     var history: [[String: Any]] = []
     for name in names.sorted() where name.hasSuffix("-\(generation).enc") && name != active && name != file {
-      let domain = String(name.dropLast("-\(generation).enc".count))
+      var domain = String(name.dropLast("-\(generation).enc".count))
       let payload: [String: Any]
       switch domain {
       case "gizu-swap":
         guard let saved = try swap.load() else { throw WalletFailure.invalid }
         _ = try StoredSwapFile.cataloguePhase(saved, walletId: wallet.id, generation: generation)
         payload = saved
+      case "gizu-confidential-withdrawal":
+        payload = try CashoutJournal(store: store, record: wallet).catalogueData()
+      case "gizu-earn-flow":
+        payload = try EarnFlowJournal(store: store, record: wallet).catalogueData()
+      case _ where domain == "gizu-earn-vault" || domain.hasPrefix("gizu-earn-child-"):
+        payload = try EarnVaultJournal.catalogueData(store: store, record: wallet, namespace: domain)
+        // These Swift execution journals have a different schema from Android vault journals.
+        domain = "ios-" + domain
       case "gizu-holdings":
         payload = try swap.portfolio.catalogueData()
       case "gizu-funding-reservations":
@@ -84,13 +155,14 @@ import Foundation
     try require(Self.eligible(current) && current.id == wallet.id && current.journalId == wallet.journalId)
   }
 
-  func sync(authority: () throws -> Void) async throws -> Int {
+  func sync(onlyIfChanged: Bool = false, authority: () throws -> Void) async throws -> Int {
     try checkWallet()
     try authority()
     let crypto = try WalletCatalogue(entropy: wallet.entropy)
     var state = try state()
     var value = try snapshot()
     let fingerprint = digest(try Self.json(value)).base64URL
+    if onlyIfChanged && state.pending == nil && state.cleanup.isEmpty && state.digest == fingerprint { return state.revision }
     var root = try await remote.get(crypto.locator, token: crypto.token)
     try authority()
     // The previous CAS may still be in flight. Never retire its pages until we know
@@ -188,7 +260,7 @@ extension WalletCeremony {
     try require(wallet.id == walletId && WalletCatalogueWriter.eligible(wallet))
     let screen = try await presentWalletUI()
     try await screen.confirm("Sync encrypted wallet activity",
-      "Save wallet allocations and saved Swap progress to your encrypted catalogue. Keep your exported backup and original passkey.",
+      "Save wallet activity and automatically sync Swap, private withdrawal and Earn activity. Submissions wait if sync is unavailable. Keep your exported backup and original passkey.",
       action: "Authorize sync")
     _ = try await authorize(wallet.credential, walletId: walletId, purpose: "wallet-catalogue-sync:v1")
     try checkAuthorization()

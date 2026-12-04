@@ -136,6 +136,8 @@ extension EarnVaultJournal {
     broadcast: (String) async throws -> String
   ) async throws -> EarnVaultRecord {
     try authorize()
+    try await checkpointSignedActivity(authority: authorize)
+    try authorize()
     let current = try get(row.operationId)
     guard current.revision == row.revision, let exit = current[keyPath: slot],
       exit.stage == "signed",

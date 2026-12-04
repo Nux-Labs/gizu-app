@@ -171,6 +171,30 @@ internal final class CashoutJournal {
     }
     return root.operations
   }
+  func catalogueData() throws -> [String: Any] {
+    // Android's recovery schema flattens each allocation and stores proofs as JSON objects.
+    let operations = try all().map { row -> [String: Any] in
+      var value = try EarnValues.object(JSONSerialization.jsonObject(with: JSONEncoder().encode(row)))
+      let receipt = try row.groupReceipt.map(CashoutJSON.object)
+      value["groupReceipt"] = receipt
+      value["children"] = try row.children.map { child -> [String: Any] in
+        var fields = try EarnValues.object(JSONSerialization.jsonObject(with: JSONEncoder().encode(child)))
+        fields.removeValue(forKey: "plan")
+        fields["source"] = child.plan.source
+        fields["slot"] = child.plan.slot
+        fields["amountAtoms"] = child.plan.amountAtoms
+        fields["balanceProof"] = try child.balanceProof.map(CashoutJSON.object)
+        if child.status == "paid" {
+          guard let group = receipt?["groupId"] as? String else { throw WalletFailure.invalid }
+          fields["deliveryGroupId"] = group
+        }
+        return fields
+      }
+      return value
+    }
+    return ["version": 1, "walletId": walletId, "generation": generation, "operations": operations]
+  }
+
   private func write(_ rows: [CashoutRecord]) throws {
     var clear = try JSONEncoder().encode(
       Contents(walletId: walletId, generation: generation, operations: rows))

@@ -355,6 +355,22 @@ test("a native HTTP failure shows actionable guidance instead of a bare code", a
   expect(screen.queryByText("HTTP")).toBeNull();
 });
 
+test("a catalogue sync failure directs the user to wallet recovery", async () => {
+  start.mockRejectedValue(
+    Object.assign(new Error("sync"), { code: "SWAP_CATALOGUE_SYNC_REQUIRED" }),
+  );
+  render(
+    <SafeAreaProvider>
+      <NativeSwapScreen />
+    </SafeAreaProvider>,
+  );
+  await screen.findByText("COIN");
+  fireEvent.changeText(screen.getByLabelText("Amount in USDC"), "1");
+  fireEvent.press(screen.getByRole("button", { name: "Swap" }));
+  expect(await screen.findByText(/Open Wallet recovery in Account to check sync/)).toBeVisible();
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
 const paused = (over: Record<string, unknown>) => ({
   ...status,
   phase: "PAUSED",

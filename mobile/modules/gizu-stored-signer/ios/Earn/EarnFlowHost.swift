@@ -68,14 +68,16 @@ internal struct EarnFlowRecord: Codable {
 
 /// Each mutation runs synchronously in the module's exclusive wallet ceremony.
 /// A crash after claiming a child always resumes through its provider's read-only lookup.
-internal final class EarnFlowJournal {
-  private let store: WalletStorage
-  private let generation: String
-  private let walletId: String
+internal final class EarnFlowJournal: EarnCatalogueJournal {
+  let store: WalletStorage
+  let generation: String
+  let walletId: String
+  let catalogueRemote: CatalogueObjects
   private var name: String { "gizu-earn-flow-\(generation).enc" }
   private var aad: Data { Data("gizu:earn-flow:v3:\(walletId):\(generation)".utf8) }
 
-  init(store: WalletStorage, record: WalletRecord) {
+  init(store: WalletStorage, record: WalletRecord, catalogueRemote: CatalogueObjects = WalletCatalogueRemote()) {
+    self.catalogueRemote = catalogueRemote
     self.store = store
     generation = record.journalId
     walletId = record.id
@@ -130,6 +132,63 @@ internal final class EarnFlowJournal {
     }
     return digest
   }
+  /// Carry the committed manifest and its reachable immutable bytes. Abandoned writes
+  /// and superseded revisions can share this directory but are outside the manifest.
+  func catalogueData() throws -> [String: Any] {
+    let manifest = try load()
+    var blobs: [String: String] = [:]
+    var encodedSize = 0
+    func include(_ id: String) throws -> Data {
+      try require(id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+      let bytes = try blob(id)
+      try require(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == id)
+      if blobs[id] == nil {
+        encodedSize += 4 * ((bytes.count + 2) / 3)
+        try require(encodedSize <= WalletCatalogue.maxSize)
+        blobs[id] = bytes.base64EncodedString()
+      }
+      return bytes
+    }
+    func includeRow(_ row: EarnFlowRecord) throws {
+      for references in [row.sourceBlobs, row.evidenceBlobs, row.guardedTranscripts] {
+        for id in (references ?? [:]).values where blobs[id] == nil { _ = try include(id) }
+      }
+      if let id = row.payoutBlob { _ = try include(id) }
+      for first in (row.archivedReturns ?? [:]).values {
+        var link: String? = first
+        var visited = Set<String>()
+        while let id = link {
+          try require(visited.insert(id).inserted)
+          let node = try JSONDecoder().decode(ReturnArchive.self, from: include(id))
+          _ = try include(node.transcript)
+          link = node.previous
+        }
+      }
+    }
+    func includePointer(_ pointer: Pointer) throws {
+      let row = try JSONDecoder().decode(EarnFlowRecord.self, from: include(pointer.body))
+      try require(row.id == pointer.id)
+      if blobs[pointer.registry] == nil { _ = try include(pointer.registry) }
+      try includeRow(row)
+    }
+    for row in manifest.records { try includeRow(row) }
+    for pointer in manifest.active ?? [] { try includePointer(pointer) }
+    var archive = manifest.archive
+    var visited = Set<String>()
+    while let id = archive {
+      try require(visited.insert(id).inserted)
+      let node = try JSONDecoder().decode(Archive.self, from: include(id))
+      try includePointer(node.row)
+      archive = node.previous
+    }
+    for references in [manifest.waiting, manifest.completedFunding] {
+      for id in (references ?? [:]).values where blobs[id] == nil { _ = try include(id) }
+    }
+    if let id = manifest.privateFundingBlob { _ = try include(id) }
+    return ["version": 1, "walletId": walletId, "generation": generation,
+      "manifest": try JSONSerialization.jsonObject(with: JSONEncoder().encode(manifest)), "blobs": blobs]
+  }
+
   func privateFunding() throws -> LegacyPrivateFunding? {
     guard let digest = try load().privateFundingBlob else { return nil }
     return try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob(digest))

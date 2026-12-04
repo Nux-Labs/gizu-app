@@ -82,6 +82,34 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     XCTAssertNil(try StoredSwapFile(store: restored, record: record).load())
   }
 
+  @MainActor func testAutomaticSyncPublishesCompletionBeforeReturningToTheUser() async throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    defer { wallet.close() }
+    try store.create(wallet)
+    let remote = CatalogueServer()
+    let initial = try await WalletCatalogueWriter(store: store, wallet: wallet, remote: remote).sync {}
+    let saved = StoredSwapFile(store: store, record: wallet)
+    let fixture = try XCTUnwrap(Bundle.module.url(forResource: "base-private-fund-only-complete",
+      withExtension: "json", subdirectory: "Fixtures"))
+    let state = String(decoding: try Data(contentsOf: fixture), as: UTF8.self)
+    let root = try swapObject(state)
+    try saved.save(operationId: XCTUnwrap(root["id"] as? String), state: state,
+      fundingAddress: XCTUnwrap(root["source"] as? String))
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: "https://api.gizu.io",
+      transport: { _, _, _ in XCTFail("A completed operation needs no submission"); return (0, "") })
+    try engine.restore()
+    guard case .done = try await engine.advance(checkpoint: {
+      try await WalletCatalogueWriter.syncIfEnrolled(store: store, walletId: saved.walletId, generation: saved.generation, remote: remote) {}
+    }) else { return XCTFail("Expected a completed Swap") }
+    let crypto = try WalletCatalogue(entropy: wallet.entropy)
+    let archive = try await crypto.read(minimumRevision: initial + 1) { id, _ in try XCTUnwrap(remote.objects[id]) }
+    let restored = try storage()
+    try restored.restore(wallet, catalogue: archive)
+    XCTAssertEqual(try restored.recoveredSwapPhase(restored.load()), "COMPLETE")
+    XCTAssertThrowsError(try restored.requireReconciledCatalogue())
+  }
+
   @MainActor func testStockDiscoveryCacheNeverBlocksTransferCatalogueSync() async throws {
     let store = try storage()
     let wallet = try record(verified: true)

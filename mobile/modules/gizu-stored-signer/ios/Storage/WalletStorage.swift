@@ -109,7 +109,7 @@ internal final class WalletStorage {
     try save(restored, allowKeyCreation: true)
   }
 
-  func recoveredSwapPhase(_ record: WalletRecord) throws -> String? {
+  func retainedCatalogueSnapshot(_ record: WalletRecord) throws -> WalletCatalogue.Snapshot? {
     guard let revision = record.catalogueRevision else { return nil }
     guard let key = try keys.existing() else { throw WalletFailure.unavailable }
     let aad = Data("gizu-catalogue:v1:\(record.id):\(record.journalId)".utf8)
@@ -118,7 +118,11 @@ internal final class WalletStorage {
     defer { clear.wipe() }
     let prefix = withUnsafeBytes(of: UInt32(revision).bigEndian) { Data($0) }
     try require(clear.starts(with: prefix))
-    let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: clear.dropFirst(4))
+    return try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: clear.dropFirst(4))
+  }
+
+  func recoveredSwapPhase(_ record: WalletRecord) throws -> String? {
+    guard let snapshot = try retainedCatalogueSnapshot(record) else { return nil }
     let swaps = snapshot.history.filter { $0.domain == "gizu-swap" }
     guard !swaps.isEmpty else { return nil }
     guard swaps.count == 1, let row = swaps.first, let generation = row.generation,

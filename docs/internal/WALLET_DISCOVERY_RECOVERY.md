@@ -142,13 +142,32 @@ retain their existing recovery checks. An iOS catalogue restore stays read-only.
 ### Sync from an original iOS wallet
 
 **Account → Wallet recovery → Sync encrypted wallet activity** publishes
-wallet allocations and the Swap progress saved on this device at the time of passkey-confirmed sync. Sync again after the Swap advances to refresh the saved copy.
+wallet allocations and saved Swap progress after passkey confirmation. This enrolls the original
+wallet in automatic Swap sync. During an active Swap, iOS saves the current journal locally and
+waits for the catalogue before sending a Swap request. Reviews, pauses, cancellations and
+completion also checkpoint the saved progress. A failed sync stops further requests. Account
+can retry publication, and the original device can reopen the saved Swap. Settlement that happens
+while the app is closed appears after the original device observes and syncs it.
 
 The writer accepts verified original wallets and checks the exact last
 acknowledged encrypted root before publishing. Backup-only and read-only
 restores cannot publish. A concurrent change or missing committed root stops
 the upload. An interrupted root write is retried using the same encrypted
 manifest. Page allocation and cleanup are recorded locally under the device key.
+
+After enrollment, an Earn or private withdrawal command that updates activity also publishes the
+latest saved journals when it returns. If the command fails after saving progress, iOS attempts
+a checkpoint while the wallet session is still authorized. If publication fails, Account can
+retry sync independently. Private withdrawal and Earn submission paths also checkpoint the exact saved signature before
+contacting the provider, including retries. This covers funding sources, private payouts, gas orders,
+vault execution and returns. Settlement observed later requires a subsequent checkpoint.
+
+The snapshot includes private withdrawal allocations, exact signed payloads, nonce history,
+and delivery evidence. It includes original and child vault journals, the Earn manifest,
+and each reachable funding, payout, registry, transcript, archive and evidence blob.
+A missing or damaged referenced blob stops publication. A restored iPhone stages these records
+read-only. Android has a shared private withdrawal format. Its current importer cannot consume the
+iOS Earn flow and vault formats.
 
 The iOS writer omits retired testnet transfers. It includes the active Swap journal, purchased holdings and finished Swap summaries, and any outstanding funding reservations. Unknown generation-scoped journals still prevent publication. A restored iPhone shows the saved Swap phase in Account. Multi-wallet funding retains the full parent, child states and reservations under their original generation. Android can import the standalone v1 Swap and holdings records. Its importer rejects iOS v2 funding batches and outstanding reservations.
 

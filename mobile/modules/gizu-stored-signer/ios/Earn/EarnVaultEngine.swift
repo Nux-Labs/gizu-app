@@ -197,6 +197,8 @@ internal final class EarnVaultEngine {
     }
     try authority()
     try Task.checkCancellation()
+    try await journal.checkpointSignedActivity(authority: authority)
+    try authority()
     try checkWallet(p)
     let returned = try await rpc.text("eth_sendRawTransaction", [raw])
     try require(returned.lowercased() == hash.lowercased())

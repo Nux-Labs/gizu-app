@@ -153,10 +153,11 @@ internal struct EarnVaultRecord: Codable {
 }
 
 /// An authenticated wallet-generation journal. No signed payloads leave the native boundary.
-internal final class EarnVaultJournal {
+internal final class EarnVaultJournal: EarnCatalogueJournal {
   let walletId: String
   let generation: String
-  private let store: WalletStorage
+  let store: WalletStorage
+  let catalogueRemote: CatalogueObjects
   private let name: String
   private let aad: Data
   private struct Contents: Codable {
@@ -164,15 +165,26 @@ internal final class EarnVaultJournal {
     let walletId: String
     var operations: [EarnVaultRecord]
   }
-  init(store: WalletStorage, record: WalletRecord, childId: String? = nil) {
-    self.store = store
-    walletId = record.id
-    generation = record.journalId
+  convenience init(store: WalletStorage, record: WalletRecord, childId: String? = nil, catalogueRemote: CatalogueObjects = WalletCatalogueRemote()) {
     let namespace = childId.map { id in
       "gizu-earn-child-" + SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     } ?? "gizu-earn-vault"
+    self.init(store: store, record: record, namespace: namespace, catalogueRemote: catalogueRemote)
+  }
+  private init(store: WalletStorage, record: WalletRecord, namespace: String, catalogueRemote: CatalogueObjects = WalletCatalogueRemote()) {
+    self.catalogueRemote = catalogueRemote
+    self.store = store
+    walletId = record.id
+    generation = record.journalId
     name = "\(namespace)-\(generation).enc"
     aad = Data("\(namespace):v1:\(walletId):\(generation)".utf8)
+  }
+  static func catalogueData(store: WalletStorage, record: WalletRecord, namespace: String) throws -> [String: Any] {
+    try require(namespace == "gizu-earn-vault" ||
+      namespace.range(of: "^gizu-earn-child-[0-9a-f]{64}$", options: .regularExpression) != nil)
+    let journal = EarnVaultJournal(store: store, record: record, namespace: namespace)
+    let root = Contents(version: 1, walletId: record.id, operations: try journal.all())
+    return try EarnValues.object(JSONSerialization.jsonObject(with: JSONEncoder().encode(root)))
   }
   func all() throws -> [EarnVaultRecord] {
     guard try store.files.exists(name) else { return [] }

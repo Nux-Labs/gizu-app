@@ -72,6 +72,7 @@ import Foundation
           saved = try flow.get(row.id)
         }
         guard let signed = legs[slot].signed else { throw WalletFailure.invalid }
+        try await flow.checkpointSignedActivity(authority: checkAuthorization)
         return signed
       },gateway:gateway,checkpoint:{ slot,response in
         legs[slot].submitted = true
@@ -280,6 +281,8 @@ extension EarnFlowJournal {
     guard var current = try privateFunding(), current == expected, current.slot == slot,
       current.legs.indices.contains(slot), let signed = current.legs[slot].signed else { throw WalletFailure.invalid }
     if current.legs[slot].submitted { return current }
+    try authorize()
+    try await checkpointSignedActivity(authority: authorize)
     try authorize()
     try await submit(signed)
     try authorize()

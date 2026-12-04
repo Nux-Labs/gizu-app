@@ -83,6 +83,12 @@ export function useNativeSwap() {
       diagnostic(name, "failed");
       const message = cause instanceof Error ? cause.message : "";
       const code = cause && typeof cause === "object" && "code" in cause ? cause.code : null;
+      if (code === "SWAP_CATALOGUE_SYNC_REQUIRED") {
+        setError(
+          "Wallet activity could not sync. Open Wallet recovery in Account to check sync, then refresh the saved Swap.",
+        );
+        return;
+      }
       setError(
         swapGasMessage(typeof code === "string" ? code : message) ??
           (message === "HTTP"

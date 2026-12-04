@@ -76,7 +76,15 @@ import Foundation
         let result = try await api.read(proof, address: source.address)
         try self.checkAuthorization()
         return result
-      }, authority: checkAuthorization, catalogue: cashoutSources,
+      }, authority: checkAuthorization, checkpoint: {
+        do {
+          try await WalletCatalogueWriter.syncIfEnrolled(store: self.store, walletId: journal.walletId,
+            generation: journal.generation, remote: WalletCatalogueRemote(), authority: self.checkAuthorization)
+        } catch {
+          try self.checkAuthorization()
+          throw WalletCatalogueWriter.ActivityFailure.syncPending
+        }
+      }, catalogue: cashoutSources,
       assertCanStart: { record in try assertCashoutCanStart(store: self.store, record: record) })
   }
   func prepareCashout(_ request: [String: Any]) async throws -> [String: Any] {

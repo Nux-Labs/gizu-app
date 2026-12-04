@@ -67,6 +67,58 @@ final class SwapFundingBatchTests: WalletTestCase {
     XCTAssertThrowsError(try restored.requireReconciledCatalogue())
   }
 
+  @MainActor func testAutomaticCheckpointBlocksSignedSubmissionAndRestoresExactOperation() async throws {
+    let (store, wallet, saved, original) = try avalancheParent("signed")
+    defer { wallet.close() }
+    let remote = CatalogueServer()
+    let checkpoint: @MainActor () async throws -> Void = {
+      try await WalletCatalogueWriter.syncIfEnrolled(store: store, walletId: saved.walletId, generation: saved.generation, remote: remote) {}
+    }
+    try await checkpoint()
+    XCTAssertTrue(remote.objects.isEmpty)
+
+    let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: remote)
+    _ = try await writer.sync {}
+    let catalogue = try WalletCatalogue(entropy: wallet.entropy)
+    var parent = original
+    var root = try swapObject(XCTUnwrap(parent.sources[0].state))
+    root["step"] = ["step": "fundingSubmit"]
+    let state = String(decoding: try JSONSerialization.data(withJSONObject: root), as: UTF8.self)
+    parent.sources[0].state = state
+    try saved.saveBatch(parent, state: state, fundingAddress: parent.sources[0].address)
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway,
+      transport: { _, _, _ in XCTFail("Sent a request before acknowledgement"); return (0, "") })
+    try engine.restore()
+    remote.loseAck = catalogue.locator
+    do {
+      _ = try await engine.advance(checkpoint: checkpoint)
+      XCTFail("Expected the lost acknowledgement to stop transport")
+    } catch WalletFailure.unavailable {}
+    let persisted = try XCTUnwrap(try saved.load()?["state"] as? String)
+    let archive = try await catalogue.read(minimumRevision: 2) { id, _ in try XCTUnwrap(remote.objects[id]) }
+    let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: archive.snapshot)
+    let swap = try XCTUnwrap(snapshot.history.first { $0.domain == "gizu-swap" })
+    XCTAssertEqual(try swapObject(swap.data)["state"] as? String, persisted)
+    let signed = try XCTUnwrap((root["data"] as? NSDictionary)?["signedOperation"] as? NSArray)
+    XCTAssertEqual((try swapObject(persisted)["data"] as? NSDictionary)?["signedOperation"] as? NSArray, signed)
+
+    var urls: [String] = []
+    let resumed = StoredSwapEngine(storage: store, saved: saved, gateway: gateway,
+      transport: { _, url, _ in
+        urls.append(url)
+        withUnsafeCurrentTask { $0?.cancel() }
+        return (0, "")
+      })
+    try resumed.restore()
+    try resumed.retry()
+    let task = Task { try await resumed.advance(checkpoint: checkpoint) }
+    do { _ = try await task.value; XCTFail("Expected cancellation after the status lookup") }
+    catch is CancellationError {}
+    XCTAssertEqual(urls.count, 1)
+    XCTAssertTrue(urls.first?.hasSuffix("/receipt") == true)
+    XCTAssertNil(try writer.state().pending)
+  }
+
   func testAvalanchePendingPermitRootAndBaselineStayStickyAfterRestartAndCancel() throws {
     let (store, wallet, saved, parent) = try avalancheParent("signed")
     defer { wallet.close() }

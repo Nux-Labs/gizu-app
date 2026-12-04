@@ -468,7 +468,20 @@ internal final class StoredSwapEngine {
     return recovered
   }
 
-  func advance(onProgress: @MainActor ([String: Any]) -> Void = { _ in }) async throws
+  func advance(
+    checkpoint: @MainActor () async throws -> Void = {},
+    onProgress: @MainActor ([String: Any]) -> Void = { _ in }
+  ) async throws -> StoredSwapUi {
+    let result = try await advanceUntilInteraction(checkpoint: checkpoint, onProgress: onProgress)
+    // Includes review, unlock, paused batches and every terminal return.
+    try await checkpoint()
+    return result
+  }
+
+  private func advanceUntilInteraction(
+    checkpoint: @MainActor () async throws -> Void,
+    onProgress: @MainActor ([String: Any]) -> Void
+  ) async throws
     -> StoredSwapUi
   {
     if let parent = batch, parent.terminal != nil || parent.paused { return .done(try view()) }
@@ -483,8 +496,12 @@ internal final class StoredSwapEngine {
       await onProgress(try view())
       try Task.checkCancellation()
       switch try op.nextStep(nowMs: now()) {
-      case .review(let text): return .review(text)
-      case .unlock: return .unlock
+      case .review(let text):
+        try persist()
+        return .review(text)
+      case .unlock:
+        try persist()
+        return .unlock
       case .finished:
         if var parent = batch {
           let record = try storage.load()
@@ -535,11 +552,16 @@ internal final class StoredSwapEngine {
         return .done(try view())
       case .wait(let millis):
         try persist()
+        try await checkpoint()
         try await Task.sleep(nanoseconds: min(millis, 30_000) * 1_000_000)
       case .request(let id, let method, let url, let body):
         try require(StoredSwapHTTP.allowed(url))
         try persist()
         if batch != nil { try MainnetPortfolio.invalidate(store: storage) }
+        // The Rust machine may have produced signed bytes in nextStep. The exact saved
+        // journal and reservations must be acknowledged before handing bytes to transport.
+        try await checkpoint()
+        try Task.checkCancellation()
         let response = await transport(method, url, body)
         try Task.checkCancellation()
         try op.onResponse(id: id, status: response.0, body: response.1, nowMs: now())

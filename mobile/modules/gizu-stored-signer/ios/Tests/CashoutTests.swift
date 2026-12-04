@@ -21,7 +21,7 @@ private final class CashoutFixture: CashoutGateway {
     journal = CashoutJournal(store: store, record: record)
     sources = try cashoutSources(record)
   }
-  func engine() -> CashoutEngine {
+  func engine(checkpoint: @escaping () async throws -> Void = {}) -> CashoutEngine {
     CashoutEngine(
       store: store, journal: journal, gateway: self,
       read: { source in
@@ -32,7 +32,7 @@ private final class CashoutFixture: CashoutGateway {
           "timestampMs": UInt64(Date().timeIntervalSince1970 * 1000), "authenticated": true,
           "operationScoped": false,
         ]
-      }, authority: {}, catalogue: { _ in self.sources },
+      }, authority: {}, checkpoint: checkpoint, catalogue: { _ in self.sources },
       assertCanStart: { try assertCashoutCanStart(store: self.store, record: $0) })
   }
   func prepare(group: [String: Any], index: Int, source: CashoutSource, anchor: String?)
@@ -423,6 +423,76 @@ final class CashoutTests: WalletTestCase {
     XCTAssertTrue(bad.submitted.isEmpty)
     XCTAssertEqual(try bad.journal.active()?.children[0].minimumDestinationAtoms, "0")
   }
+  func testFailedCheckpointKeepsSignedWithdrawalOffTransport() async throws {
+    let f = try fixture()
+    _ = try await f.engine().prepare(amount: "3000000", destinationChainId: 143)
+    let row = try XCTUnwrap(f.journal.active())
+    do {
+      _ = try await f.engine(checkpoint: { throw WalletCatalogueWriter.ActivityFailure.syncPending })
+        .execute(id: row.operationId, revision: row.revision, approve: f.approve)
+      XCTFail("Submitted without a catalogue acknowledgement")
+    } catch WalletCatalogueWriter.ActivityFailure.syncPending {}
+    XCTAssertTrue(f.submitted.isEmpty)
+    let pending = try XCTUnwrap(f.journal.active())
+    let signed = try XCTUnwrap(pending.children.first?.signedData)
+    _ = try await f.engine().execute(id: pending.operationId, revision: pending.revision, approve: f.approve)
+    XCTAssertEqual(f.submitted.first, signed)
+  }
+
+  @MainActor func testCatalogueRestoresWithdrawalEarnAndNewerSwapTogether() async throws {
+    let f = try fixture()
+    let wallet = try f.store.load()
+    defer { wallet.close() }
+    let remote = CatalogueServer()
+    let writer = WalletCatalogueWriter(store: f.store, wallet: wallet, remote: remote)
+    let initial = try await writer.sync {}
+    _ = try await f.engine().prepare(amount: "3000000", destinationChainId: 143)
+    let row = try XCTUnwrap(f.journal.active())
+    let flow = EarnFlowJournal(store: f.store, record: wallet)
+    let child = EarnFlowChild(childId: "catalogue-child", engine: "private-payout")
+    try flow.insert(EarnFlowRecord(id: "journey", chainId: 1, registry: "saved-registry", reservation: "fixture",
+      review: "review", snapshot: "{}", children: [child]))
+    f.loseResponse = true
+    _ = try await WalletCatalogueWriter.trackingActivity(store: f.store, remote: remote, authority: {}) {
+      try await f.engine().execute(id: row.operationId, revision: row.revision, approve: f.approve)
+    }
+    XCTAssertGreaterThan(try writer.state().revision, initial)
+    let signed = try XCTUnwrap(f.journal.active()?.children[0].signedData)
+    let saved = StoredSwapFile(store: f.store, record: wallet)
+    let newer = try f.store.load()
+    defer { newer.close() }
+    try StoredSwapEngine(storage: f.store, saved: saved, gateway: "https://api.gizu.io")
+      .start(record: newer, target: "0x12f190a9f9d7d37a250758b26824b97ce941bf54", amountAtoms: "15000000")
+    try await WalletCatalogueWriter.syncIfEnrolled(store: f.store, walletId: saved.walletId, generation: saved.generation, remote: remote) {}
+    let crypto = try WalletCatalogue(entropy: wallet.entropy)
+    let archive = try await crypto.read(minimumRevision: initial + 2) { id, _ in try XCTUnwrap(remote.objects[id]) }
+    let restored = try storage()
+    try restored.restore(wallet, catalogue: archive)
+    let record = try restored.load()
+    let rows = try XCTUnwrap(restored.retainedCatalogueSnapshot(record)).history
+    let withdrawal = try XCTUnwrap(rows.first { $0.domain == "gizu-confidential-withdrawal" })
+    let ops = try XCTUnwrap(try swapObject(withdrawal.data)["operations"] as? [[String: Any]])
+    let children = try XCTUnwrap(ops.first?["children"] as? [[String: Any]])
+    XCTAssertEqual(children.first?["signedData"] as? String, signed)
+    XCTAssertEqual(children.first?["source"] as? Int, 0)
+    XCTAssertNotNil(children.first?["balanceProof"] as? [String: Any])
+    let earn = try swapObject(XCTUnwrap(rows.first { $0.domain == "gizu-earn-flow" }).data)
+    let manifest = try XCTUnwrap(earn["manifest"] as? [String: Any])
+    let ref = try XCTUnwrap((manifest["active"] as? [[String: Any]])?.first)
+    let blobs = try XCTUnwrap(earn["blobs"] as? [String: String])
+    let bodyDigest = try XCTUnwrap(ref["body"] as? String)
+    let encodedBody = try XCTUnwrap(blobs[bodyDigest])
+    let body = try XCTUnwrap(Data(base64Encoded: encodedBody))
+    XCTAssertEqual(try JSONDecoder().decode(EarnFlowRecord.self, from: body).children.first?.childId, child.childId)
+    XCTAssertNotNil(try restored.recoveredSwapPhase(record))
+    XCTAssertThrowsError(try restored.requireReconciledCatalogue())
+    // A broken dependency must not replace the acknowledged remote revision.
+    let revision = try writer.state().revision
+    try f.store.files.write("gizu-earn-blob-\(wallet.journalId)-\(bodyDigest).enc", bytes: Data([1]))
+    do { _ = try await writer.sync {}; XCTFail("Published incomplete Earn history") } catch {}
+    XCTAssertEqual(remote.objects[crypto.locator]?.revision, revision)
+  }
+
   func testLostResponsePersistsExactBytesAcrossRestartAndNeedsNewApproval() async throws {
     let f = try fixture()
     _ = try await f.engine().prepare(amount: "3000000", destinationChainId: 143)

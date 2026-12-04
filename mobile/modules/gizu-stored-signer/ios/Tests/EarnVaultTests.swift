@@ -141,6 +141,66 @@ final class EarnVaultTests: WalletTestCase {
     XCTAssertFalse(try journal.get(op.operationId).blocked)
     XCTAssertEqual(try journal.create(nextProposal).operationId, "second")
   }
+  @MainActor func testVaultRejectsSubmissionWhenSignedJournalCannotBePublished() async throws {
+    let (store, _) = try setup()
+    let wallet = try store.load()
+    defer { wallet.close() }
+    let remote = CatalogueServer()
+    let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: remote)
+    let initial = try await writer.sync {}
+    let crypto = try WalletCatalogue(entropy: wallet.entropy)
+    remote.failPut = crypto.locator
+    let journal = EarnVaultJournal(store: store, record: wallet, catalogueRemote: remote)
+    let rpc = VaultRPC()
+    let engine = EarnVaultEngine(store: store, journal: journal, rpc: rpc, state: { _, _, _ in self.state() })
+    let op = try await engine.create(request())
+    let review = try await engine.prepare(op.operationId, revision: op.revision)
+    do {
+      try await engine.execute(review, authority: {})
+      XCTFail("Submitted before the signed vault step was synced")
+    } catch WalletCatalogueWriter.ActivityFailure.syncPending {}
+    XCTAssertTrue(rpc.sent.isEmpty)
+    XCTAssertNotNil(try journal.get(op.operationId).steps.first?.raw)
+    XCTAssertEqual(remote.objects[crypto.locator]?.revision, initial)
+    remote.failPut = nil
+    let recovered = try await writer.sync {}
+    XCTAssertGreaterThan(recovered, initial)
+    XCTAssertTrue(rpc.sent.isEmpty)
+  }
+
+  @MainActor func testCatalogueKeepsVaultChildAndOriginalSignedBytesAfterTransportFailure() async throws {
+    let (store, _) = try setup()
+    let wallet = try store.load()
+    defer { wallet.close() }
+    let remote = CatalogueServer()
+    let journal = EarnVaultJournal(store: store, record: wallet, catalogueRemote: remote)
+    let first = try await WalletCatalogueWriter(store: store, wallet: wallet, remote: remote).sync {}
+    let child = EarnVaultJournal(store: store, record: wallet, childId: "child")
+    _ = try child.create(EarnVaultProposal.parse(request(), walletId: id, owner: owner))
+    let rpc = VaultRPC()
+    let engine = EarnVaultEngine(store: store, journal: journal, rpc: rpc, state: { _, _, _ in self.state() })
+    let op = try await engine.create(request())
+    let review = try await engine.prepare(op.operationId, revision: op.revision)
+    do {
+      try await WalletCatalogueWriter.trackingActivity(store: store, remote: remote, authority: {}) {
+        try await engine.execute(review, authority: {})
+      }
+      XCTFail("Expected a lost provider response")
+    } catch WalletFailure.unavailable {}
+    let signed = try XCTUnwrap(rpc.sent.first)
+    let crypto = try WalletCatalogue(entropy: wallet.entropy)
+    let archive = try await crypto.read(minimumRevision: first + 1) { id, _ in try XCTUnwrap(remote.objects[id]) }
+    let restored = try storage()
+    try restored.restore(wallet, catalogue: archive)
+    let rows = try XCTUnwrap(restored.retainedCatalogueSnapshot(restored.load())).history
+    XCTAssertTrue(rows.contains { $0.domain.hasPrefix("ios-gizu-earn-child-") })
+    let vault = try XCTUnwrap(rows.first { $0.domain == "ios-gizu-earn-vault" })
+    let operations = try XCTUnwrap(try swapObject(vault.data)["operations"] as? [[String: Any]])
+    let steps = try XCTUnwrap(operations.first?["steps"] as? [[String: Any]])
+    XCTAssertEqual(steps.first?["raw"] as? String, signed)
+    XCTAssertThrowsError(try restored.requireReconciledCatalogue())
+  }
+
   func testUncertainBroadcastSurvivesRestartAndRetriesExactBytesOnlyAfterApproval() async throws {
     let (store, journal) = try setup()
     let rpc = VaultRPC()
