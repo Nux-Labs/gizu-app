@@ -992,3 +992,45 @@ test("offers USDC beside manual gas funding and requests a separate order after 
   );
   expect(vault.execute).not.toHaveBeenCalled();
 });
+
+test("recovers an interrupted USDC return and only shows private credit after settlement", async () => {
+  const returnUSDC = jest
+    .fn()
+    .mockResolvedValueOnce({ stage: "ready" })
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ stage: "pending" })
+    .mockResolvedValueOnce({ stage: "awaitingSettlement", ethWei: "1000000000000000" })
+    .mockResolvedValueOnce({
+      stage: "credited",
+      ethWei: "1000000000000000",
+      creditAtoms: "9000000",
+    });
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    returnUSDC,
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+    reviewPrivateEarnDeposit: undefined,
+  });
+  const redeemed = { ...operation("withdrawn"), kind: "vaultRedeemAll" as const };
+  const vault = setup([redeemed]);
+  await open();
+  await userEvent.press(
+    await screen.findByRole("button", { name: "Return USDC to private balance" }),
+  );
+  expect(await screen.findByText("USDC return pending on Ethereum.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Return USDC to private balance" })).toBeNull();
+  await userEvent.press(screen.getByRole("button", { name: "Check saved return" }));
+  expect(await screen.findByText("Waiting for private credit")).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Check private credit" }));
+  expect(await screen.findByText("Private balance credited · 9 USDC")).toBeVisible();
+  expect(screen.getByText("ETH remaining after the return · 0.001 ETH")).toBeVisible();
+  expect(returnUSDC.mock.calls.map((call) => call[2])).toEqual([
+    "load",
+    "start",
+    "load",
+    "check",
+    "check",
+  ]);
+  expect(vault.execute).not.toHaveBeenCalled();
+});

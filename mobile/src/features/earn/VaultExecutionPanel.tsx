@@ -10,6 +10,7 @@ import { Surface } from "@/components/molecules/Surface";
 import type { EarnIntent } from "@/domain/earn/types";
 import type { VaultKind, VaultOperation, VaultPlan } from "@/domain/earn/vaultExecution";
 import { formatGwei, formatMon, formatUsdc } from "@/domain/wallet/amounts";
+import { RedeemedUsdcReturn } from "./RedeemedUsdcReturn";
 import { EthereumLiquidityPanel } from "./EthereumLiquidityPanel";
 import { useEarn } from "./EarnProvider";
 import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
@@ -212,6 +213,16 @@ export function VaultExecutionPanel({
   onWithdrawalComplete?: (proof: EarnInvestmentExitProof) => void;
 }) {
   const funded = presentation === "funded";
+  const returnUSDC = useMemo(
+    () =>
+      intent.status === "prepared" &&
+      intent.profileId === "ethereum-usdc" &&
+      !intent.distribution &&
+      intent.investmentSlot === undefined
+        ? getStoredEarnSigner()?.returnUSDC
+        : undefined,
+    [intent.status, intent.profileId, intent.distribution, intent.investmentSlot],
+  );
   const [copyMessage, setCopyMessage] = useState("");
   const v = useVaultExecution(intent, funded),
     blocked = v.operations.some((op) => op.blocked),
@@ -479,7 +490,15 @@ export function VaultExecutionPanel({
             onPress={() => void v.review("vaultRedeemAll")}
           />
         )}
-        {withdrawn && (
+        {withdrawn && returnUSDC && last?.kind === "vaultRedeemAll" && (
+          <RedeemedUsdcReturn
+            key={last.operationId}
+            walletId={intent.walletId}
+            redemption={last.operationId}
+            method={returnUSDC}
+          />
+        )}
+        {withdrawn && !returnUSDC && (
           <Typography>
             {presentation === "withdrawal"
               ? "Returning this portion of the vault position"
@@ -489,7 +508,7 @@ export function VaultExecutionPanel({
             needs zero shares, fresh quotes, gas and authenticated confidential credit.
           </Typography>
         )}
-        {!funded && intent.profileId === "ethereum-usdc" && (
+        {!funded && !(withdrawn && returnUSDC) && intent.profileId === "ethereum-usdc" && (
           <EthereumLiquidityPanel
             intent={intent}
             bootstrapPlan={v.plan}

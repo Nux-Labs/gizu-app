@@ -24,7 +24,7 @@ import Foundation
       let expected = try b.settlementExpected(record)
       if record.settlement == nil {
         let auth = try await earnSharedReturnRead(wallet,account:b.account,api:api)
-        let response = try await api.sourceSettlement(["expected":expected,"signedData":["standard":"erc191","payload":auth.payload,"signature":auth.signature]])
+        let response = try await api.earnSettlement(["expected":expected,"signedData":["standard":"erc191","payload":auth.payload,"signature":auth.signature]])
         guard try b.verifySettlement(response,expected:expected,at:Int64(now())) else { return true }
         record.settlement = try EarnFlowHost.encode(response)
       }

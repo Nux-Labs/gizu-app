@@ -372,6 +372,11 @@ public final class GizuStoredSignerModule: Module {
     AsyncFunction("readEarnBalance") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "readEarnBalance") { try await $0.readEarnBalance(walletId:walletId) }
     }
+    AsyncFunction("returnRedeemedUSDC") { (walletId: String, redemption: String, action: String, promise: Promise) in
+      self.run(promise, operation: "returnRedeemedUSDC", timeout: 240_000_000_000) {
+        try await $0.returnRedeemedUSDC(walletId, redemption: redemption, action: action)
+      }
+    }
     AsyncFunction("earnGasFunding") { (walletId: String, intentId: String, action: String, promise: Promise) in
       self.run(promise, operation: "earnGasFunding", timeout: 240_000_000_000) {
         try await $0.earnGasFunding(walletId:walletId,intentId:intentId,action:action)

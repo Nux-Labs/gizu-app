@@ -62,7 +62,7 @@ internal struct EarnFusionRPC {
   static let feeReceiver = "0x90cbe4bdd538d6e9b379bff5fe72c3d67a521de5"
 
   func state(
-    owner: String, order: [String: Any]?,
+    owner: String, order: [String: Any]?, returnRecipient: String? = nil,
     batch: MainnetPortfolioRPC = NativeMainnetPortfolioRPC(network: .ethereum)
   ) async throws -> NativeEthereumLiquidityState {
     let headers = try await batch.calls([
@@ -98,6 +98,10 @@ internal struct EarnFusionRPC {
     read("nonce", "eth_getTransactionCount", owner, pinned)
     read("native", "eth_getBalance", owner, pinned)
     read("sender", "eth_getCode", owner, pinned)
+    if let recipient = returnRecipient {
+      read("returnCode","eth_getCode",recipient,pinned)
+      call("returnBalance",EarnValues.usdc,try "0x70a08231"+EarnValues.addressWord(recipient))
+    }
     call("usdcDecimals", EarnValues.usdc, "0x313ce567")
     call("wethDecimals", Self.weth, "0x313ce567")
     call("asset", EarnValues.vault, "0x38d52e0f")
@@ -144,8 +148,8 @@ internal struct EarnFusionRPC {
       fusionAllowanceAtoms: uint("allowance"),
       permitNonce: uint("permitNonce"), usdcDomainSeparator: EarnValues.hash(text("domain")),
       fusionNonceSlot: slot,
-      fusionInvalidatorWord: uint("invalidator"), senderCode: text("sender"), recipientCode: "0x",
-      recipientAssetBalanceAtoms: "0",
+      fusionInvalidatorWord: uint("invalidator"), senderCode: text("sender"), recipientCode: returnRecipient == nil ? "0x" : text("returnCode"),
+      recipientAssetBalanceAtoms: returnRecipient == nil ? "0" : uint("returnBalance"),
       baseFeeWei: earnQuantityValue(value: rpcText(block, "baseFeePerGas")),
       usdcCodeHash: code(EarnValues.usdc),
       wethCodeHash: code(Self.weth), routerCodeHash: code(Self.router),

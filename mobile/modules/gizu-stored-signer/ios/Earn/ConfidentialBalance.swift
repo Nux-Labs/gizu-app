@@ -62,7 +62,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
       result["error"] == nil, let value = result["result"] else { throw WalletFailure.unavailable }
     return value
   }
-  func sourceSettlement(_ body: [String:Any]) async throws -> [String:Any] {
+  func earnSettlement(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/settlement",body,headers:["x-gizu-settlement-proof":"operation-history-v1"])
   }
 
@@ -105,6 +105,12 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
   enum FusionEndpoint: String { case quote, submit, status }
   func fusion(_ endpoint: FusionEndpoint, _ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/fusion/" + endpoint.rawValue, body)
+  }
+  func ethereumReturnPlan(_ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/ethereum/return-plan",body,timeout:45)
+  }
+  func ethereumReturnBinding(_ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/native/quote-binding",body)
   }
   func vaultCapabilities() async throws -> [String: Any] {
     try await request("https://api.gizu.io/v1/earn/capabilities", nil)
@@ -200,4 +206,26 @@ extension ConfidentialBalance {
     }
     return result
   }
+}
+
+
+/// Operation-scoped credit for a finalized Ethereum return or source-funding transfer.
+internal func verifiedEarnPrivateCredit(_ response:[String:Any], expected:[String:Any],
+  id:String, account:String, now:Int64, allowHistorySurplus:Bool) throws -> String? {
+    guard response["authenticated"] as? Bool == true, response["operationScoped"] as? Bool == true,
+      response["operationId"] as? String == id, let rev = expected["revision"] as? Int, response["revision"] as? Int == rev,
+      response["assetId"] as? String == ConfidentialBalance.assetId,
+      (response["confidentialAddress"] as? String)?.lowercased() == account.lowercased(),
+      ["balance-delta-v1","operation-history-v1"].contains(response["verification"] as? String ?? ""),
+      let timestamp = response["timestampMs"] as? Int64, timestamp >= now - 60000, timestamp <= now + 5000,
+      response["minimumReturnEnvelope"] == nil, response["verifiedMinimumAtoms"] == nil,
+      try rpcText(response,"depositAddress").lowercased() == rpcText(expected,"depositAddress").lowercased(),
+      try EarnValues.hash(rpcText(response,"transactionHash")) == rpcText(expected,"transactionHash") else { throw WalletFailure.invalid }
+    let credited = try FundingAtoms.validate(rpcText(response,"creditedAtoms"))
+    if response["status"] as? String == "awaitingSettlement" { try require(credited == "0"); return nil }
+    let withinQuote = try EarnValues.atLeast(rpcText(expected,"maximumCreditAtoms"),credited)
+    guard response["status"] as? String == "credited", let envelope = response["settlementEnvelope"] as? String,
+      (1...180000).contains(envelope.utf8.count), try EarnValues.atLeast(credited,rpcText(expected,"minimumCreditAtoms")),
+      (withinQuote || (allowHistorySurplus && response["verification"] as? String == "operation-history-v1")) else { throw WalletFailure.invalid }
+    return credited
 }

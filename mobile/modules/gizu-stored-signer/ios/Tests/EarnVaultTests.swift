@@ -432,3 +432,89 @@ final class EarnVaultTests: WalletTestCase {
     XCTAssertThrowsError(try journal.all())
   }
 }
+
+extension EarnVaultTests {
+  private func usdcExit() -> EarnUSDCExit {
+    EarnUSDCExit(operationId:"return_test",owner:owner,account:EarnValues.vault,recipient:EarnValues.router,
+      amount:"1000000",minimum:"990000",maximum:"995000",baseline:"baseline",quoteEnvelope:"quote",
+      raw:"0xsaved",hash:"0x"+String(repeating:"ab",count:32),nonce:4,deadline:UInt64(Date().timeIntervalSince1970)+300)
+  }
+
+  @MainActor func testInterruptedUSDCReturnRecoversOnlyTheSignedTransactionAndRequiresPrivateCredit() async throws {
+    let (store,journal) = try setup(), exit = usdcExit()
+    var input = request()
+    input["kind"] = "vaultRedeemAll"
+    let row = try journal.create(EarnVaultProposal.parse(input,walletId:id,owner:owner))
+    let saved = try journal.update(row.operationId,revision:row.revision){ $0.usdcReturn = exit }
+    var sent = [String]()
+    do {
+      _ = try await journal.sendUSDCExit(saved,authorize:{}) {raw in
+        sent.append(raw); throw WalletFailure.unavailable
+      }
+      XCTFail("Expected an interrupted send")
+    } catch WalletFailure.unavailable {}
+    let wallet = try store.load()
+    defer { wallet.close() }
+    let reopened = EarnVaultJournal(store:store,record:wallet)
+    XCTAssertThrowsError(try assertCashoutInactive(store:store,record:wallet))
+    let recovered = try reopened.get(row.operationId)
+    XCTAssertEqual(recovered.usdcReturn,exit)
+    let pending = try await reopened.sendUSDCExit(recovered,authorize:{}) {raw in
+      sent.append(raw); return exit.hash
+    }
+    XCTAssertEqual(sent,[exit.raw,exit.raw])
+    XCTAssertNil(pending.usdcReturn?.credit)
+    do {
+      _ = try await reopened.sendUSDCExit(pending,authorize:{}) {_ in XCTFail("acknowledged order resent");return exit.hash}
+      XCTFail("Expected acknowledged transaction to stay locked")
+    } catch WalletFailure.invalid {}
+    var waiting = exit
+    waiting.stage = "awaitingSettlement"
+    let proof:[String:Any] = ["authenticated":true,"operationScoped":true,"operationId":exit.operationId,"revision":1,
+      "assetId":ConfidentialBalance.assetId,"confidentialAddress":exit.account,"depositAddress":exit.recipient,
+      "transactionHash":exit.hash,"verification":"balance-delta-v1","timestampMs":Int64(100000),
+      "status":"credited","creditedAtoms":"991000","settlementEnvelope":"proof"]
+    for (key,value) in [("transactionHash","other"),("depositAddress",exit.owner),("operationId","other"),("creditedAtoms","995001")] {
+      var bad = proof; bad[key] = value
+      XCTAssertThrowsError(try waiting.acceptCredit(bad,now:100000))
+      XCTAssertNil(waiting.credit)
+    }
+    try waiting.acceptCredit(proof,now:100000)
+    XCTAssertEqual(waiting.credit,"991000")
+    XCTAssertFalse(waiting.outstanding)
+    _ = try reopened.update(row.operationId, revision:pending.revision) { $0.usdcReturn = waiting }
+    let completed = try EarnVaultJournal(store:store,record:wallet).get(row.operationId)
+    XCTAssertEqual(completed.usdcReturn?.snapshot["creditAtoms"] as? String,"991000")
+    XCTAssertThrowsError(try waiting.acceptCredit(proof, now:100000))
+    XCTAssertNoThrow(try assertCashoutInactive(store:store,record:wallet))
+  }
+
+  func testUSDCReturnNeedsFinalizedExactTransferBeforeCheckingPrivateCredit() async throws {
+    final class ReceiptRPC: StoredTransferRPC {
+      var receipt = [String:Any](), final = "0x1"
+      let block = "0x"+String(repeating:"cd",count:32)
+      func text(_ method:String,_ params:[Any]) async throws -> String {
+        if method == "eth_chainId" {return "0x1"}
+        try require(method == "eth_getBalance" && (params.last as? [String:Any])?["blockHash"] as? String == block)
+        return "0xf"
+      }
+      func call(_ method:String,_ params:[Any]) async throws -> Any {
+        if method == "eth_getTransactionReceipt" { return receipt }
+        try require(method == "eth_getBlockByNumber")
+        return ["hash":block,"number":params.first as? String == "finalized" ? final : "0x2"]
+      }
+    }
+    var exit = usdcExit()
+    let rpc = ReceiptRPC()
+    var log:[String:Any] = ["address":EarnValues.usdc,"topics":try [cashoutHash("Transfer(address,address,uint256)"),"0x"+EarnValues.addressWord(exit.owner),"0x"+EarnValues.addressWord(exit.recipient)],
+      "data":try "0x"+earnAmountWord(value:"1")]
+    rpc.receipt = ["transactionHash":exit.hash,"from":exit.owner,"to":EarnValues.usdc,"blockNumber":"0x2","blockHash":rpc.block,"status":"0x1","logs":[log]]
+    try await exit.observe(rpc); XCTAssertEqual(exit.stage,"pending")
+    rpc.final = "0x2"
+    do {try await exit.observe(rpc); XCTFail("Wrong transfer amount")} catch WalletFailure.invalid {}
+    log["data"] = try "0x"+earnAmountWord(value:exit.amount)
+    rpc.receipt["logs"] = [log]
+    try await exit.observe(rpc)
+    XCTAssertEqual(exit.stage,"awaitingSettlement"); XCTAssertNil(exit.credit); XCTAssertEqual(exit.ethRemaining,"15")
+  }
+}

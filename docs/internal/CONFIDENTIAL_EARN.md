@@ -270,6 +270,15 @@ the finalized order fill, USDC spent and ETH balance increase before refreshing 
 requires a separate approval. Saved vault operations resume through their journal,
 and a confirmed deposit displays the deposited USDC amount.
 
+After a full Pendle redemption on the original iPhone, **Return USDC to private
+balance** quotes the investment wallet’s USDC and shows the minimum private credit
+and maximum Ethereum gas. Approval saves the signed transfer in the encrypted
+redemption record before submission. Reopening Earn checks that transaction.
+A finalized USDC transfer moves the return to **Waiting for private credit**.
+**Check private credit** verifies settlement against the saved quote, balance
+baseline, deposit address and transaction hash. The completion screen shows
+the verified USDC credit and the ETH left in the investment wallet after the transfer.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
 payouts, general Ethereum liquidity operations, Robinhood sponsored execution and the Android
