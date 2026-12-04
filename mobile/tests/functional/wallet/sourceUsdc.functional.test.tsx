@@ -189,50 +189,58 @@ test("Home combines vault value with liquid USDC and shows one named vault posit
   expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
 });
 
-test("a restored Ethereum vault position appears once on Home and Earn without preparing a deposit", async () => {
-  const prepare = jest.fn();
-  const { portfolio } = setup({
-    load: async () => ({ status: "recoveryRequired" }),
-    prepare,
-    cancel: jest.fn(),
-  });
-  const token = earnProfiles["ethereum-usdc"].vault.toLowerCase();
-  portfolio.getMainnetPortfolio.mockResolvedValue({
-    ...mainnetPortfolio(walletId, address),
-    positions: [
-      {
-        assetId: `1:${token}`,
-        chainId: 1,
-        token,
-        symbol: "USDC",
-        decimals: 6,
-        shareDecimals: 18,
-        readOnly: true,
-        shareAtoms: "200",
-        observedAtoms: "200",
-        balanceAtoms: "200",
-        underlyingAtoms: "3000000",
-        observedUnderlyingAtoms: "3000000",
-        valueUsdcAtoms: "3000000",
-        complete: true,
-        stale: false,
-        checkedAt: Date.now(),
-        valuationUnavailable: false,
-        conversionEstimated: true,
-      },
-    ],
-  });
-  await open();
-  expect(await screen.findByRole("button", { name: "View Pendle USDC position" })).toBeVisible();
-  expect(screen.getAllByText("3 USDC deposited")).toHaveLength(1);
-  await userEvent.press(screen.getByRole("button", { name: "View Pendle USDC position" }));
-  expect(await screen.findByText("Recovered position · read-only")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Withdraw" })).toBeDisabled();
-  await openEarnLink();
-  expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
-  expect(screen.getAllByText("3 USDC deposited")).toHaveLength(1);
-  expect(prepare).not.toHaveBeenCalled();
-});
+test.each([
+  ["ethereum-usdc", "Pendle USDC", "USDC"],
+  ["robinhood-usdg", "Steakhouse USDG", "USDG"],
+] as const)(
+  "a restored %s position appears once on Home and Earn and stays read-only",
+  async (profileId, name, symbol) => {
+    const prepare = jest.fn();
+    const { portfolio } = setup({
+      load: async () => ({ status: "recoveryRequired" }),
+      prepare,
+      cancel: jest.fn(),
+    });
+    const { vault, chainId } = earnProfiles[profileId];
+    const token = vault.toLowerCase();
+    portfolio.getMainnetPortfolio.mockResolvedValue({
+      ...mainnetPortfolio(walletId, address),
+      positions: [
+        {
+          assetId: `${chainId}:${token}`,
+          chainId,
+          token,
+          symbol,
+          decimals: 6,
+          shareDecimals: 18,
+          readOnly: true,
+          shareAtoms: "2000000000000000000",
+          observedAtoms: "2000000000000000000",
+          balanceAtoms: "2000000000000000000",
+          underlyingAtoms: "3000000",
+          observedUnderlyingAtoms: "3000000",
+          valueUsdcAtoms: profileId === "ethereum-usdc" ? "3000000" : null,
+          complete: true,
+          stale: false,
+          checkedAt: Date.now(),
+          valuationUnavailable: false,
+          conversionEstimated: true,
+        },
+      ],
+    });
+    await open();
+    expect(await screen.findByRole("button", { name: `View ${name} position` })).toBeVisible();
+    expect(screen.getAllByText(`3 ${symbol} estimated value`)).toHaveLength(1);
+    await userEvent.press(screen.getByRole("button", { name: `View ${name} position` }));
+    expect(await screen.findByText("Recovered position · read-only")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Withdraw" })).toBeDisabled();
+    await openEarnLink();
+    expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
+    expect(screen.getAllByText(`3 ${symbol} estimated value`)).toHaveLength(1);
+    expect(screen.getByText("Vault shares · 2")).toBeVisible();
+    expect(prepare).not.toHaveBeenCalled();
+  },
+);
 
 test("mainnet Home and Earn share the native portfolio without another source RPC", async () => {
   const { portfolio } = setup();

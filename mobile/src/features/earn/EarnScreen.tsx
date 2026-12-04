@@ -201,10 +201,12 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
   const intent = earn.state && "intentId" in earn.state ? earn.state : null;
   const recovery = earn.state?.status === "recoveryRequired";
   const portfolio = useOptionalMainnetWallet();
-  const restoredPosition = portfolioVaultPosition(portfolio?.snapshot, "ethereum-usdc");
-  const showRestoredPosition =
-    restoredPosition?.readOnly &&
-    (!restoredPosition.complete || restoredPosition.shareAtoms !== "0");
+  const restoredPositions = profiles.flatMap((profileId) => {
+    const position = portfolioVaultPosition(portfolio?.snapshot, profileId);
+    return position?.readOnly && (!position.complete || position.shareAtoms !== "0")
+      ? [{ profileId, position }]
+      : [];
+  });
   const privateSigner = useMemo(() => getStoredEarnSigner(), []);
   const [completed, setCompleted] = useState<FundedDeposit | null>(null);
   const [openFunded, setOpenFunded] = useState(false);
@@ -257,14 +259,14 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
             onPress={() => setNewDeposit("ethereum-usdc")}
           />
         )}
-      {showRestoredPosition && (
-        <Surface>
+      {restoredPositions.map(({ profileId, position }) => (
+        <Surface key={profileId}>
           <View className="gap-2 p-5">
-            <Typography variant="heading">{vaultNames["ethereum-usdc"]}</Typography>
-            <VaultPositionSummary position={restoredPosition} />
+            <Typography variant="heading">{vaultNames[profileId]}</Typography>
+            <VaultPositionSummary position={position} />
           </View>
         </Surface>
-      )}
+      ))}
       {earn.cycles.length > 1 &&
         earn.cycles
           .filter((cycle) => !profile || cycle.profileId === profile)
@@ -296,7 +298,7 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
         <Typography accessibilityLiveRegion="polite">Checking saved earn intent…</Typography>
       ) : intent ? (
         <>
-          {(!showRestoredPosition || intent.profileId !== "ethereum-usdc") && (
+          {!restoredPositions.some(({ profileId }) => profileId === intent.profileId) && (
             <Typography variant="heading">{earnProfiles[intent.profileId].name}</Typography>
           )}
           <Button

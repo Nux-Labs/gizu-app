@@ -7,16 +7,21 @@ internal enum EarnVaultPortfolio {
     else { throw WalletFailure.invalid }
     var rows = [[String: Any]]()
     let descriptorCycles = cycles.filter { $0["vaultRef"] != nil }
-    let legacyOwners = try ethereumOwners(record, cycles: cycles)
-    if !legacyOwners.isEmpty {
-      let vault = EarnValues.vault.lowercased()
-      let identity = "1:" + vault
-      let transport = BudgetedPortfolioRPC(upstream: fundingRPC?(1) ?? NativeMainnetPortfolioRPC(network: .ethereum))
-      let row = try await observation(chain: 1, vault: vault, token: EarnValues.usdc.lowercased(),
-        decimals: 6, shareDecimals: nil, owners: legacyOwners, transport: transport,
+    let restored = record.journalId != record.id
+    for chain in restored ? [1, 4663] : [1] {
+      let owners = try legacyOwners(record, chain: chain, cycles: cycles)
+      guard !owners.isEmpty else { continue }
+      let ethereum = chain == 1
+      let vault = ethereum ? EarnValues.vault.lowercased() : EarnValues.robinhoodVault
+      let token = ethereum ? EarnValues.usdc.lowercased() : SwapChain.robinhood.payoutToken
+      let identity = "\(chain):\(vault)"
+      let transport = BudgetedPortfolioRPC(upstream: fundingRPC?(chain) ??
+        NativeMainnetPortfolioRPC(network: ethereum ? .ethereum : .robinhood))
+      let row = try await observation(chain: chain, vault: vault, token: token,
+        decimals: 6, shareDecimals: nil, owners: owners, transport: transport,
         identity: identity, clock: clock, cache: cache, deadline: transport.deadline)
-      rows.append(row.merging(["assetId": identity, "symbol": "USDC",
-        "readOnly": record.earnRecoveryRequired || record.discoveryRecoveryRequired || record.catalogueRevision != nil]) { _, new in new })
+      rows.append(row.merging(["assetId": identity, "symbol": ethereum ? "USDC" : "USDG",
+        "readOnly": !ethereum || record.earnRecoveryRequired || record.discoveryRecoveryRequired || record.catalogueRevision != nil]) { _, new in new })
     }
     guard !descriptorCycles.isEmpty else { return rows }
     let start = Int(clock() / 30_000 % UInt64(descriptorCycles.count))
@@ -54,9 +59,9 @@ internal enum EarnVaultPortfolio {
   }
 
 
-  private static func ethereumOwners(_ record: WalletRecord, cycles: [[String: Any]]) throws -> [String] {
-    var legacy = cycles.filter { $0["chainId"] as? Int == 1 && $0["vaultRef"] == nil }
-    if cycles.isEmpty && record.earnChain == 1 {
+  private static func legacyOwners(_ record: WalletRecord, chain: Int, cycles: [[String: Any]]) throws -> [String] {
+    var legacy = cycles.filter { $0["chainId"] as? Int == chain && $0["vaultRef"] == nil }
+    if cycles.isEmpty && record.earnChain == chain {
       legacy = [["cycleIndex": record.earnCycleIndex]]
     }
     var owners = Set<String>()
@@ -69,10 +74,10 @@ internal enum EarnVaultPortfolio {
       if let distribution = cycle["distribution"] {
         guard let plan = distribution as? [String: Any], let weights = plan["weightsBps"] as? [Int],
           (1...5).contains(weights.count) else { throw WalletFailure.invalid }
-        addresses = try deriveEarnDistributionAddresses(entropy: record.entropy, chainId: 1,
+        addresses = try deriveEarnDistributionAddresses(entropy: record.entropy, chainId: UInt64(chain),
           cycleIndex: number, count: UInt32(weights.count))
       } else {
-        addresses = try deriveEarnCycleAddresses(entropy: record.entropy, chainId: 1, cycleIndex: number)
+        addresses = try deriveEarnCycleAddresses(entropy: record.entropy, chainId: UInt64(chain), cycleIndex: number)
       }
       owners.formUnion(addresses.map { $0.lowercased() })
     }
@@ -96,6 +101,7 @@ internal enum EarnVaultPortfolio {
     if let prior = try? positionCache?.load(chain: chain) {
       row["observedAtoms"] = prior.balances["shares"]
       row["observedUnderlyingAtoms"] = prior.balances["assets"]
+      if let saved = prior.balances["shareDecimals"].flatMap(Int.init) { row["shareDecimals"] = saved }
       row["checkedAt"] = prior.checkedAt
       row["conversionBlock"] = prior.block
     }
@@ -112,6 +118,7 @@ internal enum EarnVaultPortfolio {
         PortfolioRequest(method: "eth_call", params: [["to": target, "data": data], pin])
       }
       var shares = "0", assets = "0"
+      var precisionRead: Int?
       // Leave room for the three contract metadata reads in a 40-request RPC batch.
       for start in stride(from: 0, to: owners.count, by: 37) {
         guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
@@ -127,7 +134,7 @@ internal enum EarnVaultPortfolio {
             let precision = Int(try decodePortfolioBalance(value: words[1])), (0...255).contains(precision),
             shareDecimals == nil || shareDecimals == precision,
             try decodePortfolioBalance(value: words[2]) == String(decimals) else { throw WalletFailure.invalid }
-          row["shareDecimals"] = precision
+          precisionRead = precision
         }
         var conversions = [PortfolioRequest]()
         for word in words.dropFirst(metadataCount) {
@@ -152,8 +159,11 @@ internal enum EarnVaultPortfolio {
         }
       }
       try Task.checkCancellation()
+      guard let precisionRead else { throw WalletFailure.invalid }
+      row["shareDecimals"] = precisionRead
       let checkedAt = clock()
-      try positionCache?.save(FundingNetworkSnapshot(balances: ["shares": shares, "assets": assets],
+      try positionCache?.save(FundingNetworkSnapshot(balances: ["shares": shares, "assets": assets,
+        "shareDecimals": String(precisionRead)],
         checkedAt: checkedAt, block: number), chain: chain)
       row.merge(["shareAtoms": shares, "observedAtoms": shares, "balanceAtoms": shares,
         "underlyingAtoms": assets, "observedUnderlyingAtoms": assets, "complete": true, "stale": false,

@@ -62,10 +62,9 @@ final class EarnVaultPortfolioTests: WalletTestCase {
       }
       func read() async throws -> [String: Any] {
         let rows = try await EarnVaultPortfolio.positions(restored, fundingRPC: { chain in
-          XCTAssertEqual(chain, 1)
-          return rpc
+          return chain == 1 ? rpc : Observer(chain)
         }, clock: { 123 }, cache: cache)
-        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.compactMap { $0["chainId"] as? Int }, cycles == "[]" ? [1] : [1, 4663])
         return try XCTUnwrap(rows.first)
       }
       rpc.fail = true
@@ -91,6 +90,62 @@ final class EarnVaultPortfolioTests: WalletTestCase {
       XCTAssertEqual(empty["valueUsdcAtoms"] as? String, "0")
       XCTAssertTrue(try store.load().earnRecoveryRequired)
     }
+  }
+
+  func testAndroidRobinhoodBackupAggregatesLegacyAndDistributedWalletsOnce() async throws {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "android-robinhood-earn-backup",
+      withExtension: "json", subdirectory: "Fixtures"))
+    let backup = try StoredBackupCodec.decrypt(Data(contentsOf: url), prf: Data(repeating: 7, count: 32))
+    defer { backup.close() }
+    let store = try storage()
+    try store.restore(backup)
+    let restored = try store.load()
+    defer { restored.close() }
+    let rpc = Observer(4663)
+    rpc.token = SwapChain.robinhood.payoutToken
+    rpc.assetDecimals = 6
+    let cache = FundingPortfolioCache(store: store, walletId: restored.id, generation: restored.journalId)
+    func read() async throws -> [String: Any] {
+      let rows = try await EarnVaultPortfolio.positions(restored, fundingRPC: { chain in
+        XCTAssertEqual(chain, 4663)
+        return rpc
+      }, clock: { 123 }, cache: cache)
+      XCTAssertEqual(rows.count, 1)
+      return try XCTUnwrap(rows.first)
+    }
+    rpc.fail = true
+    let missing = try await read()
+    XCTAssertTrue(missing["observedUnderlyingAtoms"] is NSNull)
+    rpc.fail = false
+    let fresh = try await read()
+    // From Android's ownedEarnCycleAddresses for both cycles in the encrypted fixture.
+    let androidOwners = [
+      "0x70dd60e0a33ed4687fbee90c3f2bc3df891633b0",
+      "0xc72495c267e26a9fcecc8d9c123f51ebd7105231",
+      "0xd039a4385e6f0fe83c62fe3bc7dc74ccadb4e388",
+      "0x400cb4ebe50c6ef5d7aecda49e832baca727e255",
+      "0xec9ca3e6b8e36658940f890f07f3c3558b9f8bb8",
+      "0x259a8a600457481d282558239a5f8b209d2681f0",
+    ]
+    XCTAssertEqual(rpc.ownersRead.sorted(), androidOwners.sorted())
+    XCTAssertEqual(fresh["assetId"] as? String, "4663:" + EarnValues.robinhoodVault)
+    XCTAssertEqual(fresh["symbol"] as? String, "USDG")
+    XCTAssertEqual(fresh["shareAtoms"] as? String, String(androidOwners.count * 25))
+    XCTAssertEqual(fresh["underlyingAtoms"] as? String, String(androidOwners.count * 50))
+    XCTAssertTrue(fresh["valueUsdcAtoms"] is NSNull)
+    XCTAssertEqual(fresh["readOnly"] as? Bool, true)
+    rpc.fail = true
+    let stale = try await read()
+    XCTAssertEqual(stale["stale"] as? Bool, true)
+    XCTAssertTrue(stale["underlyingAtoms"] is NSNull)
+    XCTAssertEqual(stale["observedUnderlyingAtoms"] as? String, String(androidOwners.count * 50))
+    XCTAssertEqual(stale["shareDecimals"] as? Int, 18)
+    rpc.fail = false
+    rpc.held = 0
+    let empty = try await read()
+    XCTAssertEqual(empty["complete"] as? Bool, true)
+    XCTAssertEqual(empty["underlyingAtoms"] as? String, "0")
+    XCTAssertTrue(restored.earnRecoveryRequired)
   }
 
   func testAllSixChainsReadEachSlotAtCanonicalBlockAndKeepUnknownCoverage() async throws {

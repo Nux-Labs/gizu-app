@@ -185,8 +185,8 @@ extension WalletCeremony {
         ("Vault shares", EarnValues.vault)]
     case 4663:
       network = .robinhood
-      tokens = [("USDG", "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"),
-        ("Vault shares", "0xBeEff033F34C046626B8D0A041844C5d1A5409dd")]
+      tokens = [("USDG", SwapChain.robinhood.payoutToken),
+        ("Vault shares", EarnValues.robinhoodVault)]
     default:
       network = try .funding(chain)
       tokens = [("USDC", try fundingUsdc(chain))]

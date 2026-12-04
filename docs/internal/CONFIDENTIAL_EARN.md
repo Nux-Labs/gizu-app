@@ -238,11 +238,11 @@ details are in [portfolio](NATIVE_SIGNER_PORTFOLIO.md) and
 
 ## iOS parity rollout
 
-Home and Earn display a restored legacy Ethereum Pendle USDC position using the
-wallet addresses recorded by its saved cycles, including older hold/invest pairs
-and distributed investment wallets. iOS combines the shares and their estimated
-USDC value at one canonical block. An unsuccessful refresh shows the last
-verified observation when available. Restored positions are read-only.
+Home and Earn display restored legacy Ethereum Pendle USDC and Robinhood Steakhouse USDG
+positions. For each vault, iOS reads the unique addresses derived from its saved cycles,
+including older hold/invest pairs and distributed investment wallets. It totals shares and
+their estimated underlying amount (USDC or USDG) at one canonical block. An unsuccessful refresh shows
+the last verified observation when available. Restored positions are read-only.
 
 On the original iOS wallet, the legacy Ethereum deposit screen can review a budget
 from the shared private USDC balance. The review checks for pending wallet activity,

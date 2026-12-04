@@ -20,25 +20,39 @@ export function VaultPositionSummary({
 }) {
   const amount = position.complete ? position.underlyingAtoms : null;
   const observed = position.observedUnderlyingAtoms;
+  const shares = position.complete
+    ? position.shareAtoms
+    : position.checkedAt > 0
+      ? position.observedAtoms
+      : null;
   return (
     <View className="gap-1">
       <Typography variant="rowValue">
         {amount !== null && position.decimals !== null
-          ? `${displayAmount(amount, position.decimals)} ${position.symbol} deposited`
+          ? `${displayAmount(amount, position.decimals)} ${position.symbol} ${position.readOnly && position.conversionEstimated ? "estimated value" : "deposited"}`
           : loading
             ? "Checking vault position…"
             : "Vault balance unavailable. Refresh to retry."}
       </Typography>
+      {position.readOnly && shares != null && position.shareDecimals != null && (
+        <Typography variant="micro">
+          {position.complete ? "Vault shares" : "Last observed shares"} ·{" "}
+          {displayAmount(shares, position.shareDecimals)}
+        </Typography>
+      )}
       {position.valueUsdcAtoms !== null && (
         <Typography variant="micro">
           {`≈ ${holdingAmount(position.valueUsdcAtoms, 6)} USDC`}
         </Typography>
       )}
-      {amount === null && observed && observed !== "0" && position.decimals !== null && (
-        <Typography variant="micro">
-          {`Last observed: ${displayAmount(observed, position.decimals)} ${position.symbol}`}
-        </Typography>
-      )}
+      {amount === null &&
+        observed != null &&
+        position.checkedAt > 0 &&
+        position.decimals !== null && (
+          <Typography variant="micro">
+            {`Last observed: ${displayAmount(observed, position.decimals)} ${position.symbol}`}
+          </Typography>
+        )}
       {position.stale && <Typography variant="micro">Updating position value…</Typography>}
     </View>
   );
