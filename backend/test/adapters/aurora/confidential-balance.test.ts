@@ -7,15 +7,18 @@ import { ConfidentialBalance } from "../../../src/adapters/aurora/confidential-b
 // Publicly known test key; this adapter never receives an execution key.
 const account = privateKeyToAccount(("0x" + "1".repeat(64)) as `0x${string}`);
 const now = Date.parse("2026-09-30T10:00:00.000Z");
-async function authentication(change: Record<string, unknown> = {}) {
+async function authentication(
+  change: Record<string, unknown> = {},
+  started = now,
+) {
   const nonce = Buffer.alloc(32);
   Buffer.from("5628f6c600", "hex").copy(nonce);
-  nonce.writeBigUInt64LE(BigInt(now + 300000) * 1000000n, 9);
-  nonce.writeBigUInt64LE(BigInt(now) * 1000000n, 17);
+  nonce.writeBigUInt64LE(BigInt(started + 300000) * 1000000n, 9);
+  nonce.writeBigUInt64LE(BigInt(started) * 1000000n, 17);
   const message = {
     signer_id: account.address.toLowerCase(),
     verifying_contract: "intents.near",
-    deadline: new Date(now + 300000).toISOString(),
+    deadline: new Date(started + 300000).toISOString(),
     nonce: nonce.toString("base64"),
     intents: [],
     ...change,
@@ -104,6 +107,18 @@ test("spending/changed authentication, stale nonce and invalid signature reject 
     adapter.read({ ...(await authentication()), signature: "secp256k1:111" }),
   );
   assert.equal(calls.length, 0);
+});
+test("a phone clock a few seconds ahead is accepted; a larger lead or an old authentication is not", async () => {
+  const { adapter, calls } = setup();
+  // A phone ~0.4-0.6 s ahead rejected every fast read with INVALID_EARN_AUTH.
+  const ahead = await adapter.read(await authentication({}, now + 4000));
+  assert.equal(ahead.available, "1234567");
+  const before = calls.length;
+  for (const started of [now + 6000, now - 61000])
+    await assert.rejects(adapter.read(await authentication({}, started)), {
+      code: "INVALID_EARN_AUTH",
+    });
+  assert.equal(calls.length, before);
 });
 test("missing credentials, duplicate assets, wrong balance source and invalid amounts fail closed", async () => {
   const auth = await authentication();

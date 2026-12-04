@@ -3,6 +3,12 @@ import { auroraApi } from "./http.ts";
 import { base58 } from "@scure/base";
 import { bytesToHex, verifyMessage, type Address } from "viem";
 import { InfrastructureError } from "../../domain/errors/infrastructure-error.ts";
+/**
+ * Phones sign with their own clock, which can run ahead of the server. A sub-second lead
+ * otherwise rejects every fast request as not yet started. The 60-second age limit and the
+ * fixed 5-minute deadline still bound the authentication.
+ */
+const READ_AUTH_CLOCK_SKEW_NS = 5_000_000_000n;
 export type ReadAuthentication = {
   standard: "erc191";
   payload: string;
@@ -71,7 +77,7 @@ export async function authenticateEarnRead(
     deadline = nonce.readBigUInt64LE(9),
     now = BigInt(clock()) * 1000000n;
   if (
-    started > now ||
+    started > now + READ_AUTH_CLOCK_SKEW_NS ||
     now - started > 60000000000n ||
     deadline - started !== 300000000000n ||
     started % 1000000n !== 0n ||
