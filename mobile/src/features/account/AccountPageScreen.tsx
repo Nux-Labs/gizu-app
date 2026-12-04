@@ -19,7 +19,6 @@ import {
   informationPages,
   nativeInformationPages,
   mainnetInformationPages,
-  testnetInformationPages,
   type AccountPage,
 } from "./pages";
 
@@ -36,10 +35,7 @@ function PageActions({ labels, delay }: { labels: string[]; delay: number }) {
 }
 
 function InformationPage({ page, native }: { page: AccountPage; native: boolean }) {
-  const { session } = useSession();
-  const walletPages =
-    session?.kind === "testnet" ? testnetInformationPages : mainnetInformationPages;
-  const info = (native ? walletPages[page] : undefined) ?? informationPages[page];
+  const info = (native ? mainnetInformationPages[page] : undefined) ?? informationPages[page];
   if (!info) return null;
   return (
     <>
@@ -131,7 +127,7 @@ export function AccountPageScreen({
 }: NativeStackScreenProps<RootStackParamList, "AccountPage">) {
   const page = route.params.page;
   const { session } = useSession();
-  const native = session?.kind === "testnet" || session?.kind === "mainnet";
+  const native = session?.kind === "mainnet";
   const hasInfo = Boolean(
     (native ? nativeInformationPages[page] : undefined) ?? informationPages[page],
   );

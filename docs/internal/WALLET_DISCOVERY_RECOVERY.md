@@ -135,23 +135,14 @@ validated vault-cycle records receive the larger wallet-record bound; non-vault
 records retain the original limit. The remote catalogue wire format remains v1. Catalogue recovery follows the
 explicit read-only restore choice above and preserves its spending gate.
 
-Open **Account → Wallet recovery → Pending payments** after
-unlocking the restored wallet. The native screen lists signed, unresolved ordinary
-MON transfers on Monad testnet (chain 10143). **Check status** reads the original
-transaction and its receipt. A matching transaction and finalized canonical
-receipt produce **Confirmed** or **Failed**. Missing receipts, unavailable RPCs
-and inconclusive checks leave the payment pending. Final results are encrypted
-locally for this wallet generation. Checking a payment preserves the spending
-lock and all reservations. Earn, swaps and private payouts use separate journals.
+Both platforms skip the retired Monad testnet transfer journal when restoring
+an older catalogue. Other wallet allocations and supported mainnet history
+retain their existing recovery checks. An iOS catalogue restore stays read-only.
 
 ### Sync from an original iOS wallet
 
-**Account → Wallet recovery → Sync encrypted transfer activity** publishes the
-wallet’s allocation metadata and active and archived ordinary MON transfers.
-The user confirms with their passkey. Once enabled, signing or retrying an
-ordinary transfer requires the backend to acknowledge its encrypted snapshot
-before the app broadcasts it. A manual sync also captures later local status
-changes. Users still need their exported backup and original passkey.
+**Account → Wallet recovery → Sync encrypted wallet allocations** publishes
+wallet allocation metadata after passkey confirmation.
 
 The writer accepts verified original wallets and checks the exact last
 acknowledged encrypted root before publishing. Backup-only and read-only
@@ -159,11 +150,10 @@ restores cannot publish. A concurrent change or missing committed root stops
 the upload. An interrupted root write is retried using the same encrypted
 manifest. Page allocation and cleanup are recorded locally under the device key.
 
-The current cross-platform writer covers ordinary transfer journals. If the
+The iOS writer omits retired testnet transfers. If the
 wallet contains Swap, holdings, Earn vault, private withdrawal, discovery or
 funding-reservation journals, it refuses the upload before publishing an
-incomplete recovery history. The Android importer test reads the snapshot
-produced by the Swift writer and checks the signed bytes and transaction hash.
+incomplete recovery history.
 
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an

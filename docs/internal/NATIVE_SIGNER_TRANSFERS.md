@@ -1,5 +1,7 @@
 # Native exact transfers and operation recovery
 
+Historical reference. Gizu retired the Monad testnet transfer flow on both platforms. Current catalogue restore skips these journals.
+
 **Complexity: 2 — Technical.** [Signer overview](NATIVE_SIGNER.md).
 
 Reviewed against source on 2026-11-14; this is not a new device, provider or security

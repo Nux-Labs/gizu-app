@@ -123,12 +123,6 @@ function setup(snapshot = mainnetPortfolio(walletId, address)) {
     <AppRoot
       mainnetPortfolioService={portfolio}
       accessService={createStoredWalletAccess(() => native)}
-      walletBalanceService={{ getBalance: jest.fn().mockResolvedValue("0") }}
-      walletTransferService={{
-        history: jest.fn().mockResolvedValue({ entries: [], blocked: false }),
-        send: jest.fn(),
-        cancel: jest.fn(),
-      }}
       opportunityService={{
         list: jest.fn().mockResolvedValue({ list: [], page: 0, items: 8, total: 0 }),
         detail: jest.fn(),

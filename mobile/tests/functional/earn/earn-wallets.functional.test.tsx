@@ -105,8 +105,6 @@ function setup(catalog?: OpportunityDetail) {
       earnWalletService={earn}
       earnPreflightService={preflight}
       earnPrivateBalanceService={privateBalance}
-      walletBalanceService={{ getBalance: jest.fn().mockResolvedValue("19990574") }}
-      walletTransferService={{ history: jest.fn(), send: jest.fn(), cancel: jest.fn() }}
       opportunityService={{
         list: jest.fn().mockResolvedValue({
           list: catalog ? [catalog] : [],

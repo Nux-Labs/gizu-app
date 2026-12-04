@@ -4,7 +4,7 @@ import XCTest
 @testable import GizuStoredSignerNative
 
 final class WalletDiscoveryTests: WalletTestCase {
-  func testRestoredPaymentReviewSurvivesSixChainDiscoveryWithoutUnlockingSpending() throws {
+  func testCatalogueRemainsReadOnlyAfterSixChainDiscovery() throws {
     let storage = try storage()
     let restored = try WalletRecord(id: id, credential: credential(), entropy: Data(repeating: 0, count: 32),
       verified: true, earnRecoveryRequired: true, catalogueRevision: 3)
@@ -13,7 +13,7 @@ final class WalletDiscoveryTests: WalletTestCase {
     let journal = WalletDiscoveryStore(storage: storage, record: restored)
     var state = try journal.load()
     state.target = 0
-    XCTAssertEqual(state.status(recoveryRequired: true, catalogueRevision: 3)["canReviewRestoredPayments"] as? Bool, true)
+    XCTAssertEqual(state.status(recoveryRequired: true, catalogueRevision: 3)["catalogueReadOnly"] as? Bool, true)
     for chain in WalletDiscoveryState.chains.indices {
       for _ in 0..<WalletDiscoveryState.candidatesPerChain { state.observe(chainOffset: chain, finding: nil) }
     }
@@ -23,9 +23,9 @@ final class WalletDiscoveryTests: WalletTestCase {
     XCTAssertEqual(status["phase"] as? String, "ready")
     XCTAssertEqual(status["scannedThroughCycle"] as? Int, 0)
     XCTAssertEqual(status["scannedCandidates"] as? Int, 48)
-    XCTAssertEqual(status["canReviewRestoredPayments"] as? Bool, true)
+    XCTAssertEqual(status["catalogueReadOnly"] as? Bool, true)
     XCTAssertEqual(status["recoveryRequired"] as? Bool, true)
-    XCTAssertNil(resumed.status(recoveryRequired: true)["canReviewRestoredPayments"])
+    XCTAssertNil(resumed.status(recoveryRequired: true)["catalogueReadOnly"])
     XCTAssertThrowsError(try storage.requireReconciledCatalogue())
   }
 

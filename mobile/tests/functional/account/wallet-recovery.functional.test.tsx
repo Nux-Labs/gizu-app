@@ -192,18 +192,19 @@ test("a restored iOS wallet can discover and resume with no catalogue sync capab
   expect(api.discover).toHaveBeenLastCalledWith("wallet", 2);
 });
 
-test("read-only iOS recovery opens read-only payment review for the active wallet", async () => {
+test("read-only iOS recovery keeps the wallet locked without offering retired payments", async () => {
   const api = { ...service(), reviewPayments: jest.fn().mockResolvedValue(undefined) };
   api.available.mockResolvedValue({ recovery: false, discovery: true });
   api.status.mockResolvedValue({
     ...initial,
     recoveryRequired: true,
-    canReviewRestoredPayments: true,
+    catalogueReadOnly: true,
   });
   render(<WalletRecoveryAction walletId="restored" service={api} />);
-  await userEvent.press(await screen.findByRole("button", { name: "Pending payments" }));
+  await screen.findByText(/This wallet was restored read-only/);
+  expect(screen.queryByRole("button", { name: "Pending payments" })).toBeNull();
   expect(screen.getByText(/This wallet was restored read-only/)).toBeVisible();
-  expect(api.reviewPayments).toHaveBeenCalledWith("restored");
+  expect(api.reviewPayments).not.toHaveBeenCalled();
   expect(api.sync).not.toHaveBeenCalled();
   expect(api.cancel).not.toHaveBeenCalled();
 });
@@ -214,7 +215,7 @@ test("an original iOS wallet can sync transfer activity independently of catalog
   api.status.mockResolvedValue({ ...initial, canSyncCatalogue: true });
   render(<WalletRecoveryAction walletId="original" service={api} />);
   await userEvent.press(
-    await screen.findByRole("button", { name: "Sync encrypted transfer activity" }),
+    await screen.findByRole("button", { name: "Sync encrypted wallet allocations" }),
   );
   expect(api.sync).toHaveBeenCalledWith("original");
   expect(await screen.findByText(/Recovery metadata synced · revision 3/)).toBeVisible();

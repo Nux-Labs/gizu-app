@@ -27,7 +27,7 @@ const modal = {
 const Stack = createNativeStackNavigator<RootStackParamList>();
 export function RootNavigator() {
   const { session } = useSession();
-  const native = session?.kind === "testnet" || session?.kind === "mainnet";
+  const native = session?.kind === "mainnet";
   return (
     <Stack.Navigator
       initialRouteName={session ? "Main" : "Welcome"}

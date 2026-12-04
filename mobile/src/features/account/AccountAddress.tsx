@@ -21,7 +21,7 @@ type Props = {
 export function AccountAddress({ leading, heading, compact = false }: Props) {
   const { clipboard } = useAccount();
   const { session } = useSession();
-  const native = session?.kind === "testnet" || session?.kind === "mainnet";
+  const native = session?.kind === "mainnet";
   const address = native ? session.address : profileFixture.address;
   const [status, setStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   const mounted = useRef(true);
@@ -77,9 +77,7 @@ export function AccountAddress({ leading, heading, compact = false }: Props) {
       <Typography variant="micro" className="!text-fg-35">
         {session?.kind === "mainnet"
           ? "Funding address · Receive USDC on Monad mainnet only."
-          : native
-            ? "Receive Monad testnet MON only."
-            : "This address cannot receive funds."}
+          : "This address cannot receive funds."}
       </Typography>
       {status === "failed" && (
         <Typography variant="micro" className="!text-danger" accessibilityRole="alert">

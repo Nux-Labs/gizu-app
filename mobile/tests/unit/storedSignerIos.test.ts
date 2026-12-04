@@ -3,7 +3,6 @@ import { requireOptionalNativeModule } from "expo";
 import {
   getSignerCapabilities,
   getStoredSigner,
-  getStoredTransferSigner,
   getStoredSwapSigner,
   getStoredEarnVaultSigner,
   getStoredEarnDepositSigner,
@@ -68,7 +67,7 @@ test("iOS consults native capabilities and never enables an unfinished transfer 
       available: true,
       walletStorage: true,
       backup: true,
-      transfers: false,
+      transfers: true,
     }),
     getWalletState: jest.fn().mockResolvedValue({ status: "backupRequired", walletId: "wallet" }),
     executeOperation: jest.fn(),
@@ -79,13 +78,7 @@ test("iOS consults native capabilities and never enables an unfinished transfer 
     status: "backupRequired",
     walletId: "wallet",
   });
-  await expect(
-    getStoredTransferSigner()!.executeOperation({
-      walletId: "wallet",
-      chainId: 10143,
-      transfers: [],
-    }),
-  ).rejects.toThrow(/capabilities/);
+
   expect(native.executeOperation).not.toHaveBeenCalled();
   expect(requireOptionalNativeModule).toHaveBeenCalledWith("GizuStoredSigner");
 });
@@ -137,7 +130,7 @@ test.each([
       available: true,
       walletStorage: true,
       backup: true,
-      transfers: false,
+      transfers: true,
     };
     const native = {
       getCapabilities: jest.fn().mockResolvedValue(capabilities),
@@ -152,13 +145,7 @@ test.each([
         walletId: "wallet",
       });
       expect(native.openWallet).toHaveBeenCalledTimes(1);
-      await expect(
-        getStoredTransferSigner()!.executeOperation({
-          walletId: "wallet",
-          chainId: 10143,
-          transfers: [],
-        }),
-      ).rejects.toThrow(/capabilities/);
+
       expect(native.executeOperation).not.toHaveBeenCalled();
       native.getCapabilities.mockResolvedValue({ ...capabilities, available: false });
       expect((await getSignerCapabilities()).available).toBe(false);

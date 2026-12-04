@@ -90,11 +90,11 @@ final class WalletCatalogueTests: WalletTestCase {
     let clear = try WalletEnvelope.decrypt(bytes, key: key,
       aad: Data("gizu-catalogue:v1:\(saved.id):\(saved.journalId)".utf8))
     XCTAssertEqual(clear.prefix(4), Data([0, 0, 0, 3]))
-    XCTAssertEqual(clear.dropFirst(4), f.clear)
+    XCTAssertEqual(clear.dropFirst(4), try archive.retainedSnapshot())
     XCTAssertThrowsError(try store.restore(wallet, catalogue: archive))
   }
 
-  func testReadOnlyPaymentCheckAfterRestoringAndroidCatalogue() async throws {
+  func testLegacyPendingTestPaymentIsIgnoredDuringCatalogueRestore() async throws {
     let f = try fixture("android-pending")
     let catalogue = try WalletCatalogue(entropy: Data(0..<32))
     let archive = try await catalogue.read(minimumRevision: 0) { id, _ in id == f.locator ? f.root : f.page }
@@ -102,28 +102,15 @@ final class WalletCatalogueTests: WalletTestCase {
     let wallet = try WalletRecord(id: id, credential: credential(), entropy: Data(0..<32))
     try store.restore(wallet, catalogue: archive)
     let restored = try store.load()
-    let payments = try RestoredPayment.load(store: store, wallet: restored)
-    XCTAssertEqual(payments.count, 1)
-    let payment = try XCTUnwrap(payments.first)
-    XCTAssertEqual(payment.from, try deriveAccountAddresses(entropy: wallet.entropy)[0].lowercased())
-    XCTAssertEqual(payment.amountMON, "0.001")
-    XCTAssertEqual(payment.to, "0x" + String(repeating: "b", count: 40))
-    let rpc = PaymentRPC(payment)
-    for (receipt, finalized, expected): (String?, String, TransferStepStatus) in [
-      (nil, "0x1", .pending), ("0x1", "0x0", .pending), ("0x1", "0x1", .finalized),
-      ("0x0", "0x1", .reverted)
-    ] {
-      rpc.receipt = receipt
-      rpc.finalized = finalized
-      let status = try await payment.check(rpc: rpc)
-      XCTAssertEqual(status, expected)
-      XCTAssertThrowsError(try store.requireReconciledCatalogue())
-    }
-    rpc.value = "0x0"
-    do {
-      _ = try await payment.check(rpc: rpc)
-      XCTFail("Accepted a different amount")
-    } catch WalletFailure.invalid {}
+    defer { restored.close(); wallet.close() }
+    let stored = try store.files.read("gizu-catalogue-\(restored.journalId).enc")
+    let key = try XCTUnwrap(store.keys.existing())
+    let clear = try WalletEnvelope.decrypt(stored, key: key,
+      aad: Data("gizu-catalogue:v1:\(restored.id):\(restored.journalId)".utf8))
+    let history = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: clear.dropFirst(4)).history
+    XCTAssertFalse(history.contains { $0.domain == "gizu-stored-operations" })
+    XCTAssertEqual(restored.earnCycleIndex, archive.metadata.earnCycleIndex)
+    XCTAssertThrowsError(try store.requireReconciledCatalogue())
   }
 
   func testMultiplePagesPreserveUnknownHistoryAndMissingPageAborts() async throws {
@@ -185,33 +172,5 @@ final class WalletCatalogueTests: WalletTestCase {
       _ = try await catalogue.read(minimumRevision: 0) { id, _ in id == f.locator ? f.root : replacement }
       XCTFail("Accepted different page content")
     } catch WalletFailure.invalid {}
-  }
-}
-
-private final class PaymentRPC: StoredTransferRPC {
-  let payment: RestoredPayment
-  let block = "0x" + String(repeating: "c", count: 64)
-  var receipt: String?
-  var finalized = "0x0"
-  var value = "0x38d7ea4c68000"
-  init(_ payment: RestoredPayment) { self.payment = payment }
-  func text(_ method: String, _ params: [Any]) async throws -> String {
-    XCTAssertEqual(method, "eth_chainId")
-    return "0x279f"
-  }
-  func call(_ method: String, _ params: [Any]) async throws -> Any {
-    switch method {
-    case "eth_getTransactionReceipt":
-      guard let receipt else { return NSNull() }
-      return ["status": receipt, "from": payment.from, "to": payment.to, "transactionHash": payment.hash,
-        "blockHash": block, "blockNumber": "0x1"]
-    case "eth_getTransactionByHash":
-      return ["hash": payment.hash, "from": payment.from, "to": payment.to, "value": value, "blockHash": block]
-    case "eth_getBlockByNumber":
-      return ["hash": block, "number": params.first as? String == "finalized" ? finalized : "0x1"]
-    default:
-      XCTFail("Unexpected RPC method: " + method)
-      throw WalletFailure.invalid
-    }
   }
 }

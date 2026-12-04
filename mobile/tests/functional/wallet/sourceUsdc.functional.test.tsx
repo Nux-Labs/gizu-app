@@ -119,12 +119,6 @@ function setup(earnWalletService?: EarnWalletService) {
     restoreWallet: jest.fn(),
     lock: jest.fn(),
   };
-  const balance = { getBalance: jest.fn().mockResolvedValue("19990574") };
-  const transfers = {
-    history: jest.fn().mockResolvedValue({ entries: [], blocked: false }),
-    send: jest.fn(),
-    cancel: jest.fn(),
-  };
   const portfolio = {
     getMainnetPortfolio: jest.fn().mockResolvedValue(mainnetPortfolio(walletId, address)),
     getFundingChainIds: jest.fn().mockResolvedValue([143, 8453, 42161]),
@@ -135,8 +129,6 @@ function setup(earnWalletService?: EarnWalletService) {
       earnWalletService={earnWalletService}
       mainnetPortfolioService={portfolio}
       accessService={createStoredWalletAccess(() => native)}
-      walletBalanceService={balance}
-      walletTransferService={transfers}
       opportunityService={{
         list: jest.fn().mockResolvedValue({ list: [], page: 0, items: 8, total: 0 }),
         detail: jest.fn(),
@@ -152,7 +144,7 @@ function setup(earnWalletService?: EarnWalletService) {
       }}
     />,
   );
-  return { native, balance, portfolio, transfers, clipboard };
+  return { native, portfolio, clipboard };
 }
 async function open() {
   await screen.findByRole("button", { name: "Unlock wallet" });
@@ -243,14 +235,12 @@ test("a restored Ethereum vault position appears once on Home and Earn without p
 });
 
 test("mainnet Home and Earn share the native portfolio without another source RPC", async () => {
-  const { portfolio, balance, transfers } = setup();
+  const { portfolio } = setup();
   await open();
   expect(await screen.findByLabelText("19.990574 USD")).toBeVisible();
   await openEarnLink();
   expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
   expect(portfolio.getMainnetPortfolio).toHaveBeenCalled();
-  expect(balance.getBalance).not.toHaveBeenCalled();
-  expect(transfers.history).not.toHaveBeenCalled();
 });
 
 test("Home and Earn show one combined cash balance without choosing funding networks", async () => {
@@ -346,13 +336,11 @@ test("a feature native build still offers only the backend-enabled funding netwo
   expect(screen.queryByRole("radio", { name: "Arbitrum, USDC" })).toBeNull();
 });
 
-test("mainnet Home has no Send action and never calls the testnet transfer signer", async () => {
-  const { transfers } = setup();
+test("mainnet Home has no Send action", async () => {
+  setup();
   await open();
   expect(await screen.findByRole("button", { name: "Add funds" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-  expect(transfers.send).not.toHaveBeenCalled();
-  expect(transfers.history).not.toHaveBeenCalled();
 });
 
 test("a failed refresh keeps the prior balance with a quiet refresh instead of an error", async () => {

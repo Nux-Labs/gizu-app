@@ -46,47 +46,6 @@ private final class TransferRPCFixture: StoredTransferRPC {
 }
 
 final class WalletCatalogueWriterTests: WalletTestCase {
-  @MainActor func testSignedTransferMustBeRecoverableBeforeBroadcastOrRetry() async throws {
-    let store = try storage()
-    let wallet = try WalletRecord(id: id, credential: credential(), entropy: Data(0..<32), verified: true)
-    try store.create(wallet)
-    let remote = CatalogueServer()
-    let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: remote)
-    _ = try await writer.sync {}
-    let crypto = try WalletCatalogue(entropy: wallet.entropy)
-    let journal = try StoredOperationJournal(store: store, record: wallet)
-    let rpc = TransferRPCFixture()
-    let engine = StoredTransferEngine(store: store, journal: journal, rpc: rpc) {
-      _ = try await writer.sync {}
-    }
-    let sender = try deriveWalletAddress(entropy: wallet.entropy)
-    let operation = try engine.create(["chainId": 10143, "walletId": id, "transfers": [
-      ["accountIndex": 0, "expectedFrom": sender, "to": "0x0e4e77B43a94A704E2a7a005238038F3EF00f407",
-       "valueWei": "1000000000000000"] as [String: Any]]])
-    let review = try await engine.prepare(operation.operationId, revision: operation.revision)
-    remote.failPut = crypto.locator
-    do {
-      try await engine.execute(review, authority: {})
-      XCTFail("Broadcast without catalogue acknowledgement")
-    } catch WalletFailure.unavailable {}
-    XCTAssertTrue(rpc.sent.isEmpty)
-    let signed = try journal.get(operation.operationId)
-    let raw = try XCTUnwrap(signed.steps[0].raw)
-    remote.failPut = nil
-    try await reconcile(journal, rpc: rpc)
-    let retry = try await engine.prepare(operation.operationId, revision: journal.get(operation.operationId).revision)
-    do {
-      try await engine.execute(retry, authority: {})
-      XCTFail("Expected lost RPC response")
-    } catch WalletFailure.unavailable {}
-    XCTAssertEqual(rpc.sent, [raw])
-    let archive = try await crypto.read(minimumRevision: 2) { id, _ in try XCTUnwrap(remote.objects[id]) }
-    let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: archive.snapshot)
-    let history = try XCTUnwrap(snapshot.history.first)
-    XCTAssertTrue(history.data.contains(raw))
-    XCTAssertTrue(history.data.contains(try XCTUnwrap(signed.steps[0].transactionHash)))
-  }
-
   @MainActor func testStockDiscoveryCacheNeverBlocksTransferCatalogueSync() async throws {
     let store = try storage()
     let wallet = try record(verified: true)
@@ -101,7 +60,7 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     _ = try await writer.sync {}
   }
 
-  @MainActor func testIncludesArchivedTransfersAcrossMultiplePages() async throws {
+  @MainActor func testRetiredTransferArchiveIsExcludedFromNewCatalogues() async throws {
     let store = try storage()
     let wallet = try record(verified: true)
     try store.create(wallet)
@@ -117,13 +76,11 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     let remote = CatalogueServer()
     let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: remote)
     _ = try await writer.sync {}
-    XCTAssertEqual(remote.objects.count, 3)
+    XCTAssertEqual(remote.objects.count, 2)
     let crypto = try WalletCatalogue(entropy: wallet.entropy)
     let recovered = try await crypto.read(minimumRevision: 1) { id, _ in try XCTUnwrap(remote.objects[id]) }
     let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: recovered.snapshot)
-    let row = try XCTUnwrap(snapshot.history.first)
-    XCTAssertTrue(row.data.contains(raw))
-    XCTAssertTrue(row.data.contains(archivedId))
+    XCTAssertTrue(snapshot.history.isEmpty)
   }
 
   @MainActor func testRecoversLostAckAndRetainsThreeReadableRevisions() async throws {
@@ -133,8 +90,6 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     let remote = CatalogueServer()
     let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: remote)
     let catalogue = try WalletCatalogue(entropy: wallet.entropy)
-    let journal = try StoredOperationJournal(store: store, record: wallet)
-    let op = try journal.create([StoredStep(index: 0, accountIndex: 0, from: "sender", to: "recipient", valueWei: "7")])
     remote.loseAck = catalogue.locator
     do {
       _ = try await writer.sync {}
@@ -144,11 +99,16 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     XCTAssertEqual(acknowledged, 1)
     XCTAssertEqual(remote.putCount, 2)
     for revision in 2...5 {
-      try journal.update(op.operationId) { $0.steps[0].nonce = String(revision) }
-      let synced = try await writer.sync {}
+      try store.persistRegistry("{\"version\":1,\"nextRecipient\":\(revision + 3)}", expectedId: id)
+      let current = try store.load()
+      defer { current.close() }
+      let updated = WalletCatalogueWriter(store: store, wallet: current, remote: remote)
+      let synced = try await updated.sync {}
       XCTAssertEqual(synced, revision)
     }
-    _ = try await writer.sync {}
+    let latest = try store.load()
+    defer { latest.close() }
+    _ = try await WalletCatalogueWriter(store: store, wallet: latest, remote: remote).sync {}
     XCTAssertEqual(remote.objects.count, 4)
     let root = try XCTUnwrap(remote.objects[catalogue.locator])
     let manifest = try JSONDecoder().decode(WalletCatalogue.Manifest.self,
@@ -157,8 +117,7 @@ final class WalletCatalogueWriterTests: WalletTestCase {
     for id in manifest.previousPages.flatMap({ $0 }) { XCTAssertNotNil(remote.objects[id]) }
     let archive = try await catalogue.read(minimumRevision: 5) { id, _ in try XCTUnwrap(remote.objects[id]) }
     let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: archive.snapshot)
-    XCTAssertEqual(snapshot.history.first?.domain, "gizu-stored-operations")
-    XCTAssertTrue(snapshot.history.first!.data.contains(op.operationId))
+    XCTAssertTrue(snapshot.history.isEmpty)
     remote.objects.removeValue(forKey: catalogue.locator)
     do {
       _ = try await writer.sync {}

@@ -70,6 +70,15 @@ internal struct WalletCatalogue {
       return (chain, index, String(decoding: bytes, as: UTF8.self))
     }
 
+    func retainedSnapshot() throws -> Data {
+      guard var object = try JSONSerialization.jsonObject(with: snapshot) as? [String: Any],
+        let history = object["history"] as? [[String: Any]] else { throw WalletFailure.invalid }
+      let retained = history.filter { $0["domain"] as? String != "gizu-stored-operations" }
+      if retained.count == history.count { return snapshot }
+      object["history"] = retained
+      return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
     init(revision: Int, snapshot: Data) throws {
       let parsed = try JSONDecoder().decode(Snapshot.self, from: snapshot)
       try require(parsed.version == 1 && (1...Int(Int32.max)).contains(revision) && parsed.history.count <= 32_768)

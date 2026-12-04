@@ -11,5 +11,6 @@ test.each(["ui", "stored-wallet"])("explicit %s launch requires development", (s
 test("disconnected and unknown debug selections fail closed", () => {
   expect(() => resolveDebugScreen("signer", true)).toThrow("disconnected");
   expect(() => resolveDebugScreen("wallet", true)).toThrow("disconnected");
+  expect(() => resolveDebugScreen("testnet", true)).toThrow("Unknown");
   expect(() => resolveDebugScreen("unknown", true)).toThrow("Unknown");
 });

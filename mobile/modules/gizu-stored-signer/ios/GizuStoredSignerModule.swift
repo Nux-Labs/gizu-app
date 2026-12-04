@@ -69,7 +69,7 @@ public final class GizuStoredSignerModule: Module {
           // reviewed read paths are available until native reconciliation is complete.
           switch operation.description {
           case "getWalletState", "createWallet", "restoreWallet", "openWallet", "discoverWallets",
-            "getMainnetPortfolio", "sweepSwapAssets", "getSwapDeposit", "getEarnIntent", "readEarnBalance", "reviewRestoredPayments":
+            "getMainnetPortfolio", "sweepSwapAssets", "getSwapDeposit", "getEarnIntent", "readEarnBalance":
             break
           default:
             try scope.store.requireReconciledCatalogue()
@@ -128,7 +128,7 @@ public final class GizuStoredSignerModule: Module {
         promise.resolve([
         "contractVersion": 1, "available": Self.supported, "walletStorage": Self.supported,
         "walletDiscovery": Self.supported,
-        "backup": Self.supported, "transfers": Self.supported, "swaps": Self.supported,
+        "backup": Self.supported, "transfers": false, "swaps": Self.supported,
         "confidentialSaleProceeds": Self.supported,
         "fundingContractVersion": FundingCapabilities.contractVersion,
         "fundingChainIds": FundingCapabilities.chainIds,
@@ -157,12 +157,6 @@ public final class GizuStoredSignerModule: Module {
     }
     AsyncFunction("syncWalletRecovery") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "syncWalletRecovery") { try await $0.syncWalletCatalogue(walletId) }
-    }
-    AsyncFunction("reviewRestoredPayments") { (walletId: String, promise: Promise) in
-      self.run(promise, operation: "reviewRestoredPayments") {
-        try await $0.reviewRestoredPayments(walletId)
-        return true
-      }
     }
     AsyncFunction("discoverWallets") { (walletId: String, throughCycle: Int, promise: Promise) in
       self.run(promise, operation: "discoverWallets", discoveryWalletId: walletId) {
@@ -358,9 +352,6 @@ public final class GizuStoredSignerModule: Module {
       }
     }
 
-    AsyncFunction("executeOperation") { (proposal: [String: Any], promise: Promise) in
-      self.run(promise, operation: "executeOperation") { try await $0.transfer(proposal) }
-    }
     AsyncFunction("listEarnInvestmentPositions") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "listEarnInvestmentPositions") {
         try $0.investmentInventory(walletId: walletId)
@@ -398,41 +389,6 @@ public final class GizuStoredSignerModule: Module {
     }
     AsyncFunction("prepareEarnIntent") { (walletId: String, profile: String, promise: Promise) in
       self.run(promise, operation: "prepareEarnIntent") { try await $0.prepareEarnIntent(walletId: walletId, profile: profile) }
-    }
-
-    AsyncFunction("listOperations") { (promise: Promise) in
-      self.run(promise, operation: "listOperations") { scope in
-        let journal = try scope.journal()
-        try await reconcile(journal, rpc: StoredMonadRPC())
-        return try journal.all().map(\.publicValue)
-      }
-    }
-
-    AsyncFunction("getOperationStatus") { (id: String, promise: Promise) in
-      self.run(promise, operation: "getOperationStatus") { scope in
-        let journal = try scope.journal()
-        try await reconcile(journal, rpc: StoredMonadRPC())
-        return try journal.get(id).publicValue
-      }
-    }
-
-    AsyncFunction("resumeOperation") { (id: String, revision: Int, promise: Promise) in
-      self.run(promise, operation: "resumeOperation") {
-        try await $0.transfer(nil, id: id, revision: revision)
-      }
-    }
-
-    AsyncFunction("cancelOperation") { (id: String, promise: Promise) in
-      Task { @MainActor in
-        if self.ceremony?.operationId == id {
-          self.ceremony?.cancel()
-          await self.task?.value
-        }
-
-        self.run(promise, operation: "cancelOperation") { scope in
-          try scope.journal().update(id) { $0.cancelled = true }.publicValue
-        }
-      }
     }
 
     AsyncFunction("getSwapDeposit") { (promise: Promise) in

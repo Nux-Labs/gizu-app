@@ -41,7 +41,6 @@ const snapshot: MainnetPortfolioSnapshot = {
 };
 async function open(value: MainnetPortfolioSnapshot = snapshot) {
   const read = jest.fn().mockResolvedValue(value);
-  const transfers = jest.spyOn(nativeBridge, "getStoredTransferSigner");
   jest
     .spyOn(nativeBridge, "getStoredSwapSigner")
     .mockReturnValue({ getMainnetPortfolio: read } as unknown as NonNullable<
@@ -67,7 +66,7 @@ async function open(value: MainnetPortfolioSnapshot = snapshot) {
   await screen.findByRole("button", { name: "Continue with passkey" });
   fireEvent.press(await screen.findByRole("button", { name: "Continue with passkey" }));
   await screen.findByRole("button", { name: "Balance details" });
-  return { read, transfers };
+  return { read };
 }
 afterEach(() => jest.restoreAllMocks());
 
@@ -175,7 +174,7 @@ test("Home can unlock an expired private read and refresh the authenticated priv
   jest.spyOn(nativeBridge, "getStoredSigner").mockReturnValue({
     openWallet: unlock,
   } as unknown as NonNullable<ReturnType<typeof nativeBridge.getStoredSigner>>);
-  const { read, transfers } = await open({
+  const { read } = await open({
     ...snapshot,
     confidentialReadState: "locked",
     ownedAssets: [privateAsset],
@@ -203,7 +202,6 @@ test("Home can unlock an expired private read and refresh the authenticated priv
   expect(screen.getByLabelText("5.5 USD")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Unlock private balance" })).toBeNull();
   expect(unlock).toHaveBeenCalledTimes(1);
-  expect(transfers).not.toHaveBeenCalled();
 });
 
 test("Home includes public USDC, observed private USDC and unpriced USDG in one USD total", async () => {
@@ -298,7 +296,7 @@ test("shared Rust, Swift and Kotlin fixtures satisfy the Home contract", () => {
 });
 
 test("mainnet Home includes receiving USDC, Deposit uses funding address, Withdraw never signs", async () => {
-  const { transfers } = await open();
+  await open();
   expect(screen.getByLabelText("3 USD")).toBeVisible();
   expect(screen.queryByText("Funding: 0.5 USDC")).toBeNull();
   expect(screen.queryByText("USDC accounts")).toBeNull();
@@ -327,7 +325,6 @@ test("mainnet Home includes receiving USDC, Deposit uses funding address, Withdr
   expect(screen.queryByRole("button", { name: "Withdraw from Gizu" })).toBeNull();
   expect(screen.queryByLabelText("Amount in MON")).toBeNull();
   expect(screen.queryByRole("button", { name: /Review send/ })).toBeNull();
-  expect(transfers).not.toHaveBeenCalled();
 });
 
 test("Add funds lets the user pick the deposit network and keeps Monad as the only one", async () => {
@@ -361,7 +358,7 @@ test("Activity displays completed sale proceeds and no testnet transfer journal"
   expect(screen.queryByText(/Monad testnet/)).toBeNull();
 });
 test("Home opens the separate confidential cashout route without starting a transfer", async () => {
-  const { transfers } = await open();
+  await open();
   fireEvent.press(screen.getByRole("button", { name: "Withdraw" }));
   await screen.findByRole("button", { name: "About public withdrawals" });
   expect(screen.queryByText(/Incoming and existing public USDC are not used/)).toBeNull();
@@ -371,7 +368,6 @@ test("Home opens the separate confidential cashout route without starting a tran
       "Incoming and existing public USDC are not used. Native review verifies fresh private balances and any reserved funds.",
     ),
   ).toBeVisible();
-  expect(transfers).not.toHaveBeenCalled();
 });
 
 test("Activity distinguishes privately credited sales from legacy public proceeds", async () => {

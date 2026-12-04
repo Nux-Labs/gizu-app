@@ -1,13 +1,11 @@
 import { MainnetPortfolioScreen } from "@/features/wallet/MainnetScreens";
 import type { ReactNode } from "react";
 import { useSession } from "@/application/SessionProvider";
-import { useWallet } from "@/features/wallet/WalletProvider";
 import { useNotifications } from "@/features/notifications/NotificationProvider";
 import { useTransactions } from "@/features/transactions/TransactionProvider";
 import { OperationLink } from "@/features/transactions/OperationLink";
 import { decimal } from "@/domain/transactions";
-import { Image, View } from "react-native";
-import monadMark from "../../../assets/logos/monad-white.png";
+import { View } from "react-native";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MainTabParamList, RootStackParamList } from "@/navigation/types";
@@ -28,8 +26,6 @@ import { DataStatus } from "./DataStatus";
 import { HoldingRow } from "./components/HoldingRow";
 import { PortfolioActions } from "./components/PortfolioActions";
 import { PortfolioHeader } from "./components/PortfolioHeader";
-import { PerformanceUnavailable } from "./components/PerformanceUnavailable";
-import { VaultPreview } from "./components/VaultPreview";
 
 type Props = BottomTabScreenProps<MainTabParamList, "Home">;
 
@@ -40,8 +36,6 @@ export function PortfolioScreen(props: Props) {
   const { session } = useSession();
   return session?.kind === "mainnet" ? (
     <MainnetPortfolioScreen {...props} />
-  ) : session?.kind === "testnet" ? (
-    <NativePortfolio {...props} />
   ) : (
     <DemoPortfolio {...props} />
   );
@@ -156,95 +150,6 @@ function DemoPortfolio({ navigation }: Props) {
           </FadeIn>
         </>
       )}
-    </Screen>
-  );
-}
-
-function NativeHeader({ onNotifications }: { onNotifications: () => void }) {
-  const { unread } = useNotifications();
-  return (
-    <PortfolioHeader
-      greeting="Gizu"
-      notificationsLabel={`Notifications, ${unread} unread`}
-      unread={unread}
-      onNotifications={onNotifications}
-    />
-  );
-}
-
-function NativePortfolio({ navigation }: Props) {
-  const wallet = useWallet();
-  const root = navigation.getParent<NativeStackNavigationProp<RootStackParamList>>();
-  return (
-    <Screen>
-      <FadeIn delay={sectionDelay(0)}>
-        <NativeHeader onNotifications={() => root.navigate("Notifications")} />
-      </FadeIn>
-      <FadeIn delay={sectionDelay(1)} className="mt-5 gap-2">
-        <View className="flex-row items-center justify-between gap-3">
-          <View className="min-w-0 flex-1">
-            <PortfolioTitle />
-          </View>
-          {!wallet.error && (
-            <Button
-              label="Refresh balance"
-              variant="quiet"
-              disabled={wallet.loading}
-              onPress={() => void wallet.refresh()}
-            />
-          )}
-        </View>
-        {/* Reserve the 46px balance line so loading/error states do not shift the page. */}
-        <View className="min-h-[52px] justify-end">
-          {wallet.loading ? (
-            <Typography variant="micro" accessibilityLiveRegion="polite">
-              Loading balance…
-            </Typography>
-          ) : wallet.error ? (
-            <Typography variant="rowTitle" accessibilityRole="alert" className="!text-danger">
-              Balance unavailable. Please retry.
-            </Typography>
-          ) : wallet.balance !== null ? (
-            <Balance
-              value={wallet.balance + " " + wallet.asset.symbol}
-              icon={
-                wallet.asset.symbol === "MON" ? (
-                  <Image
-                    source={monadMark}
-                    className="h-7 w-7"
-                    accessibilityIgnoresInvertColors
-                    accessible={false}
-                  />
-                ) : undefined
-              }
-            />
-          ) : null}
-        </View>
-        {wallet.error && (
-          <View className="self-start">
-            <Button
-              label="Retry balance"
-              variant="secondary"
-              disabled={wallet.loading}
-              onPress={() => void wallet.refresh()}
-            />
-          </View>
-        )}
-      </FadeIn>
-      <FadeIn delay={sectionDelay(2)} className="mt-1">
-        <PerformanceUnavailable />
-      </FadeIn>
-      <FadeIn delay={sectionDelay(3)} className="mt-2">
-        <PortfolioActions
-          onDeposit={() => root.navigate("Transaction", { kind: "deposit" })}
-          onWithdraw={() => root.navigate("Transaction", { kind: "withdraw" })}
-          onActivity={() => root.navigate("Activity")}
-        />
-      </FadeIn>
-      <VaultPreview
-        onSeeAll={() => navigation.navigate("Vaults")}
-        onOpen={(id) => root.navigate("OpportunityDetail", { id })}
-      />
     </Screen>
   );
 }

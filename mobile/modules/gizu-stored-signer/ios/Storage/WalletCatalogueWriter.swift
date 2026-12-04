@@ -44,37 +44,13 @@ import Foundation
   private func snapshot() throws -> [String: Any] {
     let directory = try store.files.url("wallet.enc").deletingLastPathComponent()
     let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-    var history = [[String: Any]]()
     let generation = wallet.journalId
     let active = "operations-\(generation).enc"
     // New generation-scoped journal formats must gain an exporter before publication.
     if names.contains(where: { $0.hasSuffix("-\(generation).enc") && $0 != active && $0 != file }) {
       throw WalletCatalogueRemote.Failure.incompatibleHistory
     }
-    let archives = names.filter { $0.hasPrefix("archive-") && $0.hasSuffix(".enc") }.sorted()
-    try require(archives.count + (names.contains(active) ? 1 : 0) <= 32_768)
-    var total = 0
-    for name in [active] + archives where try store.files.exists(name) {
-      guard let key = try store.keys.existing() else { throw WalletFailure.unavailable }
-      var clear = try WalletEnvelope.decrypt(store.files.read(name), key: key,
-        aad: Data("gizu-stored-operations:v1:\(wallet.id):\(generation)".utf8))
-      defer { clear.wipe() }
-      total += clear.count
-      try require(total <= WalletCatalogue.maxSize)
-      guard let entries = try JSONSerialization.jsonObject(with: clear) as? [[String: Any]],
-        entries.allSatisfy({ ($0["walletId"] as? String) == wallet.id })
-      else { throw WalletFailure.invalid }
-      let payload = try Self.json(["version": 1, "walletId": wallet.id, "operations": entries])
-      var target = "gizu-operations-\(generation)"
-      if name != active {
-        let id = String(name.dropFirst("archive-".count).dropLast(4))
-        try require(UUID(uuidString: id) != nil)
-        target += "-archive-" + id
-      }
-      history.append(["name": target + ".enc", "generation": generation, "domain": "gizu-stored-operations",
-        "data": String(decoding: payload, as: UTF8.self)])
-    }
-    return ["version": 1, "history": history, "scanned": -1, "target": -1, "count": 0,
+    return ["version": 1, "history": [[String: Any]](), "scanned": -1, "target": -1, "count": 0,
       "metadata": ["roleRegistry": wallet.roleRegistry, "earnChain": wallet.earnChain,
         "earnCycleIndex": wallet.earnCycleIndex, "earnCycles": wallet.earnCycles,
         "discoveryHighWater": -1, "discoveryRecoveryRequired": false] as [String: Any]]
@@ -194,8 +170,8 @@ extension WalletCeremony {
     defer { wallet.close() }
     try require(wallet.id == walletId && WalletCatalogueWriter.eligible(wallet))
     let screen = try await presentWalletUI()
-    try await screen.confirm("Sync encrypted transfer activity",
-      "Save allocations and ordinary Monad testnet transfer history to your encrypted catalogue. Future ordinary transfers will need a successful sync before submission. Keep your exported backup and original passkey.",
+    try await screen.confirm("Sync encrypted wallet allocations",
+      "Save wallet allocations to your encrypted catalogue. Keep your exported backup and original passkey.",
       action: "Authorize sync")
     _ = try await authorize(wallet.credential, walletId: walletId, purpose: "wallet-catalogue-sync:v1")
     try checkAuthorization()

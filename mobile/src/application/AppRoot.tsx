@@ -5,9 +5,6 @@ import {
 import { OpportunityServiceContext } from "@/features/opportunities/useOpportunities";
 import { opportunityService as defaultOpportunityService } from "@/services/opportunities";
 import type { OpportunityService } from "@/domain/opportunities";
-import type { WalletTransferService } from "@/domain/wallet/types";
-import { WalletProvider } from "@/features/wallet/WalletProvider";
-import type { WalletBalanceService } from "@/services/wallet/balance";
 import type { ReactNode } from "react";
 import { AccountProvider, type AccountDependencies } from "@/features/account/AccountProvider";
 import { NotificationProvider } from "@/features/notifications/NotificationProvider";
@@ -65,9 +62,7 @@ function AppNavigation({
   accountDependencies,
   notificationService,
   renderNativeSession,
-  walletBalanceService,
   mainnetPortfolioService,
-  walletTransferService,
   earnWalletService,
   earnPreflightService,
   earnPrivateBalanceService,
@@ -84,9 +79,7 @@ function AppNavigation({
   accountDependencies?: AccountDependencies;
   notificationService?: NotificationService;
   renderNativeSession?: (session: WalletSession) => ReactNode;
-  walletBalanceService?: WalletBalanceService;
   mainnetPortfolioService?: MainnetPortfolioService;
-  walletTransferService?: WalletTransferService;
   earnWalletService?: EarnWalletService;
   earnPreflightService?: EarnPreflightService;
   earnPrivateBalanceService?: EarnPrivateBalanceService;
@@ -99,8 +92,7 @@ function AppNavigation({
   const { session } = useSession();
   const navigation = useNavigationContainerRef<RootStackParamList>();
   const { onReady, onStateChange } = useScreenTracking(navigation, analyticsService);
-  if ((session?.kind === "testnet" || session?.kind === "mainnet") && renderNativeSession)
-    return renderNativeSession(session);
+  if (session?.kind === "mainnet" && renderNativeSession) return renderNativeSession(session);
   return (
     <NavigationContainer
       key={
@@ -135,31 +127,6 @@ function AppNavigation({
             </OpportunityServiceContext.Provider>
           </EarnProvider>
         </MainnetWalletProvider>
-      ) : session?.kind === "testnet" ? (
-        <WalletProvider
-          session={session}
-          balance={walletBalanceService}
-          transfers={walletTransferService}
-        >
-          <EarnProvider
-            service={earnWalletService}
-            preflight={earnPreflightService}
-            privateBalance={earnPrivateBalanceService}
-            vaultExecution={earnVaultService}
-            sourceFunding={earnSourceService}
-            liquidity={earnLiquidityService}
-            payout={earnPayoutService}
-            robinhood={earnRobinhoodService}
-          >
-            <OpportunityServiceContext.Provider value={opportunityService}>
-              <AccountProvider {...accountDependencies}>
-                <NotificationProvider service={emptyNotificationService}>
-                  <RootNavigator />
-                </NotificationProvider>
-              </AccountProvider>
-            </OpportunityServiceContext.Provider>
-          </EarnProvider>
-        </WalletProvider>
       ) : session ? (
         <InvestmentProvider service={investmentService}>
           <TransactionProvider service={transactionService}>
@@ -193,9 +160,7 @@ export function AppRoot({
   accountDependencies,
   notificationService,
   renderNativeSession,
-  walletBalanceService,
   mainnetPortfolioService,
-  walletTransferService,
   earnWalletService,
   earnPreflightService,
   earnPrivateBalanceService,
@@ -214,9 +179,7 @@ export function AppRoot({
   accountDependencies?: AccountDependencies;
   notificationService?: NotificationService;
   renderNativeSession?: (session: WalletSession) => ReactNode;
-  walletBalanceService?: WalletBalanceService;
   mainnetPortfolioService?: MainnetPortfolioService;
-  walletTransferService?: WalletTransferService;
   earnWalletService?: EarnWalletService;
   earnPreflightService?: EarnPreflightService;
   earnPrivateBalanceService?: EarnPrivateBalanceService;
@@ -242,8 +205,6 @@ export function AppRoot({
               earnLiquidityService={earnLiquidityService}
               earnPayoutService={earnPayoutService}
               earnRobinhoodService={earnRobinhoodService}
-              walletTransferService={walletTransferService}
-              walletBalanceService={walletBalanceService}
               mainnetPortfolioService={mainnetPortfolioService}
               renderNativeSession={renderNativeSession}
               accountDependencies={accountDependencies}

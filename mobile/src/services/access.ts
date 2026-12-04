@@ -1,26 +1,18 @@
 export type AccessMethod = "Demo passkey" | "Passkey";
 export type DemoSession = { kind: "demo"; method: AccessMethod; accountId?: string };
-export type TestnetWalletSession = {
-  kind: "testnet";
+export type MainnetWalletSession = {
+  kind: "mainnet";
   method: "Passkey";
   accountId: string;
   address: string;
-  accountIndex: 0;
-  chainId: 10143;
+  accountIndex: 1;
+  chainId: 143;
   walletId?: string;
 };
-export type MainnetWalletSession = Omit<
-  TestnetWalletSession,
-  "kind" | "chainId" | "accountIndex"
-> & {
-  kind: "mainnet";
-  chainId: 143;
-  accountIndex: 1;
-};
-export type WalletSession = TestnetWalletSession | MainnetWalletSession;
+export type WalletSession = MainnetWalletSession;
 export type AppSession = DemoSession | WalletSession;
 export function isWalletSession(session: AppSession | null): session is WalletSession {
-  return session?.kind === "mainnet" || session?.kind === "testnet";
+  return session?.kind === "mainnet";
 }
 // "present" can be unlocked with its passkey; "unreadable" can only be restored from backup.
 export type LocalWalletStatus = "absent" | "present" | "unreadable";

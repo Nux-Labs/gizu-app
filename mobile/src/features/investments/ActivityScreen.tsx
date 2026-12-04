@@ -1,5 +1,5 @@
 import { useSession } from "@/application/SessionProvider";
-import { NativeActivity } from "./NativeActivity";
+import { MainnetActivity } from "@/features/wallet/MainnetScreens";
 import { useTransactions } from "@/features/transactions/TransactionProvider";
 import { OperationLink } from "@/features/transactions/OperationLink";
 import { operationLabels } from "@/domain/transactions";
@@ -11,11 +11,7 @@ import { useInvestments } from "./InvestmentProvider";
 import { DataStatus } from "./DataStatus";
 export function ActivityScreen() {
   const { session } = useSession();
-  return session?.kind === "testnet" || session?.kind === "mainnet" ? (
-    <NativeActivity />
-  ) : (
-    <DemoActivity />
-  );
+  return session?.kind === "mainnet" ? <MainnetActivity /> : <DemoActivity />;
 }
 function DemoActivity() {
   const { data } = useInvestments();

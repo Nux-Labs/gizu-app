@@ -59,18 +59,11 @@ export function WalletRecoveryAction({
                   </Typography>
                 )}
                 <Button
-                  label="Sync encrypted transfer activity"
+                  label="Sync encrypted wallet allocations"
                   disabled={disabled}
                   onPress={() => void v.sync()}
                 />
               </>
-            )}
-            {row?.canReviewRestoredPayments && (
-              <Button
-                label="Pending payments"
-                disabled={disabled}
-                onPress={() => void v.reviewPayments()}
-              />
             )}
             {row?.synced && (
               <Typography variant="micro">
@@ -80,12 +73,12 @@ export function WalletRecoveryAction({
             {row && v.capabilities.recovery && !row.synced && (
               <Typography>Recovery metadata needs syncing.</Typography>
             )}
-            {row?.canReviewRestoredPayments && (
+            {row?.catalogueReadOnly && (
               <Typography>
                 This wallet was restored read-only. Spending is unavailable on this device.
               </Typography>
             )}
-            {row?.recoveryRequired && !row.canReviewRestoredPayments && (
+            {row?.recoveryRequired && !row.catalogueReadOnly && (
               <Typography>
                 Saved activity requires verified reconciliation before spending. Discovery never
                 submits a transaction.

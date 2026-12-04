@@ -908,12 +908,11 @@ internal suspend fun reconcileRecoveredHistory(context: Context, store: WalletSt
       fun recoveredRoot(prefix: String): JSONObject? {
         val source = file(prefix)
         if (!source.exists()) return null
-        val domain = if (prefix == "gizu-operations") "gizu-stored-operations" else prefix
         val clear =
           CryptoEnvelope.decrypt(
             key,
             source.read(),
-            "$domain:v1:${record.id}:${record.journalId}".toByteArray(),
+            "$prefix:v1:${record.id}:${record.journalId}".toByteArray(),
           )
         try {
           val root = JSONObject(String(clear, Charsets.UTF_8))
@@ -955,11 +954,6 @@ internal suspend fun reconcileRecoveredHistory(context: Context, store: WalletSt
       )
         return@use false
       val quotes = EarnQuoteJournal(file("gizu-earn-quotes"), { key }, record.id, record.journalId)
-      if (file("gizu-operations").exists()) {
-        val journal = operationJournal(context, record)
-        reconcileOperations(journal, MonadRpc())
-        check(journal.all().none { op -> op.steps().any { it.optBoolean("conflict") } })
-      }
       if (file("gizu-earn-vault").exists()) {
         val journal =
           EarnVaultJournal(file("gizu-earn-vault"), { key }, record.id, record.journalId)

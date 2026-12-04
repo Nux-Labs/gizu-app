@@ -101,7 +101,7 @@ internal final class WalletStorage {
       let key = try keys.existing() ?? keys.create()
       let aad = Data("gizu-catalogue:v1:\(record.id):\(generation)".utf8)
       var clear = withUnsafeBytes(of: UInt32(catalogue.revision).bigEndian) { Data($0) }
-      clear.append(catalogue.snapshot)
+      clear.append(try catalogue.retainedSnapshot())
       defer { clear.wipe() }
       try files.write("gizu-catalogue-\(generation).enc",
         bytes: WalletEnvelope.encrypt(clear, key: key, aad: aad))

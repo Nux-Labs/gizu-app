@@ -1,4 +1,4 @@
-/** Frozen replacement contract. Android and iOS native storage/access/backup implemented; exact transfers and explicit resume supported. */
+/** Stored-wallet backup identity and native bridge contract. Legacy identity fields remain compatible with existing backups. */
 export const storedSignerIdentity = {
   moduleName: "GizuStoredSigner",
   storageNamespace: "io.gizu.storedwallet.v1",
@@ -52,16 +52,6 @@ export type FundingSourceKey = {
   token: string;
   accountIndex: number;
   owner: string;
-};
-export type StoredTransferProposal = {
-  walletId: string;
-  chainId: 10143;
-  transfers: {
-    accountIndex: number;
-    expectedFrom: string;
-    to: string;
-    valueWei: string;
-  }[];
 };
 export type StoredOperation = {
   operationId: string;
@@ -260,7 +250,6 @@ export interface StoredSignerContract {
     budgetAtoms: string,
   ): Promise<unknown>;
   selectEarnInvestmentSlot?(walletId: string, intentId: string, slot: number): Promise<unknown>;
-  reviewRestoredPayments?(walletId: string): Promise<unknown>;
   getWalletRecoveryStatus?(walletId: string): Promise<unknown>;
   syncWalletRecovery?(walletId: string): Promise<unknown>;
   restoreWalletRecovery?(walletId: string): Promise<unknown>;
@@ -286,12 +275,6 @@ export interface StoredSignerContract {
   /** Native save + reopen + verify ceremony; never returns file contents or paths. */
   backupWallet(): Promise<StoredWalletState>;
   restoreWallet(): Promise<StoredWalletState>;
-  executeOperation(proposal: StoredTransferProposal): Promise<StoredOperation>;
-  listOperations(): Promise<StoredOperation[]>;
-  getOperationStatus(operationId: string): Promise<StoredOperation>;
-  /** Reconcile then obtain new native review and passkey authorization; never automatic. */
-  resumeOperation(operationId: string, expectedRevision: number): Promise<StoredOperation>;
-  cancelOperation(operationId: string): Promise<StoredOperation>;
   getMainnetPortfolio(): Promise<MainnetPortfolioSnapshot>;
   /** Local encrypted observations only; performs no network reads or authorization. */
   getCachedMainnetPortfolio?(): Promise<MainnetPortfolioSnapshot>;

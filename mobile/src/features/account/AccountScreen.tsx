@@ -46,7 +46,7 @@ const groups: { title: string; rows: Row[] }[] = [
 // Frontend Settings: title, glass identity card, groups staggered 60ms, glass Disconnect.
 export function AccountScreen({ navigation }: BottomTabScreenProps<MainTabParamList, "Settings">) {
   const { session } = useSession();
-  const native = session?.kind === "testnet" || session?.kind === "mainnet";
+  const native = session?.kind === "mainnet";
   const { preferences, busy, disconnectAccount } = useAccount();
   const root = navigation.getParent<NativeStackNavigationProp<RootStackParamList>>();
   const method = session?.method === "Demo passkey" ? "Passkey" : session?.method;

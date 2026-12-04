@@ -21,7 +21,7 @@ passkey authorization and transaction approval.
 | [Architecture](NATIVE_SIGNER_ARCHITECTURE.md)           | Stored-wallet boundary, identity, derivation and session contract                 |
 | [Portfolio and holdings](NATIVE_SIGNER_PORTFOLIO.md)    | Shared balance validation, platform reads, saved holdings and swap recovery       |
 | [Storage and wallet recovery](NATIVE_SIGNER_STORAGE.md) | iOS authorization/storage, Android backup lifecycle and restore rules             |
-| [Exact transfers](NATIVE_SIGNER_TRANSFERS.md)           | Testnet transfer policy, encrypted journals, reconciliation and explicit retries  |
+| [Exact transfers](NATIVE_SIGNER_TRANSFERS.md)           | Retired Monad testnet transfer policy and historical journal format  |
 | [Native Earn](NATIVE_SIGNER_EARN.md)                    | Earn authorization boundary, iOS integration and Android USB transport            |
 | [Retired signer](NATIVE_SIGNER_RETIRED.md)              | Inactive module, former policy, dependency decisions and removed JavaScript probe |
 

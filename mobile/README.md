@@ -224,8 +224,7 @@ review does not establish fresh native, accessibility, provider or funded accept
 The old Gizu signer is preserved but disconnected from app access, diagnostics and
 native autolinking. `npm start` opens the existing app. Android and iOS 18+ development wallets
 require native save-and-reopen backup verification before entering Home. Account
-includes backup management; the explicit testnet harness uses native transfer approval/history,
-and normal Activity uses saved swap summaries. iOS signing uses the replacement Swift module; physical-iPhone testing is complete. No fallback creates a demo or legacy wallet.
+includes backup management. Activity uses saved swap summaries. iOS signing uses the replacement Swift module; physical-iPhone testing is complete. No fallback creates a demo or legacy wallet.
 
 The isolated UI playground remains available without a simulated passkey mode:
 
@@ -257,14 +256,6 @@ Cancel before verification and retry: the same wallet must resume backup setup.
 Account offers **Save and verify wallet backup**. Recovery requires both the backup
 file and original passkey. Restore is shown only for absent/unreadable local storage;
 use another installation/device to test it without deleting this wallet.
-
-The following historical checks apply to the isolated testnet transfer diagnostic,
-not the normal mainnet USDC Home. In that diagnostic, fund Account 0 with testnet MON only
-and use its transfer action for a small transfer. Read the native review, approve and unlock
-with the wallet's passkey. Activity **Refresh** only reconciles; **Review and resume**
-requires a new native review/passkey prompt. Cancel stops unsigned remaining steps;
-it cannot undo signed/submitted transfers. Pending or nonce-conflicting operations
-block new transfers. Restoring a backup does not restore local transaction history.
 
 Phase-3 guided checks were user-reported successful. Guided phase-4 cancellation, withdrawal, restart and resume checks were also
 user-reported successful. See the [verification record](../docs/internal/NATIVE_SIGNER_VERIFICATION.md) for historical evidence and current device status. Test restore only where the original

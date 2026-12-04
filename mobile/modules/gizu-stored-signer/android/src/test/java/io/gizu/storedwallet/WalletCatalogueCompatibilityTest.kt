@@ -2,11 +2,22 @@ package io.gizu.storedwallet
 
 import java.security.MessageDigest
 import java.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class WalletCatalogueCompatibilityTest {
+  @Test
+  fun skipsRetiredTransferRecordsWhilePreservingOtherHistory() {
+    val pending =
+      JSONObject().put("domain", "gizu-stored-operations").put("data", "legacy signed transfer")
+    val swap = JSONObject().put("domain", "gizu-swap").put("data", "saved swap")
+    val retained = currentRecoveryHistory(JSONArray().put(pending).put(swap))
+    assertEquals(1, retained.length())
+    assertEquals(swap, retained.getJSONObject(0))
+  }
+
   @Test
   fun readsSwiftAndAndroidSnapshots() {
     WalletRecoveryCrypto(ByteArray(32) { it.toByte() }).use { crypto ->

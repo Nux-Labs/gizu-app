@@ -69,7 +69,6 @@ function nativeModule(): StoredSignerContract | null {
         const work = () => value.apply(target, args);
         if (
           property === "cancelSwap" ||
-          property === "cancelOperation" ||
           property === "cancelEarnDeposit" ||
           property === "cancelVaultWithdrawalV3" ||
           property === "cancelWalletDiscovery"
@@ -115,7 +114,7 @@ export async function getSignerCapabilities(): Promise<StoredSignerCapabilities>
       available: true,
       walletStorage: result.walletStorage === true,
       backup: result.backup === true,
-      transfers: result.transfers === true,
+      transfers: false,
       swaps: result.swaps === true,
       walletRecovery: Platform.OS === "android" && result.walletRecovery === true,
       walletDiscovery:
@@ -192,7 +191,6 @@ async function checked(
   capability:
     | "walletStorage"
     | "backup"
-    | "transfers"
     | "swaps"
     | "walletRecovery"
     | "walletDiscovery"
@@ -229,7 +227,6 @@ function readNative<T>(work: () => Promise<T>): Promise<T> {
   return work();
 }
 export type StoredWalletRecoveryBridge = {
-  reviewRestoredPayments?(walletId: string): Promise<unknown>;
   getWalletRecoveryStatus(walletId: string): Promise<unknown>;
   syncWalletRecovery(walletId: string): Promise<unknown>;
   restoreWalletRecovery(walletId: string): Promise<unknown>;
@@ -248,9 +245,7 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
       native!,
       method === "discoverWallets" ||
         method === "cancelWalletDiscovery" ||
-        ((method === "getWalletRecoveryStatus" ||
-          method === "reviewRestoredPayments" ||
-          method === "syncWalletRecovery") &&
+        ((method === "getWalletRecoveryStatus" || method === "syncWalletRecovery") &&
           Platform.OS === "ios")
         ? "walletDiscovery"
         : "walletRecovery",
@@ -262,7 +257,6 @@ export function getStoredWalletRecoverySigner(): StoredWalletRecoveryBridge | nu
       : (action as (id: string) => Promise<unknown>)(walletId);
   }
   return {
-    reviewRestoredPayments: (id) => invoke("reviewRestoredPayments", id),
     getWalletRecoveryStatus: (id) => invoke("getWalletRecoveryStatus", id),
     syncWalletRecovery: (id) => invoke("syncWalletRecovery", id),
     restoreWalletRecovery: (id) => invoke("restoreWalletRecovery", id),
@@ -312,45 +306,6 @@ export function getStoredSigner(): StoredWalletBridge | null {
     lock: () => {
       authorizationGeneration++;
       native.lock();
-    },
-  };
-}
-export type StoredTransferBridge = Pick<
-  StoredSignerContract,
-  | "executeOperation"
-  | "listOperations"
-  | "getOperationStatus"
-  | "resumeOperation"
-  | "cancelOperation"
-  | "lock"
->;
-export function getStoredTransferSigner(): StoredTransferBridge | null {
-  const native = nativeModule();
-  if (!native) return null;
-  return {
-    async executeOperation(proposal) {
-      await checked(native, "transfers");
-      return native.executeOperation(proposal);
-    },
-    async listOperations() {
-      await checked(native, "transfers");
-      return native.listOperations();
-    },
-    async getOperationStatus(id) {
-      await checked(native, "transfers");
-      return native.getOperationStatus(id);
-    },
-    async resumeOperation(id, revision) {
-      await checked(native, "transfers");
-      return native.resumeOperation(id, revision);
-    },
-    async cancelOperation(id) {
-      await checked(native, "transfers");
-      return native.cancelOperation(id);
-    },
-    lock: () => {
-      authorizationGeneration++;
-      cancelNativeOperation(native);
     },
   };
 }

@@ -35,7 +35,7 @@ function TransferButton({
 
 /**
  * Frontend Home quick actions: glass Add funds / outgoing action and a glass-soft activity tile.
- * Testnet and demo send directly ("Send"); mainnet withdraws private USDC ("Withdraw").
+ * Demo wallets simulate sending ("Send"); mainnet withdraws private USDC ("Withdraw").
  */
 export function PortfolioActions({
   onDeposit,

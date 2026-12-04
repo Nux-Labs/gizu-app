@@ -22,7 +22,7 @@ const recoveryCopy: Record<string, string> = {
   storageUnavailable:
     "Recovery data could not be saved. New funding stays paused until storage is available.",
 };
-type Action = "sync" | "restore" | "discover" | "payments" | null;
+type Action = "sync" | "restore" | "discover" | null;
 export function useWalletRecovery(walletId: string, injected?: WalletRecoveryService) {
   const service = useMemo(() => injected ?? createWalletRecoveryService(), [injected]);
   const [status, setStatus] = useState<WalletRecoveryStatus | null>(null);
@@ -125,8 +125,7 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
   const scanRunning = action === "discover" || status?.phase === "discovering";
   useEffect(() => {
     discovering.current = scanRunning;
-    if (action === "payments" || !running || (!capabilities.recovery && !capabilities.discovery))
-      return;
+    if (!running || (!capabilities.recovery && !capabilities.discovery)) return;
     const timer = setInterval(() => void refresh(), 2000);
     return () => clearInterval(timer);
   }, [action, running, scanRunning, capabilities, refresh]);
@@ -135,11 +134,9 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
       occupied.current ||
       running ||
       loading ||
-      (kind === "payments"
-        ? !status?.canReviewRestoredPayments
-        : kind === "discover"
-          ? !capabilities.discovery
-          : !(capabilities.recovery || (kind === "sync" && status?.canSyncCatalogue)))
+      (kind === "discover"
+        ? !capabilities.discovery
+        : !(capabilities.recovery || (kind === "sync" && status?.canSyncCatalogue)))
     )
       return;
     occupied.current = true;
@@ -149,10 +146,7 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
     setAction(kind);
     discovering.current = kind === "discover";
     try {
-      if (kind === "payments") {
-        if (!service.reviewPayments) throw new Error(unavailable);
-        await service.reviewPayments(walletId);
-      } else if (kind === "discover") {
+      if (kind === "discover") {
         let previous = -2;
         while (attempt === generation.current) {
           const next = await service.discover(walletId, throughCycle!);
@@ -230,7 +224,6 @@ export function useWalletRecovery(walletId: string, injected?: WalletRecoverySer
     message,
     bound,
     setBound,
-    reviewPayments: () => run("payments"),
     sync: () => run("sync"),
     restore: () => run("restore"),
     discover: (throughCycle: number) => run("discover", throughCycle),
