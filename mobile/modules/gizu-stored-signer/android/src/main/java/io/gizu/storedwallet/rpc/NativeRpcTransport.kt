@@ -20,7 +20,8 @@ internal enum class RpcFailureCode {
   INSUFFICIENT_FUNDS,
 }
 
-internal class RpcFailure(val code: RpcFailureCode) : Exception(code.name)
+internal class RpcFailure(val code: RpcFailureCode, val httpStatus: Int = 0) :
+  Exception(code.name)
 
 /** Private native transport. Endpoint injection is for JVM tests, never an Expo API. */
 internal class NativeRpcTransport(
@@ -104,7 +105,9 @@ internal class NativeRpcTransport(
         } ?: safeEarnGatewayFailure(body)?.code ?: "UNCLASSIFIED"
       runCatching {
         android.util.Log.w(
-          "GizuRpc", "request failed: service=$service status=$status code=$diagnosticCode",
+          "GizuRpc",
+          "request failed: service=$service target=${rpcLogTarget(endpoint)} status=$status " +
+            "code=$diagnosticCode",
         )
       }
       if (
@@ -118,7 +121,7 @@ internal class NativeRpcTransport(
           endpoint == EARN_NATIVE_BACKEND.removeSuffix("/native") + "/robinhood/deposit-preview"
       )
         safeEarnGatewayFailure(body)?.let { throw it }
-      throw RpcFailure(RpcFailureCode.HTTP)
+      throw RpcFailure(RpcFailureCode.HTTP, status)
     }
   }
 
@@ -198,6 +201,13 @@ internal class NativeRpcTransport(
     }
   }
 }
+
+/**
+ * Host and path of a failing endpoint, for logs. allowed() already refuses query strings and
+ * fragments, and paths are fixed route names, so neither keys nor wallet addresses can appear.
+ */
+internal fun rpcLogTarget(url: String): String =
+  url.substringAfter("://").substringBefore('?').substringBefore('#').take(120)
 
 internal class EarnGatewayFailure(val code: String, message: String) : Exception(message)
 

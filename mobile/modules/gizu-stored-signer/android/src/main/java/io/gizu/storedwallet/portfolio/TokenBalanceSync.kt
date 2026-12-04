@@ -24,7 +24,27 @@ internal class NativePortfolioRpc(
     const val DEFAULT_BATCH_SIZE = 40
     const val BASE_BATCH_SIZE = 25
     const val BASE_BATCH_GAP_MS = 1_000L
+    // Base's per-second window. Other Base readers (funding, swap, private reads) share the
+    // device's quota, so per-client pacing alone can still hit the limit.
+    const val RATE_LIMIT_RETRY_MS = 1_000L
+    private const val RATE_LIMIT_CODE = -32007
   }
+
+  private class RateLimited : Exception()
+
+  private fun isRateLimit(failure: Exception) =
+    failure is RateLimited ||
+      (failure is RpcFailure && failure.code == RpcFailureCode.HTTP && failure.httpStatus == 429)
+
+  /** A read-only request refused by a per-second limit is repeated once, after that window. */
+  private suspend fun <T> retryOnceIfRateLimited(block: suspend () -> T): T =
+    try {
+      block()
+    } catch (failure: Exception) {
+      if (!isRateLimit(failure)) throw failure
+      pause(RATE_LIMIT_RETRY_MS)
+      block()
+    }
 
   private val chainId =
     when (endpoint) {
@@ -44,7 +64,7 @@ internal class NativePortfolioRpc(
   private val batchGapMs = if (chainId == 8453L) BASE_BATCH_GAP_MS else 0L
   @Volatile private var lastBatchAtMs = 0L
 
-  override suspend fun call(method: String, params: JSONArray): Any {
+  override suspend fun call(method: String, params: JSONArray): Any = retryOnceIfRateLimited {
     val response =
       JSONObject(
         send(
@@ -64,6 +84,7 @@ internal class NativePortfolioRpc(
         method = method,
         status = it.optInt("code"),
       )
+      if (it.optInt("code") == RATE_LIMIT_CODE) throw RateLimited()
     }
     check(
       response.get("id") is Number &&
@@ -72,56 +93,59 @@ internal class NativePortfolioRpc(
         !response.has("error") &&
         !response.isNull("result")
     )
-    return response.get("result")
+    response.get("result")
   }
 
   override suspend fun calls(requests: List<Pair<String, JSONArray>>): List<Any> {
     require(requests.size <= 80)
-    return requests.chunked(batchSize).flatMap { chunk ->
-      if (batchGapMs > 0) {
-        val wait = if (lastBatchAtMs == 0L) 0L else lastBatchAtMs + batchGapMs - clockMs()
-        if (wait > 0) pause(wait)
-        lastBatchAtMs = clockMs()
-      }
-      val body =
-        JSONArray(
-          chunk.mapIndexed { i, (method, params) ->
-            JSONObject()
-              .put("jsonrpc", "2.0")
-              .put("id", i + 1)
-              .put("method", method)
-              .put("params", params)
-          }
-        )
-      val response = JSONArray(send(body.toString()))
-      check(response.length() == chunk.size)
-      val results = mutableMapOf<Int, Any>()
-      for (i in 0 until response.length()) {
-        val row = response.getJSONObject(i)
-        row.optJSONObject("error")?.let {
-          PortfolioDiagnostics.event(
-            PortfolioDiagnostics.Stage.RPC,
-            PortfolioDiagnostics.rpcReason(it),
-            chain = chainId,
-            method = "batch",
-            status = it.optInt("code"),
-          )
-        }
-        val rawId = row.get("id")
-        val id = rawId.toString().toIntOrNull()
-        check(
-          rawId is Number &&
-            row.optString("jsonrpc") == "2.0" &&
-            id != null &&
-            id in 1..chunk.size &&
-            !results.containsKey(id) &&
-            !row.has("error") &&
-            !row.isNull("result")
-        )
-        results[id] = row.get("result")
-      }
-      (1..chunk.size).map { checkNotNull(results[it]) }
+    return requests.chunked(batchSize).flatMap { chunk -> retryOnceIfRateLimited { batch(chunk) } }
+  }
+
+  private suspend fun batch(chunk: List<Pair<String, JSONArray>>): List<Any> {
+    if (batchGapMs > 0) {
+      val wait = if (lastBatchAtMs == 0L) 0L else lastBatchAtMs + batchGapMs - clockMs()
+      if (wait > 0) pause(wait)
+      lastBatchAtMs = clockMs()
     }
+    val body =
+      JSONArray(
+        chunk.mapIndexed { i, (method, params) ->
+          JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", i + 1)
+            .put("method", method)
+            .put("params", params)
+        }
+      )
+    val response = JSONArray(send(body.toString()))
+    check(response.length() == chunk.size)
+    val results = mutableMapOf<Int, Any>()
+    for (i in 0 until response.length()) {
+      val row = response.getJSONObject(i)
+      row.optJSONObject("error")?.let {
+        PortfolioDiagnostics.event(
+          PortfolioDiagnostics.Stage.RPC,
+          PortfolioDiagnostics.rpcReason(it),
+          chain = chainId,
+          method = "batch",
+          status = it.optInt("code"),
+        )
+        if (it.optInt("code") == RATE_LIMIT_CODE) throw RateLimited()
+      }
+      val rawId = row.get("id")
+      val id = rawId.toString().toIntOrNull()
+      check(
+        rawId is Number &&
+          row.optString("jsonrpc") == "2.0" &&
+          id != null &&
+          id in 1..chunk.size &&
+          !results.containsKey(id) &&
+          !row.has("error") &&
+          !row.isNull("result")
+      )
+      results[id] = row.get("result")
+    }
+    return (1..chunk.size).map { checkNotNull(results[it]) }
   }
 }
 
