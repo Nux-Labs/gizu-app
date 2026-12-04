@@ -66,8 +66,8 @@ discovery never broadcast transactions.
 
 ## Discovery and older backups
 
-Discovery checks Ethereum (1) and Robinhood (4663), cycles and legacy plus
-distribution-v1 derivation namespaces. Candidates include historical
+Discovery checks deposit cycles on Ethereum, Robinhood, Monad, Base, Arbitrum One and Avalanche.
+It checks the legacy and distribution-v1 derivation namespaces. Candidates include historical
 hold/invest/confidential roles and five distribution investment slots. Shared
 cycles use main-list Account 2 for private cash; their normal owned-portfolio reads
 do not add unused legacy private identities. The bounded recovery scanner still

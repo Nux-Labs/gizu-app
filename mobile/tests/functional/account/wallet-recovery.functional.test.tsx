@@ -1,3 +1,4 @@
+import { createWalletRecoveryService } from "@/services/wallet/recovery";
 import { act, fireEvent, render, screen, userEvent, waitFor } from "@testing-library/react-native";
 import { WalletRecoveryAction } from "@/features/account/WalletRecoveryAction";
 import type { WalletRecoveryService, WalletRecoveryStatus } from "@/domain/wallet/recovery";
@@ -242,4 +243,62 @@ test("Android shows the saved iOS Swap phase and can restore a later checkpoint"
   await userEvent.press(screen.getByRole("button", { name: "Restore saved wallet catalogue" }));
   expect(await screen.findByText("Swap at last sync · paused")).toBeVisible();
   expect(api.sync).not.toHaveBeenCalled();
+});
+
+test("iOS shows all six discovery networks after scanning and after reopening Account", async () => {
+  const assets = [
+    [
+      1,
+      "Ethereum",
+      ["ETH", "USDC", "WETH", "Vault shares", "USDT"],
+      "ETH, USDC, WETH, Vault shares, USDT",
+    ],
+    [4663, "Robinhood", ["USDG"], "USDG"],
+    [143, "Monad", ["MON"], "MON"],
+    [8453, "Base", ["USDC", "eip155:8453:0x" + "a".repeat(40)], "USDC, Vault shares"],
+    [42161, "Arbitrum One", ["USDC", "unrecognized asset description"], "USDC, Other asset"],
+    [43114, "Avalanche", ["AVAX"], "AVAX"],
+  ] as const;
+  const progress = {
+    ...initial,
+    phase: "ready",
+    scanTargetCycle: 2,
+    scannedThroughCycle: 2,
+    scannedCandidates: 144,
+    discoveredWallets: 6,
+    recoveryRequired: true,
+    findings: assets.map(([chainId, , tokens]) => ({
+      chainId,
+      cycle: 1,
+      role: "hold",
+      assets: tokens,
+    })),
+  };
+  const native = {
+    getWalletRecoveryStatus: jest
+      .fn()
+      .mockResolvedValueOnce({ ...initial, recoveryRequired: true })
+      .mockResolvedValue(progress),
+    discoverWallets: jest.fn().mockResolvedValue(progress),
+    syncWalletRecovery: jest.fn(),
+    restoreWalletRecovery: jest.fn(),
+    cancelWalletDiscovery: jest.fn(),
+  };
+  const service = createWalletRecoveryService(
+    () => native,
+    async () => ({ walletDiscovery: true }),
+  );
+  const account = <WalletRecoveryAction walletId="wallet" service={service} />;
+  const view = render(account);
+  await userEvent.press(await screen.findByRole("button", { name: "Scan for more wallets" }));
+  async function checkFindings() {
+    expect(await screen.findByText("144 wallets checked · 6 with funds")).toBeVisible();
+    for (const [, network, , labels] of assets)
+      expect(screen.getByText(network + " · Cycle 1 · Holding wallet · " + labels)).toBeVisible();
+  }
+  await checkFindings();
+  view.unmount();
+  render(account);
+  await checkFindings();
+  expect(native.discoverWallets).toHaveBeenCalledTimes(1);
 });

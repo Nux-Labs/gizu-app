@@ -1,3 +1,4 @@
+import { earnChainNames } from "@/domain/earn/vaults";
 import { TextInput, View } from "react-native";
 import { recoveryScanBound, type WalletRecoveryService } from "@/domain/wallet/recovery";
 import { Surface } from "@/components/molecules/Surface";
@@ -186,7 +187,7 @@ export function WalletRecoveryAction({
                     key={`${finding.chainId}:${finding.cycle}:${finding.role}:${finding.slot ?? "legacy"}`}
                     variant="caption"
                   >
-                    {finding.chainId === 1 ? "Ethereum" : "Robinhood"} · Cycle {finding.cycle} ·{" "}
+                    {earnChainNames[finding.chainId]} · Cycle {finding.cycle} ·{" "}
                     {finding.role === "hold"
                       ? "Holding wallet"
                       : finding.role === "confidential"
