@@ -98,6 +98,17 @@ internal object WalletRecoveryRuntime {
           { record -> WalletDiscoveryRegistry(context, record).count() },
           reconcileRestored = { reconcileRecoveredHistory(context, walletStore(context)) },
           historyFingerprint = { record -> historyFingerprint(context, record) },
+          iosSwapArchive = { record ->
+            IosSwapArchive(
+              AndroidWalletFile(
+                context,
+                "gizu-ios-swap-archive-${record.journalId}.enc",
+                16 * 1024 * 1024 + 64,
+              ),
+              checkNotNull(AndroidWalletKeys().existing()),
+              record,
+            )
+          },
           discoveryResolved = { record ->
             discoveredMetadataResolved(
               record,

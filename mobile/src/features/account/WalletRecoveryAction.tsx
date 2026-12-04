@@ -70,7 +70,7 @@ export function WalletRecoveryAction({
                 Recovery metadata synced · revision {row.revision}
               </Typography>
             )}
-            {row && v.capabilities.recovery && !row.synced && (
+            {row && v.capabilities.recovery && !row.catalogueReadOnly && !row.synced && (
               <Typography>Recovery metadata needs syncing.</Typography>
             )}
             {row?.catalogueReadOnly && (
@@ -83,6 +83,12 @@ export function WalletRecoveryAction({
                 {row.savedSwapPhase === "PROGRESS_UNAVAILABLE"
                   ? "Saved Swap found. Its last step is unavailable."
                   : `Swap at last sync · ${row.savedSwapPhase.toLowerCase().replace(/_/g, " ")}`}
+              </Typography>
+            )}
+            {row?.catalogueReadOnly && row.savedSwapPhase && v.capabilities.recovery && (
+              <Typography variant="micro">
+                Use the original iPhone to manage this Swap. Restore the catalogue again to see its
+                latest saved progress.
               </Typography>
             )}
             {row?.recoveryRequired && !row.catalogueReadOnly && (
@@ -104,12 +110,14 @@ export function WalletRecoveryAction({
                   disabled={disabled || !v.capabilities.recovery}
                   onPress={() => void v.restore()}
                 />
-                <Button
-                  label="Sync encrypted recovery"
-                  variant="secondary"
-                  disabled={disabled || !v.capabilities.recovery}
-                  onPress={() => void v.sync()}
-                />
+                {!row?.catalogueReadOnly && (
+                  <Button
+                    label="Sync encrypted recovery"
+                    variant="secondary"
+                    disabled={disabled || !v.capabilities.recovery}
+                    onPress={() => void v.sync()}
+                  />
+                )}
                 <HoldingDetails
                   label="Find missing wallets"
                   accessibilityLabel="Wallet discovery options"

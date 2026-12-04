@@ -223,3 +223,23 @@ test("an original iOS wallet can sync transfer activity independently of catalog
   expect(await screen.findByText(/Recovery metadata synced · revision 3/)).toBeVisible();
   expect(api.restore).not.toHaveBeenCalled();
 });
+
+test("Android shows the saved iOS Swap phase and can restore a later checkpoint", async () => {
+  const api = service();
+  const restored = {
+    ...initial,
+    catalogueReadOnly: true,
+    recoveryRequired: true,
+    savedSwapPhase: "FUNDING",
+  };
+  api.status.mockResolvedValue(restored);
+  api.restore.mockResolvedValue({ ...restored, savedSwapPhase: "PAUSED" });
+  render(<WalletRecoveryAction walletId="wallet" service={api} />);
+  expect(await screen.findByText("Swap at last sync · funding")).toBeVisible();
+  expect(screen.getByText(/Use the original iPhone to manage this Swap/)).toBeVisible();
+  expect(screen.queryByText("Recovery metadata needs syncing.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sync encrypted recovery" })).toBeNull();
+  await userEvent.press(screen.getByRole("button", { name: "Restore saved wallet catalogue" }));
+  expect(await screen.findByText("Swap at last sync · paused")).toBeVisible();
+  expect(api.sync).not.toHaveBeenCalled();
+});

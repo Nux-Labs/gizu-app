@@ -169,7 +169,18 @@ A missing or damaged referenced blob stops publication. A restored iPhone stages
 read-only. Android has a shared private withdrawal format. Its current importer cannot consume the
 iOS Earn flow and vault formats.
 
-The iOS writer omits retired testnet transfers. It includes the active Swap journal, purchased holdings and finished Swap summaries, and any outstanding funding reservations. Unknown generation-scoped journals still prevent publication. A restored iPhone shows the saved Swap phase in Account. Multi-wallet funding retains the full parent, child states and reservations under their original generation. Android can import the standalone v1 Swap and holdings records. Its importer rejects iOS v2 funding batches and outstanding reservations.
+The iOS writer omits retired testnet transfers. It includes the active Swap journal, purchased
+holdings and finished Swap summaries, and any outstanding funding reservations. Unknown
+generation-scoped journals still prevent publication. A restored iPhone shows the saved Swap phase
+in Account. Multi-wallet funding retains the full parent, child states and reservations under their
+original generation. Android can import the standalone v1 Swap and holdings records.
+
+After backup restore, Android can also retain an iOS v2 Swap batch, including its signed children,
+unstarted funding sources and outstanding reservations. Account shows the parent phase at the last
+catalogue sync. The restored wallet is read-only. Continue the Swap on the original iPhone and
+restore again on Android to see a newer batch revision. Android keeps this snapshot encrypted and
+does not publish over it, import its children into the execution journal, or release its
+reservations.
 
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an
