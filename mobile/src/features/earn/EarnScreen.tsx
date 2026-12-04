@@ -1,3 +1,4 @@
+import { RobinhoodDepositPreview } from "./RobinhoodDepositPreview";
 import { PrivateDepositReview, parseFunding, type FundedDeposit } from "./PrivateDepositReview";
 import { getStoredEarnSigner } from "@/services/wallet/nativeBridge";
 import { DepositJourneyScreen } from "./DepositJourneyScreen";
@@ -65,7 +66,7 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
   const vault = load.opportunity;
   if (target) return <DepositJourneyScreen vault={target} />;
   const profile = catalogEarnProfile(vault);
-  if (profile === "robinhood-usdg") return <DepositJourneyScreen profileId={profile} />;
+  if (profile === "robinhood-usdg") return <RobinhoodDepositEntry />;
   if (profile) return <CatalogEarnStart profile={profile} />;
   return (
     <Screen>
@@ -82,6 +83,16 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
         Deposits to this vault are not available in Gizu yet. No funds have moved.
       </Typography>
     </Screen>
+  );
+}
+
+function RobinhoodDepositEntry() {
+  const walletId = useFundingWallet().session.walletId ?? "";
+  const review = getStoredEarnSigner()?.reviewRobinhoodDeposit;
+  return review ? (
+    <RobinhoodDepositPreview key={walletId} walletId={walletId} review={review} />
+  ) : (
+    <DepositJourneyScreen profileId="robinhood-usdg" />
   );
 }
 
@@ -237,7 +248,7 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
   if (openFunded && currentDeposit) return <FundedDepositScreen deposit={currentDeposit} />;
   if (newDeposit)
     return newDeposit === "robinhood-usdg" ? (
-      <DepositJourneyScreen profileId={newDeposit} />
+      <RobinhoodDepositEntry />
     ) : (
       <CatalogEarnStart profile={newDeposit} />
     );
@@ -259,6 +270,13 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
             onPress={() => setNewDeposit("ethereum-usdc")}
           />
         )}
+      {!recovery && privateSigner?.reviewRobinhoodDeposit && (
+        <Button
+          label="Preview a Robinhood deposit from private USDC"
+          variant="secondary"
+          onPress={() => setNewDeposit("robinhood-usdg")}
+        />
+      )}
       {restoredPositions.map(({ profileId, position }) => (
         <Surface key={profileId}>
           <View className="gap-2 p-5">

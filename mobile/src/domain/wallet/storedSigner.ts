@@ -340,6 +340,7 @@ export interface StoredSignerContract {
     id: string,
     slot: number,
   ): Promise<unknown>;
+  reviewRobinhoodDeposit?(walletId: string, budget: string): Promise<unknown>;
   reviewPrivateEarnDeposit?(walletId: string, budget: string): Promise<unknown>;
   prepareEarnIntent?(walletId: string, profile: string): Promise<unknown>;
   getEarnIntent?(walletId: string): Promise<unknown>;

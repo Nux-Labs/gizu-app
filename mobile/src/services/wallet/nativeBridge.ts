@@ -627,6 +627,14 @@ export function getStoredEarnSigner() {
           },
         }
       : {}),
+    ...(native.reviewRobinhoodDeposit
+      ? {
+          async reviewRobinhoodDeposit(walletId: string, budget: string) {
+            await checked(native, "earnWallets");
+            return native.reviewRobinhoodDeposit!(walletId, budget);
+          },
+        }
+      : {}),
     reviewPrivateEarnDeposit:
       review &&
       (async (walletId: string, budget: string) => {

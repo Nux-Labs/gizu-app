@@ -79,7 +79,7 @@ extension WalletCeremony {
 
 @available(iOS 18.0, *)
 extension WalletCeremony {
-  func reviewPrivateEarnDeposit(walletId: String, budget: String) async throws -> [String: Any] {
+  func reviewPrivateEarnDeposit(walletId: String, budget: String, robinhood: Bool = false) async throws -> [String: Any] {
     try checkAuthorization()
     try require(try FundingAtoms.validate(budget) != "0")
     let wallet = try flowWallet(walletId)
@@ -87,8 +87,8 @@ extension WalletCeremony {
     guard wallet.id == wallet.journalId, !wallet.discoveryRecoveryRequired, !wallet.earnRecoveryRequired
     else { return ["status": "recovery"] }
     let cycles = try JSONSerialization.jsonObject(with: Data(wallet.earnCycles.utf8)) as? [[String: Any]]
-    guard let cycles, [0,1].contains(wallet.earnChain), !wallet.selectedVaultCycle,
-      !cycles.contains(where: { $0["cycleIndex"] as? Int == wallet.earnCycleIndex && $0["distribution"] != nil })
+    guard let cycles, robinhood || ([0,1].contains(wallet.earnChain) && !wallet.selectedVaultCycle &&
+      !cycles.contains(where: { $0["cycleIndex"] as? Int == wallet.earnCycleIndex && $0["distribution"] != nil }))
     else { return ["status": "cycleUnavailable"] }
 
     func checkActivity() throws {
@@ -105,14 +105,14 @@ extension WalletCeremony {
       let current = try flowWallet(walletId)
       defer { current.close() }
       try require(current.journalId == wallet.journalId && current.earnChain == wallet.earnChain &&
-        current.earnCycles == wallet.earnCycles && current.earnCycleIndex == wallet.earnCycleIndex &&
+        current.discoveryHighWater == wallet.discoveryHighWater && current.earnCycles == wallet.earnCycles && current.earnCycleIndex == wallet.earnCycleIndex &&
         !current.discoveryRecoveryRequired && !current.earnRecoveryRequired)
     }
     do { try checkActivity() } catch { return ["status": "pending"] }
     do { try checkPrivateRead(wallet) } catch {
       let screen = try await presentWalletUI()
       try await screen.confirm("Review private USDC funding",
-        "Allow Gizu to check your private balance and request estimates for your two Ethereum wallets. This only authorizes a balance read.")
+        robinhood ? "Allow Gizu to check your private USDC balance and request estimates for the proposed Robinhood investment wallets." : "Allow Gizu to check your private balance and request estimates for your two Ethereum wallets. This only authorizes a balance read.")
       _ = try await authorize(wallet.credential, walletId: walletId, purpose: "earn-private-review:v1")
       let current = try flowWallet(walletId)
       defer { current.close() }
@@ -124,6 +124,20 @@ extension WalletCeremony {
     let observed = (balance["timestampMs"] as? NSNumber)?.int64Value ?? 0
     guard !FundingAtoms.less(available, budget) else {
       return ["status":"insufficient","available":available,"expiresAtMs":observed + 60000]
+    }
+    if robinhood {
+      let greatest = max(wallet.discoveryHighWater, wallet.earnCycleIndex, cycles.compactMap { $0["cycleIndex"] as? Int }.max() ?? 0)
+      try require(greatest < 1_000_000)
+      let choice = try chooseBuyLegs(budgetAtoms: budget, random: randomBytes(32))
+      let weights = choice.weights.map { Int($0) }
+      let owners = try deriveEarnDistributionAddresses(entropy: wallet.entropy, chainId: 4663,
+        cycleIndex: UInt32(greatest + 1), count: UInt32(weights.count))
+      let result = try await ConfidentialBalance().reviewRobinhood(budget: budget, weights: weights,
+        owners: owners, account: deriveAccountAddresses(entropy: wallet.entropy)[2],
+        observed: observed, checkCurrent: checkCurrent)
+      try checkCurrent()
+      do { try checkActivity() } catch { return ["status": "pending"] }
+      return result
     }
     let pair = try deriveEarnCycleAddresses(entropy:wallet.entropy, chainId:1, cycleIndex:UInt32(wallet.earnCycleIndex))
     try require(pair.count == 2)

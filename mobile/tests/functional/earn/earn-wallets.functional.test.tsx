@@ -449,3 +449,59 @@ test("reopens a saved private payout before allowing the investment payout", asy
     await screen.findByText(/Hold payout: Confirmed. Investment payout: Awaiting settlement/),
   ).toBeVisible();
 });
+
+test("previews the Robinhood split and Android fee bounds without preparing a deposit", async () => {
+  const review = jest.fn().mockResolvedValue({
+    status: "ready",
+    expiresAtMs: Date.now() + 45000,
+    totalDeposit: "948001",
+    rows: ["247500", "742501"].map((input) => ({
+      input,
+      estimated: input,
+      bps: 0,
+      deposit: String(BigInt(input) - 21000n),
+      price: (10n ** 27n).toString(),
+      shares: input,
+      fee: "10000",
+      reserve: "11000",
+    })),
+  });
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    reviewRobinhoodDeposit: review,
+    reviewPrivateEarnDeposit: undefined,
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+  });
+  const { earn } = setup();
+  await open();
+  const user = userEvent.setup();
+  await user.press(
+    screen.getByRole("button", { name: "Preview a Robinhood deposit from private USDC" }),
+  );
+  await user.type(screen.getByLabelText("USDC deposit amount"), "0.990001");
+  const preview = screen.getByRole("button", { name: "Preview deposit" });
+  await user.press(preview);
+  expect(review).toHaveBeenCalledWith(walletId, "990001");
+  expect(await screen.findByText(/Estimated vault deposit: 0.948001 USDG/)).toBeVisible();
+  expect(screen.getByText(/Wallet 2: 0.742501 USDC/)).toBeVisible();
+  expect(
+    screen.getByText(
+      /minimum 0.716251 USDG. Vault gas cap 0.0125 USDG, withdrawal reserve 0.00825 USDG/,
+    ),
+  ).toBeVisible();
+  review.mockResolvedValueOnce({
+    status: "insufficient",
+    available: "50000",
+    expiresAtMs: Date.now() + 45000,
+  });
+  await user.press(preview);
+  expect(await screen.findByText(/Available private USDC: 0.05/)).toBeVisible();
+  review.mockResolvedValueOnce({ status: "expired" });
+  await user.press(preview);
+  expect(await screen.findByText(/This estimate expired/)).toBeVisible();
+  review.mockRejectedValueOnce(new Error("unavailable"));
+  await user.press(preview);
+  expect(await screen.findByText(/fresh Robinhood estimate is unavailable/)).toBeVisible();
+  expect(earn.prepare).not.toHaveBeenCalled();
+});

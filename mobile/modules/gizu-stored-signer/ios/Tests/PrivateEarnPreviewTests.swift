@@ -93,3 +93,52 @@ final class PrivateEarnFundingRecoveryTests: WalletTestCase {
     XCTAssertEqual(delivered.last,"investment signature")
   }
 }
+
+extension PrivateEarnPreviewTests {
+  @MainActor func testRobinhoodPreviewUsesAndroidAllocationRemainderAndMinimumReceipts() async throws {
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    let api = ConfidentialBalance { url, body in
+      var row = try XCTUnwrap(body)
+      row["kind"] = "preview"
+      row["quotedAtMs"] = now
+      row["expiresAtMs"] = now + 45000
+      row["readOnly"] = true
+      row["executionAvailable"] = false
+      if url.hasSuffix("/native/payout/preview") {
+        let first = row["leg"] as? String == "invest:0"
+        XCTAssertEqual(row["amountAtoms"] as? String, first ? "247500" : "742501")
+        XCTAssertEqual(row["recipient"] as? String, first ? "first" : "second")
+        row["assumption"] = "indicative-unfunded-confidential-route"
+        row["referenceHash"] = "0x" + String(repeating: "1", count: 64)
+        row["estimatedOutputAtoms"] = row["amountAtoms"]
+        row["minimumOutputAtoms"] = first ? "247499" : "742500"
+        row["feePolicy"] = ["version":"fixture", "route":"payoutRobinhood",
+          "totalBps":0, "appFees":[], "integratorFeeBps":0, "applicationFeeAtoms":"0"] as [String:Any]
+      } else {
+        XCTAssertTrue(url.hasSuffix("/robinhood/deposit-preview"))
+        let first = row["owner"] as? String == "first"
+        XCTAssertEqual(row["expectedUsdgAtoms"] as? String, first ? "247499" : "742500")
+        row["assumption"] = "hypothetical-USDG-funding-isolated-fork"
+        row["profileId"] = "robinhood-usdg"
+        row["chainId"] = 4663
+        row["token"] = SwapChain.robinhood.payoutToken
+        row["vault"] = EarnValues.robinhoodVault
+        row["policyVersion"] = "fixture"
+        row["depositAmount"] = first ? "226499" : "721500"
+        row["depositFeeBudget"] = "10000"
+        row["withdrawalReserve"] = "11000"
+        row["shareDecimals"] = 18
+        row["previewShares"] = row["depositAmount"]
+        row["maxSharePrice"] = "1000000000000000000000000000"
+      }
+      return row
+    }
+    let result = try await api.reviewRobinhood(budget:"990001", weights:[2500,7500],
+      owners:["first","second"], account:"source", observed:now, checkCurrent:{})
+    XCTAssertEqual(result["status"] as? String,"ready")
+    XCTAssertEqual(result["totalDeposit"] as? String,"947999")
+    let expired = try await api.reviewRobinhood(budget:"990001", weights:[2500,7500],
+      owners:["first","second"], account:"source", observed:now - 60000, checkCurrent:{})
+    XCTAssertEqual(expired["status"] as? String,"expired")
+  }
+}
