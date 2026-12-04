@@ -394,6 +394,10 @@ struct Data {
     funding_route_confirmed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     funding_source_reverted: bool,
+    /// Aurora returned the route deposit to its refund address. The signed source operation has
+    /// already executed, so it can move nothing further and its reservation may be released.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    funding_refunded: bool,
     /// Amount-only diagnostics for the last ambiguous funding credit:
     /// (baseline, available, quoted minimum, quoted maximum).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2449,7 +2453,11 @@ impl Engine {
                     self.m.paused = Some(format!("SALE_CREDIT_{}", text(&value, "status")?));
                 }
                 "REFUNDED" | "FAILED" => {
-                    self.m.paused = Some(format!("FUNDING_{}", text(&value, "status")?))
+                    let status = text(&value, "status")?;
+                    if status == "REFUNDED" && self.m.data.signed_operation.is_some() {
+                        self.m.data.funding_refunded = true;
+                    }
+                    self.m.paused = Some(format!("FUNDING_{status}"))
                 }
                 _ => self.wait(now, POLL_MS * 2),
             },
@@ -3828,6 +3836,7 @@ impl Engine {
             "sourceAtoms": d.funding_amount.to_string(),
             "sourceChainId": self.source_config().chain_id,
             "sourceReverted": d.funding_source_reverted,
+            "sourceRefunded": d.funding_refunded,
             "budgetAtoms": d.budget.to_string(),
             "originAsset": self.source_config().origin_asset,
             "privateAsset": PRIVATE_USDC_ASSET,
@@ -4349,7 +4358,11 @@ impl SwapOperation {
                 if e.m.step == Step::Done {
                     return;
                 }
-                if e.m.data.signed_operation.is_some() && !e.m.data.funding_source_reverted {
+                // A refunded route returned its deposit; nothing signed can still move funds.
+                if e.m.data.signed_operation.is_some()
+                    && !e.m.data.funding_source_reverted
+                    && !e.m.data.funding_refunded
+                {
                     e.m.paused = Some("FUNDING_PAUSED_SAVED_PROGRESS".into());
                     e.seed = None;
                     return;

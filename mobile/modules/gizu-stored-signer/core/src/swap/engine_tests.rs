@@ -2772,6 +2772,54 @@ fn a_refunded_confidential_sale_requires_recovery_without_payout_or_completion()
     assert_eq!(world.intents, 0);
 }
 
+fn funding_at_route_status() -> (Arc<SwapOperation>, World, u64, u64) {
+    let op = start_plan(funding_plan(143));
+    let (mut world, mut now) = (World::new(), T0);
+    world.defer_public_credit = true;
+    review(&op, &mut world, &mut now);
+    op.approve(now).unwrap();
+    let SwapStep::Request { id, .. } = drive_until(&op, &mut world, &mut now, |url| {
+        url.ends_with("/aurora/status")
+    }) else {
+        panic!("funding must reach its route status")
+    };
+    (op, world, now, id)
+}
+
+/// Mainnet 2026-12-04: Aurora refunded a Monad funding deposit. Cancelling kept the signed
+/// funding PAUSED, so every new Swap silently resumed it and its budget stayed reserved.
+#[test]
+fn a_refunded_funding_is_marked_durably_and_can_be_cancelled() {
+    let (op, world, now, id) = funding_at_route_status();
+    op.on_response(id, 200, json!({"status":"REFUNDED"}).to_string(), now)
+        .unwrap();
+    assert_eq!(status(&op)["pausedCode"], "FUNDING_REFUNDED");
+    assert_eq!(status(&op)["sourceRefunded"], true);
+    let state: Value = serde_json::from_str(&op.export_state().unwrap()).unwrap();
+    assert_eq!(state["data"]["fundingRefunded"], true);
+    // A retry clears the pause, but the refund stays recorded for reservations and cancel.
+    op.retry();
+    assert_eq!(status(&op)["sourceRefunded"], true);
+    op.cancel();
+    assert_eq!(status(&op)["phase"], "CANCELLED");
+    assert_eq!(world.user_ops, 1);
+}
+
+#[test]
+fn a_failed_or_pending_signed_funding_still_keeps_its_saved_progress_on_cancel() {
+    for route in [Some("FAILED"), None] {
+        let (op, _, now, id) = funding_at_route_status();
+        if let Some(route) = route {
+            op.on_response(id, 200, json!({"status": route}).to_string(), now)
+                .unwrap();
+        }
+        assert_eq!(status(&op)["sourceRefunded"], false);
+        op.cancel();
+        assert_eq!(status(&op)["pausedCode"], "FUNDING_PAUSED_SAVED_PROGRESS");
+        assert_ne!(status(&op)["phase"], "CANCELLED");
+    }
+}
+
 #[test]
 fn confidential_policy_requires_existing_holder_slots_and_no_payout_randomness() {
     for field in [

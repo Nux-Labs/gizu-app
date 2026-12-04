@@ -15,6 +15,7 @@ import io.gizu.storedwallet.fundingReservations
 import io.gizu.storedwallet.fundingSourceId
 import io.gizu.storedwallet.portfolio.NativeOwnedConfidentialPortfolio
 import io.gizu.storedwallet.portfolio.NativeOwnedPortfolio
+import io.gizu.storedwallet.refundedFundingSource
 import io.gizu.storedwallet.revertedFundingSource
 import java.math.BigInteger
 import java.security.SecureRandom
@@ -74,11 +75,7 @@ internal class SwapEngine(
     check(operation == null)
     saved.load()?.let { existing ->
       val previous = SwapOperation.restore(existing.getString("state"), gateway)
-      val phase = JSONObject(previous.publicStatus()).getString("phase")
-      val existingBatch =
-        existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
-      val pendingBatch = existingBatch?.pending == true
-      if ((phase != "CANCELLED" && phase != "COMPLETE") || pendingBatch) {
+      if (needsResume(existing, previous)) {
         fundingAddress = existing.getString("fundingAddress")
         batch = existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
         reservations = if (batch != null) fundingReservations(saved.context, record) else null
@@ -307,11 +304,7 @@ internal class SwapEngine(
     check(operation == null)
     saved.load()?.let { existing ->
       val previous = SwapOperation.restore(existing.getString("state"), gateway)
-      val phase = JSONObject(previous.publicStatus()).getString("phase")
-      val existingBatch =
-        existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
-      val pendingBatch = existingBatch?.pending == true
-      if ((phase != "CANCELLED" && phase != "COMPLETE") || pendingBatch) {
+      if (needsResume(existing, previous)) {
         fundingAddress = existing.getString("fundingAddress")
         batch = existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
         reservations = if (batch != null) fundingReservations(saved.context, record) else null
@@ -345,11 +338,7 @@ internal class SwapEngine(
     if (existing != null) {
       val previous = SwapOperation.restore(existing.getString("state"), gateway)
       try {
-        val phase = JSONObject(previous.publicStatus()).getString("phase")
-        val pending = existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
-        check(
-          (phase == "CANCELLED" || phase == "COMPLETE") && (pending == null || !pending.pending)
-        ) {
+        check(!needsResume(existing, previous)) {
           "An existing swap needs attention. Open Swap and resume it before selling holdings."
         }
         rememberPrevious(existing, previous)
@@ -1022,6 +1011,22 @@ internal class SwapEngine(
       }
     }
     diagnostic("persisted")
+  }
+
+  /**
+   * Whether the saved swap must be resumed before a new one may start. A cancelled batch whose
+   * funding Aurora refunded has nothing left to resume: its signed operation stays PAUSED, so
+   * without this exception every new Swap silently reran the refunded funding.
+   */
+  private fun needsResume(existing: JSONObject, previous: SwapOperation): Boolean {
+    val phase = JSONObject(previous.publicStatus()).getString("phase")
+    val existingBatch = existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
+    if (
+      existingBatch?.cancelled == true &&
+        refundedFundingSource(JSONObject(previous.exportState()), JSONObject(previous.publicStatus()))
+    )
+      return false
+    return (phase != "CANCELLED" && phase != "COMPLETE") || existingBatch?.pending == true
   }
 
   private fun rememberPrevious(existing: JSONObject, previous: SwapOperation) {
