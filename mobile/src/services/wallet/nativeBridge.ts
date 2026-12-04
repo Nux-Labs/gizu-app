@@ -627,6 +627,14 @@ export function getStoredEarnSigner() {
           },
         }
       : {}),
+    ...(native.getRobinhoodAllocation && native.saveRobinhoodAllocation
+      ? {
+          robinhoodAllocation: {
+            load: native.getRobinhoodAllocation.bind(native),
+            save: native.saveRobinhoodAllocation.bind(native),
+          },
+        }
+      : {}),
     ...(native.reviewRobinhoodDeposit
       ? {
           async reviewRobinhoodDeposit(walletId: string, budget: string) {

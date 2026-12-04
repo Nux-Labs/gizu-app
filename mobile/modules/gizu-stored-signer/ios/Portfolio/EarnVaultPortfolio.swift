@@ -7,8 +7,7 @@ internal enum EarnVaultPortfolio {
     else { throw WalletFailure.invalid }
     var rows = [[String: Any]]()
     let descriptorCycles = cycles.filter { $0["vaultRef"] != nil }
-    let restored = record.journalId != record.id
-    for chain in restored ? [1, 4663] : [1] {
+    for chain in [1, 4663] {
       let owners = try legacyOwners(record, chain: chain, cycles: cycles)
       guard !owners.isEmpty else { continue }
       let ethereum = chain == 1

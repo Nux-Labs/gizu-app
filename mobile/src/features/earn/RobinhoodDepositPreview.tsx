@@ -50,16 +50,53 @@ function describe(value: unknown) {
   }
 }
 
+function savedAllocationText(value: unknown) {
+  const row = value as { budget?: string; wallets?: { address: string; amount: string }[] };
+  if (!row.budget && !row.wallets) return "";
+  if (!row.budget || !row.wallets?.length) throw Error("Invalid saved allocation");
+  return [
+    `Saved allocation · ${formatUsdc(row.budget)} USDC`,
+    ...row.wallets.map((w, i) => `Wallet ${i + 1}: ${formatUsdc(w.amount)} USDC · ${w.address}`),
+  ].join("\n");
+}
+
 export function RobinhoodDepositPreview({
   walletId,
   review,
+  allocation,
 }: {
   walletId: string;
   review: Review;
+  allocation?: {
+    load(id: string): Promise<unknown>;
+    save(id: string, plan: string): Promise<unknown>;
+  };
 }) {
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [planId, setPlanId] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  useEffect(() => {
+    if (!allocation || !walletId) return;
+    let active = true;
+    void allocation
+      .load(walletId)
+      .then((value) => {
+        if (active) {
+          setSaved(savedAllocationText(value));
+          setLoadFailed(false);
+        }
+      })
+      .catch(() => {
+        if (active) setLoadFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [allocation, walletId, reload]);
   const generation = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(
@@ -72,6 +109,7 @@ export function RobinhoodDepositPreview({
   const budget = depositBudgetAtoms(amount);
   async function preview() {
     if (!budget || !walletId) return;
+    setPlanId("");
     const attempt = ++generation.current;
     clearTimeout(timer.current);
     setBusy(true);
@@ -87,9 +125,13 @@ export function RobinhoodDepositPreview({
           return;
         }
         timer.current = setTimeout(() => {
-          if (generation.current === attempt) setMessage(expired);
+          if (generation.current === attempt) {
+            setPlanId("");
+            setMessage(expired);
+          }
         }, delay);
       }
+      if (result.status === "ready" && typeof result.planId === "string") setPlanId(result.planId);
       setMessage(text);
     } catch {
       if (generation.current === attempt) setMessage(unavailable);
@@ -113,6 +155,7 @@ export function RobinhoodDepositPreview({
           clearTimeout(timer.current);
           setMessage("");
           setBusy(false);
+          setPlanId("");
           setAmount(value);
         }}
         editable={!busy}
@@ -126,6 +169,37 @@ export function RobinhoodDepositPreview({
         loading={busy}
         onPress={() => void preview()}
       />
+      {saved && <Typography selectable>{saved}</Typography>}
+      {loadFailed && (
+        <Button label="Retry saved allocation" onPress={() => setReload((n) => n + 1)} />
+      )}
+      {allocation && planId && saved === "" && (
+        <Button
+          label="Save wallet allocation"
+          disabled={busy}
+          onPress={async () => {
+            const attempt = ++generation.current;
+            setBusy(true);
+            try {
+              const result = await allocation.save(walletId, planId);
+              if (generation.current === attempt) {
+                setSaved(savedAllocationText(result));
+                setMessage("Allocation saved. Funding this plan is not yet available on iOS.");
+              }
+            } catch {
+              if (generation.current === attempt) {
+                setMessage("Check the saved allocation or request a fresh preview.");
+                setReload((n) => n + 1);
+              }
+            } finally {
+              if (generation.current === attempt) {
+                setPlanId("");
+                setBusy(false);
+              }
+            }
+          }}
+        />
+      )}
       {message && <Typography accessibilityLiveRegion="polite">{message}</Typography>}
     </Screen>
   );

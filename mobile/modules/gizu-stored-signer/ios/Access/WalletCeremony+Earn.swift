@@ -126,17 +126,23 @@ extension WalletCeremony {
       return ["status":"insufficient","available":available,"expiresAtMs":observed + 60000]
     }
     if robinhood {
+      let saved = try RobinhoodAllocation.saved(wallet)
       let greatest = max(wallet.discoveryHighWater, wallet.earnCycleIndex, cycles.compactMap { $0["cycleIndex"] as? Int }.max() ?? 0)
-      try require(greatest < 1_000_000)
-      let choice = try chooseBuyLegs(budgetAtoms: budget, random: randomBytes(32))
-      let weights = choice.weights.map { Int($0) }
+      let existing = saved.flatMap { $0.budget == budget ? $0 : nil }
+      let plan = try existing ?? RobinhoodAllocation(walletId: wallet.id, budget: budget,
+        cycle: greatest + 1, weights: chooseBuyLegs(budgetAtoms: budget, random: randomBytes(32)).weights.map(Int.init))
+      let weights = plan.weights
       let owners = try deriveEarnDistributionAddresses(entropy: wallet.entropy, chainId: 4663,
-        cycleIndex: UInt32(greatest + 1), count: UInt32(weights.count))
-      let result = try await ConfidentialBalance().reviewRobinhood(budget: budget, weights: weights,
+        cycleIndex: UInt32(plan.cycle), count: UInt32(weights.count))
+      var result = try await ConfidentialBalance().reviewRobinhood(budget: budget, weights: weights,
         owners: owners, account: deriveAccountAddresses(entropy: wallet.entropy)[2],
         observed: observed, checkCurrent: checkCurrent)
       try checkCurrent()
       do { try checkActivity() } catch { return ["status": "pending"] }
+      if saved == nil, result["status"] as? String == "ready", let expires = result["expiresAtMs"] as? Int64 {
+        Self.robinhoodReview = (plan, expires)
+        result["planId"] = plan.id
+      }
       return result
     }
     let pair = try deriveEarnCycleAddresses(entropy:wallet.entropy, chainId:1, cycleIndex:UInt32(wallet.earnCycleIndex))
@@ -184,5 +190,46 @@ extension WalletCeremony {
     defer { fresh.close() }
     try require(fresh.id==walletId && fresh.journalId==journal && fresh.earnChain==chain && fresh.earnCycleIndex==cycle)
     return result
+  }
+}
+
+
+/// A preview ticket contains only public allocation data. Spending needs a separate approval.
+@available(iOS 18.0, *)
+extension WalletCeremony {
+  private static var robinhoodReview: (plan: RobinhoodAllocation, expires: Int64)?
+
+  func savedRobinhoodAllocation(_ walletId: String) throws -> [String: Any] {
+    try checkAuthorization()
+    let wallet = try flowWallet(walletId)
+    defer { wallet.close() }
+    guard wallet.id == wallet.journalId else { return [:] }
+    return try RobinhoodAllocation.saved(wallet)?.summary(wallet) ?? [:]
+  }
+
+  func saveRobinhoodAllocation(_ walletId: String, planId: String) async throws -> [String: Any] {
+    try checkAuthorization()
+    let wallet = try flowWallet(walletId)
+    defer { wallet.close() }
+    try require(wallet.id == wallet.journalId && !wallet.earnRecoveryRequired && !wallet.discoveryRecoveryRequired)
+    if let saved = try RobinhoodAllocation.saved(wallet) {
+      try require(saved.id == planId)
+      return try saved.summary(wallet)
+    }
+    guard let (plan, expires) = Self.robinhoodReview, plan.walletId == walletId, plan.id == planId
+    else { throw WalletFailure.invalid }
+    func fresh() throws { try require(expires > Int64(Date().timeIntervalSince1970 * 1000)) }
+    try fresh()
+    let screen = try await presentWalletUI()
+    let splits = plan.weights.enumerated().map { "Wallet " + String($0.offset + 1) + ": " + String(format: "%.2f%%", Double($0.element) / 100) }.joined(separator: "\n")
+    try await screen.confirm("Save Robinhood allocation",
+      "Keep the proposed split of " + cashoutUSDC(plan.budget) + " USDC across " + String(plan.weights.count) +
+      " investment wallets on this iPhone. This saves an unfunded plan.\n" + splits)
+    _ = try await authorize(wallet.credential, walletId: walletId, purpose: "earn-allocation:" + planId)
+    try checkAuthorization()
+    try fresh()
+    try store.saveRobinhoodAllocation(wallet, plan: plan)
+    Self.robinhoodReview = nil
+    return try plan.summary(wallet)
   }
 }

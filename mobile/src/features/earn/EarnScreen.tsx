@@ -88,9 +88,15 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
 
 function RobinhoodDepositEntry() {
   const walletId = useFundingWallet().session.walletId ?? "";
-  const review = getStoredEarnSigner()?.reviewRobinhoodDeposit;
+  const signer = useMemo(() => getStoredEarnSigner(), []);
+  const review = signer?.reviewRobinhoodDeposit;
   return review ? (
-    <RobinhoodDepositPreview key={walletId} walletId={walletId} review={review} />
+    <RobinhoodDepositPreview
+      key={walletId}
+      walletId={walletId}
+      review={review}
+      allocation={signer?.robinhoodAllocation}
+    />
   ) : (
     <DepositJourneyScreen profileId="robinhood-usdg" />
   );

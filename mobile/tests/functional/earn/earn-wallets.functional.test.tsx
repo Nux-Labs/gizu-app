@@ -454,6 +454,7 @@ test("previews the Robinhood split and Android fee bounds without preparing a de
   const review = jest.fn().mockResolvedValue({
     status: "ready",
     expiresAtMs: Date.now() + 45000,
+    planId: "deposit_one",
     totalDeposit: "948001",
     rows: ["247500", "742501"].map((input) => ({
       input,
@@ -466,7 +467,18 @@ test("previews the Robinhood split and Android fee bounds without preparing a de
       reserve: "11000",
     })),
   });
+  const allocation = {
+    load: jest.fn().mockResolvedValue({}),
+    save: jest.fn().mockResolvedValue({
+      budget: "990001",
+      wallets: [
+        { address: "first", amount: "247500" },
+        { address: "second", amount: "742501" },
+      ],
+    }),
+  };
   jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    robinhoodAllocation: allocation,
     reviewRobinhoodDeposit: review,
     reviewPrivateEarnDeposit: undefined,
     getEarnIntent: jest.fn(),
@@ -490,6 +502,10 @@ test("previews the Robinhood split and Android fee bounds without preparing a de
       /minimum 0.716251 USDG. Vault gas cap 0.0125 USDG, withdrawal reserve 0.00825 USDG/,
     ),
   ).toBeVisible();
+  expect(allocation.save).not.toHaveBeenCalled();
+  await user.press(screen.getByRole("button", { name: "Save wallet allocation" }));
+  expect(allocation.save).toHaveBeenCalledWith(walletId, "deposit_one");
+  expect(await screen.findByText(/Saved allocation · 0.990001 USDC/)).toBeVisible();
   review.mockResolvedValueOnce({
     status: "insufficient",
     available: "50000",

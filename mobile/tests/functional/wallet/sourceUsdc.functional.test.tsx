@@ -232,7 +232,7 @@ test.each([
     expect(await screen.findByRole("button", { name: `View ${name} position` })).toBeVisible();
     expect(screen.getAllByText(`3 ${symbol} estimated value`)).toHaveLength(1);
     await userEvent.press(screen.getByRole("button", { name: `View ${name} position` }));
-    expect(await screen.findByText("Recovered position · read-only")).toBeVisible();
+    expect(await screen.findByText("Read-only vault position")).toBeVisible();
     expect(screen.getByRole("button", { name: "Withdraw" })).toBeDisabled();
     await openEarnLink();
     expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();

@@ -92,6 +92,37 @@ final class EarnVaultPortfolioTests: WalletTestCase {
     }
   }
 
+  func testOriginalRobinhoodAllocationReportsOnlyObservedShares() async throws {
+    let store = try storage(), owner = try record(verified: true)
+    defer { owner.close() }
+    try store.save(owner)
+    let plan = try RobinhoodAllocation(walletId:owner.id,budget:"990001",cycle:1,weights:[2500,7500])
+    try store.saveRobinhoodAllocation(owner,plan:plan)
+    let wallet = try store.load()
+    defer { wallet.close() }
+    let rpc = Observer(4663)
+    rpc.token = SwapChain.robinhood.payoutToken
+    rpc.assetDecimals = 6
+    func position() async throws -> [String:Any] {
+      let rows = try await EarnVaultPortfolio.positions(wallet, fundingRPC: { chain in
+        XCTAssertEqual(chain,4663)
+        return rpc
+      }, clock: { 123 })
+      return try XCTUnwrap(rows.first)
+    }
+    rpc.held = 0
+    let unfunded = try await position()
+    XCTAssertEqual(unfunded["shareAtoms"] as? String,"0")
+    XCTAssertEqual(unfunded["readOnly"] as? Bool,true)
+    rpc.held = 25
+    let funded = try await position()
+    XCTAssertEqual(funded["shareAtoms"] as? String,"50")
+    XCTAssertEqual(funded["underlyingAtoms"] as? String,"100")
+    rpc.fail = true
+    let unknown = try await position()
+    XCTAssertTrue(unknown["shareAtoms"] is NSNull)
+  }
+
   func testAndroidRobinhoodBackupAggregatesLegacyAndDistributedWalletsOnce() async throws {
     let url = try XCTUnwrap(Bundle.module.url(forResource: "android-robinhood-earn-backup",
       withExtension: "json", subdirectory: "Fixtures"))

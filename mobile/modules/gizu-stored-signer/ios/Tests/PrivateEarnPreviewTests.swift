@@ -142,3 +142,35 @@ extension PrivateEarnPreviewTests {
     XCTAssertEqual(expired["status"] as? String,"expired")
   }
 }
+
+extension PrivateEarnFundingRecoveryTests {
+  func testSavedRobinhoodAllocationKeepsOwnersAndBudgetAcrossReopenAndDuplicateSave() throws {
+    let storage = try storage(), wallet = try record(verified:true)
+    defer { wallet.close() }
+    try storage.save(wallet)
+    let plan = try RobinhoodAllocation(walletId:wallet.id,budget:"990001",cycle:1,weights:[2500,7500])
+    try storage.saveRobinhoodAllocation(wallet,plan:plan)
+    try storage.saveRobinhoodAllocation(wallet,plan:plan)
+    let reopened = try storage.load()
+    defer { reopened.close() }
+    let saved = try XCTUnwrap(RobinhoodAllocation.saved(reopened))
+    XCTAssertEqual(saved,plan)
+    let slots = try XCTUnwrap(saved.summary(reopened)["wallets"] as? [[String:String]])
+    XCTAssertEqual(slots.compactMap { $0["amount"] }, ["247500","742501"])
+    XCTAssertEqual(slots.compactMap { $0["address"] }, try deriveEarnDistributionAddresses(
+      entropy:wallet.entropy,chainId:4663,cycleIndex:1,count:2))
+    let other = try RobinhoodAllocation(walletId:wallet.id,budget:"1000000",cycle:2,weights:[10000])
+    XCTAssertThrowsError(try storage.saveRobinhoodAllocation(wallet,plan:other))
+    try storage.bindEarnChain(reopened,chain:1)
+    let legacy = try storage.load()
+    defer { legacy.close() }
+    XCTAssertEqual(try RobinhoodAllocation.saved(legacy),plan)
+    XCTAssertEqual(legacy.earnChain,1)
+    XCTAssertEqual(legacy.earnCycleIndex,0)
+    let restoredStorage = try self.storage()
+    try restoredStorage.restore(legacy)
+    let restored = try restoredStorage.load()
+    defer { restored.close() }
+    XCTAssertThrowsError(try restoredStorage.saveRobinhoodAllocation(restored,plan:plan))
+  }
+}
