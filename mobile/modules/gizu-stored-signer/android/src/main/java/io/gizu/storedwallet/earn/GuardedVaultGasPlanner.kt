@@ -92,3 +92,26 @@ internal fun guardedApprovalAmounts(
     allowance.signum() > 0 && zeroReset -> listOf(java.math.BigInteger.ZERO, required)
     else -> listOf(required)
   }
+
+/**
+ * One gas-based review margin for native deposits and withdrawals; execution retains the hard cap.
+ */
+internal fun guardedEoaGasFeeBudget(rate: java.math.BigInteger, units: Long): java.math.BigInteger {
+  val reviewedRate = (rate * 105.toBigInteger() + 99.toBigInteger()) / 100.toBigInteger()
+  return reviewedRate * units.toBigInteger()
+}
+
+/** Reviewed EOA fee allowance and the retained withdrawal reserve fund the same bootstrap. */
+internal fun guardedEoaDepositGasBudget(
+  rate: java.math.BigInteger,
+  approvalGas: Long,
+  vaultGas: Long,
+  minimumReserveWei: java.math.BigInteger,
+): Pair<java.math.BigInteger, java.math.BigInteger> {
+  val units = vaultGas + 2L * approvalGas
+  // Headroom is approved once, during review. Execution still quotes its current 2x base
+  // rate and must fit this hard budget; it does not apply this margin a second time.
+  val maximumFee = guardedEoaGasFeeBudget(rate, units)
+  val reserve = (rate * (units + 100000L).toBigInteger()).max(minimumReserveWei)
+  return maximumFee to reserve
+}

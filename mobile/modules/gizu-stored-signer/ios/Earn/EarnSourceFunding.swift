@@ -169,7 +169,8 @@ extension EarnSourceBinding {
     var op = try EarnFlowHost.object(record.unsigned)
     let stub = try signer()
     defer { stub.invalidate() }
-    _ = try stub.prepare(revision:rev,userOperation:record.unsigned,current:initial,quote:q,authorization:auth)
+    let preparation = try await rpc.preparationState(initial:initial,owner:owner,recipient:recipient)
+    _ = try stub.prepare(revision:rev,userOperation:record.unsigned,current:preparation,quote:q,authorization:auth)
     if let a = auth {
       op["eip7702Auth"] = ["chainId":"0x"+String(a.chainId,radix:16),"nonce":"0x"+String(a.nonce,radix:16),
         "address":a.address,"r":a.r,"s":a.s,"yParity":String(format:"0x%02x",a.yParity)]

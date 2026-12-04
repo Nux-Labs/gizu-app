@@ -649,6 +649,9 @@ internal class EarnDepositCoordinator(
             "previewUnavailable"
           failure is RpcFailure && failure.code == RpcFailureCode.INSUFFICIENT_FUNDS ->
             "insufficientFunds"
+          failure is EarnGatewayFailure &&
+            failure.code in setOf("GAS_APPROVAL_UNSTABLE", "GAS_ESTIMATE_REJECTED") ->
+            "sponsorshipUnavailable"
           failure is EarnRpcRejection && failure.method == "pm_getPaymasterData" ->
             "sponsorshipUnavailable"
           failure is RpcFailure &&

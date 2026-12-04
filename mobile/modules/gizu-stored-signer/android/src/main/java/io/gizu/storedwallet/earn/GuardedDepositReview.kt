@@ -197,13 +197,13 @@ internal suspend fun prepareGuardedDepositReview(
             val rate =
               depositAtoms(state.baseFeeWei) * 2.toBigInteger() +
                 quantity(policy.runtimeRpc.text("eth_maxPriorityFeePerGas"))
-            val cost =
-              rate * (policy.vaultGasCeiling + 2L * policy.approvalGasCeiling).toBigInteger()
-            val reserve =
-              (rate *
-                  (policy.vaultGasCeiling + 2L * policy.approvalGasCeiling + 100000L)
-                    .toBigInteger())
-                .max(depositAtoms(policy.minimumWithdrawalReserveAtoms))
+            val (cost, reserve) =
+              guardedEoaDepositGasBudget(
+                rate,
+                policy.approvalGasCeiling,
+                policy.vaultGasCeiling,
+                depositAtoms(policy.minimumWithdrawalReserveAtoms),
+              )
             check(
               cost.signum() > 0 &&
                 (if (reserveConfig != null) gasMinimums[slot]

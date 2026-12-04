@@ -68,7 +68,10 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
           val status = operation.use { JSONObject(it.publicStatus()) }
           val complete = status.getString("phase") == "COMPLETE"
           val reverted = revertedFundingSource(state, status)
-          if ((complete || reverted) && p.optInt("sourceChainId", 143) == 43114) {
+          // A refunded route already executed its signed source operation; the deposit went back
+          // to the source wallet, whose live balance any new plan reads.
+          val refunded = refundedFundingSource(state, status)
+          if ((complete || reverted || refunded) && p.optInt("sourceChainId", 143) == 43114) {
             val index = p.getInt("sourceIndex")
             val owner = publicAccountAddress(record, index)
             check(state.getString("source").equals(owner, true))
@@ -82,7 +85,7 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
               43114,
             )
           }
-          if (complete || reverted)
+          if (complete || reverted || refunded)
             ledger.complete(state.getString("id")) {
               io.gizu.storedwallet.swap
                 .MainnetPortfolio(context)
@@ -92,7 +95,7 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
                   state.getString("source"),
                 )
             }
-          if (!complete && !reverted) {
+          if (!complete && !reverted && !refunded) {
             val index = p.optInt("sourceIndex", 1)
             val owner = publicAccountAddress(record, index)
             check(state.getString("source").equals(owner, true))
@@ -128,4 +131,17 @@ internal fun revertedFundingSource(state: JSONObject, status: JSONObject): Boole
     data.opt("fundingSourceReverted") == true &&
     !data.isNull("signedOperation") &&
     status.opt("sourceReverted") == true
+}
+
+/**
+ * Aurora refunded the route deposit of an executed signed funding operation. Like a reverted
+ * source, both facts must originate from a restored native operation.
+ */
+internal fun refundedFundingSource(state: JSONObject, status: JSONObject): Boolean {
+  val plan = state.getJSONObject("plan")
+  val data = state.getJSONObject("data")
+  return plan.optString("kind") in setOf("confidentialFunding", "confidentialSwap") &&
+    data.opt("fundingRefunded") == true &&
+    !data.isNull("signedOperation") &&
+    status.opt("sourceRefunded") == true
 }
