@@ -107,6 +107,7 @@ public final class GizuStoredSignerModule: Module {
       var status = state.status(
         recoveryRequired: record.earnRecoveryRequired, running: discoveryWalletId == walletId,
         catalogueRevision: record.catalogueRevision)
+      status["savedSwapPhase"] = try storage.recoveredSwapPhase(record)
       if WalletCatalogueWriter.eligible(record) {
         status["canSyncCatalogue"] = true
         let writer = WalletCatalogueWriter(store: storage, wallet: record, remote: WalletCatalogueRemote())

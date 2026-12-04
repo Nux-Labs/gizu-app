@@ -39,6 +39,29 @@ internal final class StoredSwapFile {
     return root
   }
 
+  /// Read only the public phase. Never install a journal or advance an operation during recovery.
+  static func cataloguePhase(_ root: [String: Any], walletId: String, generation: String) throws -> String {
+    guard root["walletId"] as? String == walletId, let state = root["state"] as? String,
+      let id = root["operationId"] as? String, state.utf8.count <= WalletLimits.swapStateBytes
+    else { throw WalletFailure.invalid }
+    let op = try SwapOperation.restore(state: state, gateway: "https://api.gizu.io")
+    if root["version"] as? Int == 2 {
+      guard let value = root["batch"] else { throw WalletFailure.invalid }
+      let batch = try JSONDecoder().decode(SwapFundingBatch.self, from: JSONSerialization.data(withJSONObject: value))
+      try batch.validate(walletId: walletId, generation: generation)
+      try require(batch.operationId == id && (batch.downstreamState == state || batch.sources.contains { $0.state == state }))
+      if let terminal = batch.terminal { return terminal }
+      if batch.paused { return "PAUSED" }
+      if batch.downstreamState == nil { return "FUNDING" }
+    } else {
+      try require(root["version"] as? Int == 1)
+      if root["fundingBatch"] is [String: Any] { return "FUNDING_BATCH_SAVED" }
+      try require(op.operationId() == id)
+    }
+    guard let phase = try swapObject(op.publicStatus())["phase"] as? String else { throw WalletFailure.invalid }
+    return phase
+  }
+
   func saveBatch(_ batch: SwapFundingBatch, state: String, fundingAddress: String) throws {
     try batch.validate(walletId: walletId, generation: generation)
     try require(state.utf8.count <= WalletLimits.swapStateBytes)

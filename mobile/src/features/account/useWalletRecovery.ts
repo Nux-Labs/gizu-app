@@ -12,7 +12,7 @@ const recoveryCopy: Record<string, string> = {
   catalogueChanged:
     "The saved catalogue changed on another device. Sync stopped to preserve that copy.",
   incompatibleHistory:
-    "This wallet contains activity outside ordinary transfer recovery. iOS cannot upload a complete catalogue for it yet.",
+    "This wallet contains activity that iOS cannot yet include in a complete catalogue.",
   conflict: "Recovery metadata changed. Restore the saved wallet catalogue before syncing again.",
   rollback:
     "An older recovery revision was returned. Recovery is paused; keep your verified backup.",

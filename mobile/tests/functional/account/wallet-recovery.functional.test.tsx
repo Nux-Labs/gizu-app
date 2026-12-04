@@ -199,11 +199,13 @@ test("read-only iOS recovery keeps the wallet locked without offering retired pa
     ...initial,
     recoveryRequired: true,
     catalogueReadOnly: true,
+    savedSwapPhase: "FUNDING",
   });
   render(<WalletRecoveryAction walletId="restored" service={api} />);
   await screen.findByText(/This wallet was restored read-only/);
   expect(screen.queryByRole("button", { name: "Pending payments" })).toBeNull();
   expect(screen.getByText(/This wallet was restored read-only/)).toBeVisible();
+  expect(screen.getByText("Swap at last sync · funding")).toBeVisible();
   expect(api.reviewPayments).not.toHaveBeenCalled();
   expect(api.sync).not.toHaveBeenCalled();
   expect(api.cancel).not.toHaveBeenCalled();
@@ -215,7 +217,7 @@ test("an original iOS wallet can sync transfer activity independently of catalog
   api.status.mockResolvedValue({ ...initial, canSyncCatalogue: true });
   render(<WalletRecoveryAction walletId="original" service={api} />);
   await userEvent.press(
-    await screen.findByRole("button", { name: "Sync encrypted wallet allocations" }),
+    await screen.findByRole("button", { name: "Sync encrypted wallet activity" }),
   );
   expect(api.sync).toHaveBeenCalledWith("original");
   expect(await screen.findByText(/Recovery metadata synced · revision 3/)).toBeVisible();

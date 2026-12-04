@@ -141,8 +141,8 @@ retain their existing recovery checks. An iOS catalogue restore stays read-only.
 
 ### Sync from an original iOS wallet
 
-**Account → Wallet recovery → Sync encrypted wallet allocations** publishes
-wallet allocation metadata after passkey confirmation.
+**Account → Wallet recovery → Sync encrypted wallet activity** publishes
+wallet allocations and the Swap progress saved on this device at the time of passkey-confirmed sync. Sync again after the Swap advances to refresh the saved copy.
 
 The writer accepts verified original wallets and checks the exact last
 acknowledged encrypted root before publishing. Backup-only and read-only
@@ -150,10 +150,7 @@ restores cannot publish. A concurrent change or missing committed root stops
 the upload. An interrupted root write is retried using the same encrypted
 manifest. Page allocation and cleanup are recorded locally under the device key.
 
-The iOS writer omits retired testnet transfers. If the
-wallet contains Swap, holdings, Earn vault, private withdrawal, discovery or
-funding-reservation journals, it refuses the upload before publishing an
-incomplete recovery history.
+The iOS writer omits retired testnet transfers. It includes the active Swap journal, purchased holdings and finished Swap summaries, and any outstanding funding reservations. Unknown generation-scoped journals still prevent publication. A restored iPhone shows the saved Swap phase in Account. Multi-wallet funding retains the full parent, child states and reservations under their original generation. Android can import the standalone v1 Swap and holdings records. Its importer rejects iOS v2 funding batches and outstanding reservations.
 
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an

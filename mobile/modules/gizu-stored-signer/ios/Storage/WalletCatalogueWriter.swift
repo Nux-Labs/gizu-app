@@ -46,11 +46,28 @@ import Foundation
     let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     let generation = wallet.journalId
     let active = "operations-\(generation).enc"
-    // New generation-scoped journal formats must gain an exporter before publication.
-    if names.contains(where: { $0.hasSuffix("-\(generation).enc") && $0 != active && $0 != file }) {
-      throw WalletCatalogueRemote.Failure.incompatibleHistory
+    let swap = StoredSwapFile(store: store, record: wallet)
+    var history: [[String: Any]] = []
+    for name in names.sorted() where name.hasSuffix("-\(generation).enc") && name != active && name != file {
+      let domain = String(name.dropLast("-\(generation).enc".count))
+      let payload: [String: Any]
+      switch domain {
+      case "gizu-swap":
+        guard let saved = try swap.load() else { throw WalletFailure.invalid }
+        _ = try StoredSwapFile.cataloguePhase(saved, walletId: wallet.id, generation: generation)
+        payload = saved
+      case "gizu-holdings":
+        payload = try swap.portfolio.catalogueData()
+      case "gizu-funding-reservations":
+        guard let saved = try FundingReservations(store: store, record: wallet).catalogueData() else { continue }
+        payload = saved
+      default:
+        throw WalletCatalogueRemote.Failure.incompatibleHistory
+      }
+      history.append(["domain": domain, "generation": generation, "name": name,
+        "data": String(decoding: try Self.json(payload), as: UTF8.self)])
     }
-    return ["version": 1, "history": [[String: Any]](), "scanned": -1, "target": -1, "count": 0,
+    return ["version": 1, "history": history, "scanned": -1, "target": -1, "count": 0,
       "metadata": ["roleRegistry": wallet.roleRegistry, "earnChain": wallet.earnChain,
         "earnCycleIndex": wallet.earnCycleIndex, "earnCycles": wallet.earnCycles,
         "discoveryHighWater": -1, "discoveryRecoveryRequired": false] as [String: Any]]
@@ -170,8 +187,8 @@ extension WalletCeremony {
     defer { wallet.close() }
     try require(wallet.id == walletId && WalletCatalogueWriter.eligible(wallet))
     let screen = try await presentWalletUI()
-    try await screen.confirm("Sync encrypted wallet allocations",
-      "Save wallet allocations to your encrypted catalogue. Keep your exported backup and original passkey.",
+    try await screen.confirm("Sync encrypted wallet activity",
+      "Save wallet allocations and saved Swap progress to your encrypted catalogue. Keep your exported backup and original passkey.",
       action: "Authorize sync")
     _ = try await authorize(wallet.credential, walletId: walletId, purpose: "wallet-catalogue-sync:v1")
     try checkAuthorization()

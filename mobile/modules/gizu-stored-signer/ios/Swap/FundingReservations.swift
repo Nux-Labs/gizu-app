@@ -52,6 +52,16 @@ internal final class FundingReservations {
     }
     return root
   }
+  func catalogueData() throws -> [String: Any]? {
+    Self.lock.lock()
+    defer { Self.lock.unlock() }
+    let root = try load()
+    guard !root.entries.isEmpty else { return nil }
+    guard let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(root)) as? [String: Any]
+    else { throw WalletFailure.invalid }
+    return payload
+  }
+
   private func save(_ root: Contents) throws {
     guard let key = try store.keys.existing() else { throw WalletFailure.unavailable }
     var bytes = try JSONEncoder().encode(root)

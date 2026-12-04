@@ -46,6 +46,27 @@ final class SwapFundingBatchTests: WalletTestCase {
     return (store, wallet, saved, parent)
   }
 
+  @MainActor func testCatalogueRetainsSignedBatchAndReservationsAcrossRestore() async throws {
+    let (store, wallet, _, parent) = try avalancheParent("signed", extraSource: true)
+    let remote = CatalogueServer()
+    let writer = WalletCatalogueWriter(store: store, wallet: wallet, remote: remote)
+    let revision = try await writer.sync {}
+    let crypto = try WalletCatalogue(entropy: wallet.entropy)
+    let archive = try await crypto.read(minimumRevision: revision) { id, _ in try XCTUnwrap(remote.objects[id]) }
+    let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: archive.snapshot)
+    let swap = try XCTUnwrap(snapshot.history.first { $0.domain == "gizu-swap" })
+    let payload = try swapObject(swap.data)
+    XCTAssertEqual(payload["state"] as? String, parent.sources[0].state)
+    let batch = try XCTUnwrap(payload["batch"] as? [String: Any])
+    XCTAssertEqual((batch["sources"] as? [Any])?.count, 2)
+    let ledger = try XCTUnwrap(snapshot.history.first { $0.domain == "gizu-funding-reservations" })
+    XCTAssertEqual((try swapObject(ledger.data)["entries"] as? [Any])?.count, 2)
+    let restored = try storage()
+    try restored.restore(wallet, catalogue: archive)
+    XCTAssertEqual(try restored.recoveredSwapPhase(restored.load()), "FUNDING")
+    XCTAssertThrowsError(try restored.requireReconciledCatalogue())
+  }
+
   func testAvalanchePendingPermitRootAndBaselineStayStickyAfterRestartAndCancel() throws {
     let (store, wallet, saved, parent) = try avalancheParent("signed")
     defer { wallet.close() }

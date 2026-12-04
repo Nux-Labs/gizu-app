@@ -26,6 +26,7 @@ internal struct WalletCatalogue {
     }
 
     struct HistoryRow: Decodable {
+      let generation: String?
       let domain: String
       let data: String
       let snapshotRevision: Int

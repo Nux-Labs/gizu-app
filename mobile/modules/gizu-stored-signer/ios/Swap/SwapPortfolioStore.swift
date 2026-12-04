@@ -81,6 +81,23 @@ internal final class SwapPortfolioStore {
     }
     return root
   }
+  func catalogueData() throws -> [String: Any] {
+    let root = try load()
+    let assets: [[String: Any]] = (root.assets ?? []).map {
+      ["chainId": $0.chainId, "token": $0.token, "source": "swap", "firstSeenAt": 0]
+    }
+    let history = root.history.mapValues { summary in
+      var row = summary.publicValue
+      row["targetSymbol"] = row.removeValue(forKey: "symbol")
+      row.removeValue(forKey: "receivedAtoms")
+      if summary.completionTarget != "confidential" {
+        row["receivedTargetAtoms"] = summary.receivedAtoms
+      }
+      return row
+    }
+    return ["version": 2, "walletId": walletId, "assets": assets, "history": history]
+  }
+
   private func save(_ root: Contents) throws {
     var clear = try JSONEncoder().encode(root)
     defer { clear.wipe() }

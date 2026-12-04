@@ -3,7 +3,7 @@ import XCTest
 
 @testable import GizuStoredSignerNative
 
-private final class CatalogueServer: CatalogueObjects {
+final class CatalogueServer: CatalogueObjects {
   var objects: [String: WalletCatalogue.Object] = [:]
   var loseAck: String?
   var failPut: String?
@@ -46,6 +46,42 @@ private final class TransferRPCFixture: StoredTransferRPC {
 }
 
 final class WalletCatalogueWriterTests: WalletTestCase {
+  @MainActor func testSwapSyncRestoresLastSavedStepOnAnotherInstallation() async throws {
+    let store = try storage()
+    let wallet = try record(verified: true)
+    try store.create(wallet)
+    let saved = StoredSwapFile(store: store, record: wallet)
+    let target = "0x12f190a9f9d7d37a250758b26824b97ce941bf54"
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: "https://api.gizu.io")
+    try engine.start(record: wallet, target: target, amountAtoms: "15000000")
+    let savedState = try XCTUnwrap(try saved.load()?["state"] as? String)
+    let summary = #"{"operationId":"prior","phase":"COMPLETE","direction":"buy","targetSymbol":"TEST","receivedTargetAtoms":"125"}"#
+    try saved.portfolio.remember(state: savedState, status: summary)
+    let latest = try store.load()
+    let server = CatalogueServer()
+    let writer = WalletCatalogueWriter(store: store, wallet: latest, remote: server)
+    let revision = try await writer.sync {}
+    let duplicate = try await writer.sync {}
+    XCTAssertEqual(duplicate, revision)
+    let crypto = try WalletCatalogue(entropy: wallet.entropy)
+    let archive = try await crypto.read(minimumRevision: revision) { id, _ in try XCTUnwrap(server.objects[id]) }
+    let snapshot = try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: archive.snapshot)
+    let swap = try XCTUnwrap(snapshot.history.first { $0.domain == "gizu-swap" })
+    XCTAssertEqual(try swapObject(swap.data)["state"] as? String, try saved.load()?["state"] as? String)
+    let holdings = try XCTUnwrap(snapshot.history.first { $0.domain == "gizu-holdings" })
+    let assets = try XCTUnwrap(try swapObject(holdings.data)["assets"] as? [[String: Any]])
+    XCTAssertEqual(assets.first?["source"] as? String, "swap")
+    let history = try XCTUnwrap(try swapObject(holdings.data)["history"] as? [String: [String: Any]])
+    XCTAssertEqual(history["prior"]?["targetSymbol"] as? String, "TEST")
+    XCTAssertEqual(history["prior"]?["receivedTargetAtoms"] as? String, "125")
+    let restored = try storage()
+    try restored.restore(wallet, catalogue: archive)
+    let record = try restored.load()
+    XCTAssertEqual(try restored.recoveredSwapPhase(record), try engine.view()["phase"] as? String)
+    XCTAssertThrowsError(try restored.requireReconciledCatalogue())
+    XCTAssertNil(try StoredSwapFile(store: restored, record: record).load())
+  }
+
   @MainActor func testStockDiscoveryCacheNeverBlocksTransferCatalogueSync() async throws {
     let store = try storage()
     let wallet = try record(verified: true)
@@ -148,7 +184,7 @@ final class WalletCatalogueWriterTests: WalletTestCase {
       XCTFail("Overwrote concurrent update")
     } catch WalletCatalogueRemote.Failure.conflict {}
     XCTAssertEqual(calls, remote.putCount)
-    try store.files.write("gizu-funding-reservations-\(wallet.journalId).enc", bytes: Data([1]))
+    try store.files.write("gizu-unsupported-\(wallet.journalId).enc", bytes: Data([1]))
     do {
       _ = try await writer.sync {}
       XCTFail("Published without reservations")

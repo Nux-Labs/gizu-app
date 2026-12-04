@@ -59,7 +59,7 @@ export function WalletRecoveryAction({
                   </Typography>
                 )}
                 <Button
-                  label="Sync encrypted wallet allocations"
+                  label="Sync encrypted wallet activity"
                   disabled={disabled}
                   onPress={() => void v.sync()}
                 />
@@ -76,6 +76,13 @@ export function WalletRecoveryAction({
             {row?.catalogueReadOnly && (
               <Typography>
                 This wallet was restored read-only. Spending is unavailable on this device.
+              </Typography>
+            )}
+            {row?.catalogueReadOnly && row.savedSwapPhase && (
+              <Typography>
+                {row.savedSwapPhase === "PROGRESS_UNAVAILABLE"
+                  ? "Saved Swap found. Its last step is unavailable."
+                  : `Swap at last sync · ${row.savedSwapPhase.toLowerCase().replace(/_/g, " ")}`}
               </Typography>
             )}
             {row?.recoveryRequired && !row.catalogueReadOnly && (

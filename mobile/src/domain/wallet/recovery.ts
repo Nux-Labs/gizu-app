@@ -15,6 +15,7 @@ export type WalletRecoveryStatus = {
   scannedCandidates?: number;
   canSyncCatalogue?: boolean;
   catalogueReadOnly?: boolean;
+  savedSwapPhase?: string;
   findings?: WalletDiscoveryFinding[];
   scanTargetCycle: number;
   discoveredWallets: number;
@@ -114,6 +115,11 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
     revision,
     synced: row.synced,
     ...(row.catalogueReadOnly === true ? { catalogueReadOnly: true } : {}),
+    ...(row.catalogueReadOnly === true &&
+    typeof row.savedSwapPhase === "string" &&
+    /^[A-Z][A-Z0-9_]{0,63}$/.test(row.savedSwapPhase)
+      ? { savedSwapPhase: row.savedSwapPhase }
+      : {}),
     scannedThroughCycle,
     ...(row.scannedCandidates !== undefined
       ? { scannedCandidates: integer("scannedCandidates", 0, 16_000_016) }
