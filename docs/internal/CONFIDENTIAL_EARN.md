@@ -279,6 +279,14 @@ A finalized USDC transfer moves the return to **Waiting for private credit**.
 baseline, deposit address and transaction hash. The completion screen shows
 the verified USDC credit and the ETH left in the investment wallet after the transfer.
 
+Once that credit settles, **Review remaining ETH return** quotes the ETH balance
+less the fixed fee for 21,000 gas and shows the minimum private USDC credit.
+If the balance cannot cover gas, Earn shows the balance and fee before any
+approval. Otherwise a separate passkey approval saves the signed ETH transfer in
+the same encrypted redemption record. Retry uses the saved transaction. The ETH
+return shows its own private credit after the finalized transfer and authenticated
+settlement checks succeed.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
 payouts, general Ethereum liquidity operations, Robinhood sponsored execution and the Android

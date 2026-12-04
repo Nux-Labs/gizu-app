@@ -10,7 +10,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
-  private func request(_ endpoint: String, _ body: [String: Any]?, headers: [String:String] = [:], timeout: TimeInterval = 12) async throws -> [String: Any] {
+  private func request(_ endpoint: String, _ body: [String: Any]?, headers: [String:String] = [:], timeout: TimeInterval = 12, allowBelowGas: Bool = false) async throws -> [String: Any] {
     if let transport { return try await transport(endpoint,body) }
     var request=URLRequest(url:URL(string:endpoint)!)
     request.httpMethod = body == nil ? "GET" : "POST"
@@ -23,10 +23,12 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     let session=URLSession(configuration:config,delegate:self,delegateQueue:nil)
     defer { session.invalidateAndCancel() }
     let (stream,response)=try await session.bytes(for:request)
-    try require((response as? HTTPURLResponse)?.statusCode==200)
+    let status = (response as? HTTPURLResponse)?.statusCode
+    try require(status == 200 || (allowBelowGas && status == 422))
     var bytes=Data()
     for try await byte in stream { try require(bytes.count<1_048_576); bytes.append(byte) }
     guard let result=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw WalletFailure.invalid }
+    if status == 422 { try require(result["code"] as? String == "ETH_RETURN_BELOW_GAS") }
     return result
   }
   func sourceQuote(_ requestBody: [String:Any], preview: Bool = false) async throws -> [String:Any] {
@@ -107,7 +109,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     try await request("https://api.gizu.io/v1/earn/native/fusion/" + endpoint.rawValue, body)
   }
   func ethereumReturnPlan(_ body: [String:Any]) async throws -> [String:Any] {
-    try await request("https://api.gizu.io/v1/earn/ethereum/return-plan",body,timeout:45)
+    try await request("https://api.gizu.io/v1/earn/ethereum/return-plan",body,timeout:45,allowBelowGas:body["returnAsset"] as? String == "native")
   }
   func ethereumReturnBinding(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/quote-binding",body)

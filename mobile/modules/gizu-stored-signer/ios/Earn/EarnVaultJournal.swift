@@ -98,7 +98,8 @@ internal struct EarnVaultRecord: Codable {
   let walletId: String
   var revision: UInt32 = 1
   let proposal: EarnVaultProposal
-  var usdcReturn: EarnUSDCExit?
+  var usdcReturn: EarnRedemptionReturn?
+  var ethReturn: EarnRedemptionReturn?
   var cancelled = false
   var steps: [EarnVaultStep] = []
   var reviewHash: String?
@@ -109,7 +110,7 @@ internal struct EarnVaultRecord: Codable {
   var unresolved: [EarnVaultStep] { steps.filter { $0.raw != nil && !$0.terminal } }
   var complete: Bool { !steps.isEmpty && steps.allSatisfy { $0.status == "finalized" } }
   var blocked: Bool {
-    usdcReturn?.outstanding == true || !unresolved.isEmpty
+    usdcReturn?.outstanding == true || ethReturn?.outstanding == true || !unresolved.isEmpty
       || (!cancelled && (steps.isEmpty || steps.contains { $0.status == "planned" }))
   }
   var canResume: Bool {

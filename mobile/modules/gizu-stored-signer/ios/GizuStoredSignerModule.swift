@@ -374,7 +374,12 @@ public final class GizuStoredSignerModule: Module {
     }
     AsyncFunction("returnRedeemedUSDC") { (walletId: String, redemption: String, action: String, promise: Promise) in
       self.run(promise, operation: "returnRedeemedUSDC", timeout: 240_000_000_000) {
-        try await $0.returnRedeemedUSDC(walletId, redemption: redemption, action: action)
+        try await $0.returnRedeemedAsset(walletId, redemption: redemption, action: action, native: false)
+      }
+    }
+    AsyncFunction("returnRemainingETH") { (walletId: String, redemption: String, action: String, promise: Promise) in
+      self.run(promise, operation: "returnRemainingETH", timeout: 240_000_000_000) {
+        try await $0.returnRedeemedAsset(walletId, redemption: redemption, action: action, native: true)
       }
     }
     AsyncFunction("earnGasFunding") { (walletId: String, intentId: String, action: String, promise: Promise) in

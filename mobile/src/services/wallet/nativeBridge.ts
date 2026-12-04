@@ -661,6 +661,7 @@ export function getStoredEarnSigner() {
   const prepare = native.prepareEarnIntent.bind(native);
   const review = native.reviewPrivateEarnDeposit?.bind(native);
   return {
+    ...(native.returnRemainingETH ? { returnETH: native.returnRemainingETH.bind(native) } : {}),
     ...(native.returnRedeemedUSDC ? { returnUSDC: native.returnRedeemedUSDC.bind(native) } : {}),
     ...(native.earnGasFunding ? { gasFunding: native.earnGasFunding.bind(native) } : {}),
     ...(native.getPrivateEarnFunding && native.advancePrivateEarnFunding

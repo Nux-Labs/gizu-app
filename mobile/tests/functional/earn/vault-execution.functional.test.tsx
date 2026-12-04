@@ -1005,7 +1005,17 @@ test("recovers an interrupted USDC return and only shows private credit after se
       ethWei: "1000000000000000",
       creditAtoms: "9000000",
     });
+  const returnETH = jest
+    .fn()
+    .mockResolvedValueOnce({ stage: "ready" })
+    .mockResolvedValueOnce({ stage: "belowGas", ethWei: "21000", feeWei: "22000" })
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ stage: "signed", retryable: true })
+    .mockResolvedValueOnce({ stage: "pending" })
+    .mockResolvedValueOnce({ stage: "awaitingSettlement", ethWei: "0" })
+    .mockResolvedValueOnce({ stage: "credited", creditAtoms: "1500000", ethWei: "0" });
   jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    returnETH,
     returnUSDC,
     getEarnIntent: jest.fn(),
     prepareEarnIntent: jest.fn(),
@@ -1020,15 +1030,33 @@ test("recovers an interrupted USDC return and only shows private credit after se
   );
   expect(await screen.findByText("USDC return pending on Ethereum.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Return USDC to private balance" })).toBeNull();
+  expect(returnETH).not.toHaveBeenCalled();
   await userEvent.press(screen.getByRole("button", { name: "Check saved return" }));
   expect(await screen.findByText("Waiting for private credit")).toBeVisible();
   await userEvent.press(screen.getByRole("button", { name: "Check private credit" }));
   expect(await screen.findByText("Private balance credited · 9 USDC")).toBeVisible();
-  expect(screen.getByText("ETH remaining after the return · 0.001 ETH")).toBeVisible();
+  expect(screen.getByText("ETH remaining after the USDC return · 0.001 ETH")).toBeVisible();
   expect(returnUSDC.mock.calls.map((call) => call[2])).toEqual([
     "load",
     "start",
     "load",
+    "check",
+    "check",
+  ]);
+  await userEvent.press(await screen.findByRole("button", { name: "Review remaining ETH return" }));
+  expect(await screen.findByText(/does not cover the current network fee/)).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Review remaining ETH return" }));
+  await userEvent.press(await screen.findByRole("button", { name: "Retry saved return" }));
+  expect(await screen.findByText("ETH return pending on Ethereum.")).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Check saved return" }));
+  await userEvent.press(await screen.findByRole("button", { name: "Check private credit" }));
+  expect(await screen.findByText("Private balance credited · 1.5 USDC")).toBeVisible();
+  expect(returnETH.mock.calls.map((call) => call[2])).toEqual([
+    "load",
+    "start",
+    "start",
+    "load",
+    "retry",
     "check",
     "check",
   ]);

@@ -1,12 +1,16 @@
 import Foundation
 
 /// Lives inside the encrypted redemption record. Only the stage and verified amounts cross the bridge.
-internal struct EarnUSDCExit: Codable, Equatable {
+internal struct EarnRedemptionReturn: Codable, Equatable {
   static let originAsset = "nep141:eth-" + EarnValues.usdc.lowercased() + ".omft.near"
   let operationId, owner, account, recipient, amount, minimum, maximum, baseline,
     quoteEnvelope: String
   let raw, hash: String
   let nonce, deadline: UInt64
+  struct Sweep: Codable, Equatable {
+    let balance, gasPrice: String
+  }
+  var sweep: Sweep?
   var stage = "signed"
   var ethRemaining: String?
   var credit: String?
@@ -23,7 +27,9 @@ internal struct EarnUSDCExit: Codable, Equatable {
     [
       "operationId": operationId, "revision": 1, "sourceOwner": owner,
       "confidentialAccount": account,
-      "depositAddress": recipient, "originAsset": Self.originAsset, "amountAtoms": amount,
+      "depositAddress": recipient,
+      "originAsset": sweep == nil ? Self.originAsset : "nep141:eth.omft.near",
+      "amountAtoms": amount,
       "transactionHash": hash, "baselineEnvelope": baseline, "quoteEnvelope": quoteEnvelope,
       "minimumCreditAtoms": minimum, "maximumCreditAtoms": maximum,
     ]
@@ -63,7 +69,9 @@ internal struct EarnUSDCExit: Codable, Equatable {
     try require(
       try EarnValues.hash(rpcText(receipt, "transactionHash")) == hash
         && rpcText(receipt, "from").lowercased() == owner.lowercased()
-        && rpcText(receipt, "to").lowercased() == EarnValues.usdc.lowercased())
+        && rpcText(receipt, "to").lowercased()
+          == (sweep == nil ? EarnValues.usdc : recipient).lowercased()
+    )
     let height = try rpcText(receipt, "blockNumber")
     let block = try EarnValues.hash(rpcText(receipt, "blockHash"))
     let canonical = try EarnValues.object(await rpc.call("eth_getBlockByNumber", [height, false]))
@@ -79,7 +87,31 @@ internal struct EarnUSDCExit: Codable, Equatable {
       stage = "reverted"
       return
     }
-    guard status == "0x1", let logs = receipt["logs"] as? [[String: Any]] else {
+    try require(status == "0x1")
+    if let sweep {
+      let tx = try EarnValues.object(await rpc.call("eth_getTransactionByHash", [hash]))
+      try require(
+        try EarnValues.hash(rpcText(tx, "hash")) == hash
+          && EarnValues.hash(rpcText(tx, "blockHash")) == block
+          && rpcText(tx, "from").lowercased() == owner.lowercased()
+          && rpcText(tx, "to").lowercased() == recipient.lowercased()
+          && rpcText(tx, "input") == "0x" && EarnValues.uint(rpcText(tx, "nonce")) == nonce
+          && EarnValues.uint(rpcText(tx, "type")) == 0
+          && EarnValues.uint(rpcText(tx, "gas")) == 21000
+          && earnQuantityValue(value: rpcText(tx, "value")) == amount
+          && earnQuantityValue(value: rpcText(tx, "gasPrice")) == sweep.gasPrice
+          && EarnValues.uint(rpcText(receipt, "gasUsed")) == 21000
+          && earnQuantityValue(value: rpcText(receipt, "effectiveGasPrice")) == sweep.gasPrice)
+    } else {
+      try verifyTokenTransfer(receipt)
+    }
+    ethRemaining = try earnQuantityValue(
+      value: await rpc.text("eth_getBalance", [owner, EarnValues.pinned(block)]))
+    stage = "awaitingSettlement"
+  }
+
+  private func verifyTokenTransfer(_ receipt: [String: Any]) throws {
+    guard let logs = receipt["logs"] as? [[String: Any]] else {
       throw WalletFailure.invalid
     }
     let topics = try [
@@ -94,27 +126,26 @@ internal struct EarnUSDCExit: Codable, Equatable {
     try require(
       try transfers.count == 1
         && decodePortfolioBalance(value: rpcText(transfers[0], "data")) == amount)
-    ethRemaining = try earnQuantityValue(
-      value: await rpc.text("eth_getBalance", [owner, EarnValues.pinned(block)]))
-    stage = "awaitingSettlement"
   }
 }
 
 extension EarnVaultJournal {
-  @MainActor func sendUSDCExit(
-    _ row: EarnVaultRecord, authorize: () throws -> Void,
+  @MainActor func sendReturn(
+    _ row: EarnVaultRecord, slot: WritableKeyPath<EarnVaultRecord, EarnRedemptionReturn?>,
+    authorize: () throws -> Void,
     broadcast: (String) async throws -> String
   ) async throws -> EarnVaultRecord {
     try authorize()
     let current = try get(row.operationId)
-    guard current.revision == row.revision, let exit = current.usdcReturn, exit.stage == "signed",
+    guard current.revision == row.revision, let exit = current[keyPath: slot],
+      exit.stage == "signed",
       exit.deadline > UInt64(Date().timeIntervalSince1970)
     else { throw WalletFailure.invalid }
     let hash = try await broadcast(exit.raw)
     try authorize()
     try require(try EarnValues.hash(hash) == exit.hash)
     return try update(current.operationId, revision: current.revision) {
-      $0.usdcReturn?.stage = "pending"
+      $0[keyPath: slot]?.stage = "pending"
     }
   }
 }

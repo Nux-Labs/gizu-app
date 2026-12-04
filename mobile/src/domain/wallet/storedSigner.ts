@@ -344,6 +344,7 @@ export interface StoredSignerContract {
     redemption: string,
     action: "load" | "start" | "check" | "retry",
   ): Promise<unknown>;
+  returnRemainingETH?: StoredSignerContract["returnRedeemedUSDC"];
   earnGasFunding?(
     walletId: string,
     intentId: string,

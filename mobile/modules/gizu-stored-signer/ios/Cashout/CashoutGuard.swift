@@ -76,7 +76,7 @@ internal func assertCashoutSwapFinished(_ state: [String: Any]) throws {
 }
 
 internal func assertCashoutInactive(store: WalletStorage, record: WalletRecord) throws {
-  try require(try EarnVaultJournal(store:store,record:record).all().allSatisfy { $0.usdcReturn?.outstanding != true })
+  try require(try EarnVaultJournal(store:store,record:record).all().allSatisfy { $0.usdcReturn?.outstanding != true && $0.ethReturn?.outstanding != true })
   try require(try EarnFlowJournal(store: store, record: record).privateFunding()?.reserved != true)
   try require(try CashoutJournal(store: store, record: record).active() == nil)
 }

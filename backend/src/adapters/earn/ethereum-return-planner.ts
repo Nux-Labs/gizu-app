@@ -8,13 +8,23 @@ import type {NativeQuoteInput} from './native-gateway.ts';
 import { mulDiv, nativeGasCost } from "../evm/gas-policy.ts";
 type ReturnQuote={operationId:string;revision:number;quoteId:string;recipient:string;refundOwner:string;confidentialAccount:string;amountAtoms:string;minimumCreditAtoms:string;expiresAt:number;chainId:number;token:string;providerFeeBps:number};
 type Providers={readState:(owner:Address)=>Promise<EthereumState>;quote:(r:NativeQuoteInput)=>Promise<ReturnQuote>;estimate:(owner:Address,recipient:Address,amount:bigint)=>Promise<bigint>;recipientState:(recipient:Address,native:boolean)=>Promise<{code:string;balance:bigint}>;assertFresh:(s:EthereumState,f:Fees)=>Promise<void>};
+export class EthReturnBelowGas extends Error {
+  constructor(readonly balanceWei: string, readonly feeWei: string) {
+    super("ETH balance does not cover the return fee");
+  }
+}
 export class EthereumReturnPlanner{
  private providers:Providers;
  constructor(config:EthereumPlannerConfig,providers:Providers|Pick<Providers,'quote'>,private now:()=>number=Date.now){if('readState'in providers){this.providers=providers;return;}const c=createPublicClient({chain:mainnet,transport:http(config.rpcUrl,{timeout:12000,retryCount:0}),cacheTime:0});this.providers={quote:providers.quote,readState:o=>readEthereumState(c,o,now),estimate:(owner,recipient,amount)=>c.estimateGas({account:owner,to:ETHEREUM_PROFILE.usdc,data:encodeFunctionData({abi:erc20Abi,functionName:'transfer',args:[recipient,amount]})}),recipientState:async(recipient,native)=>({code:(await c.getCode({address:recipient}))??'0x',balance:native?await c.getBalance({address:recipient}):await balance(c,ETHEREUM_PROFILE.usdc,recipient)}),assertFresh:async(s,f)=>{const[latest,pinned,pending]=await Promise.all([readEthereumState(c,getAddress(s.owner),now),c.getBlock({blockNumber:s.block.number}),c.getTransactionCount({address:getAddress(s.owner),blockTag:'pending'})]);if(pinned.hash!==s.block.hash||latest.block.number>s.block.number+1n||nextBaseFee(latest.block)+f.priorityFee>f.depositFee||BigInt(pending)!==s.nonce||['usdc','eth','shares','weth','nonce'].some(k=>latest[k as keyof EthereumState]!==s[k as keyof EthereumState]))throw new Error('Return state changed');}};}
  async plan(r:{owner:string;confidentialAccount:string;operationId:string;revision:number;returnAsset:'usdc'|'native';settlementMode?:'balance-delta-v1'}){
   const owner=getAddress(r.owner),confidential=getAddress(r.confidentialAccount);if(owner===confidential||!/^[-a-zA-Z0-9_]{1,128}$/.test(r.operationId)||!Number.isSafeInteger(r.revision)||r.revision<1)throw new Error('Invalid return identity');
   const s=await this.providers.readState(owner);if(s.owner.toLowerCase()!==owner.toLowerCase()||s.ownerCode!=='0x'||s.shares!==0n||s.weth!==0n||(r.returnAsset==='native'&&s.usdc!==0n))throw new Error('Return requires a full reconciled withdrawal');const fees=feePolicy(s.block,s.tips),native=r.returnAsset==='native';
-  const amount=native?s.eth-nativeGasCost(21000n,fees.depositFee):s.usdc;if(amount<=0n)throw new Error('Return amount cannot cover current gas');
+  const sweepFee = nativeGasCost(21000n, fees.depositFee);
+  if (native && s.eth <= sweepFee) {
+    throw new EthReturnBelowGas(s.eth.toString(), sweepFee.toString());
+  }
+  const amount = native ? s.eth - sweepFee : s.usdc;
+  if (amount <= 0n) throw new Error('Return amount cannot cover current gas');
   const quote=await this.providers.quote({operationId:r.operationId,revision:r.revision,profileChainId:1,sourceOwner:owner,confidentialAccount:confidential,amountAtoms:amount.toString(),returnAsset:r.returnAsset,settlementMode:r.settlementMode});
   if(quote.operationId!==r.operationId||quote.revision!==r.revision||quote.chainId!==1||quote.amountAtoms!==amount.toString()||quote.confidentialAccount.toLowerCase()!==confidential.toLowerCase()||quote.refundOwner.toLowerCase()!==owner.toLowerCase()||quote.token.toLowerCase()!==(native?'0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee':ETHEREUM_PROFILE.usdc.toLowerCase())||(!Number.isSafeInteger(quote.providerFeeBps)||quote.providerFeeBps<0||quote.providerFeeBps>100)||quote.expiresAt*1000<=this.now())throw new Error('Return quote changed');
   const recipient=getAddress(quote.recipient),target=await this.providers.recipientState(recipient,native);if(target.code!=='0x'||target.balance!==0n||recipient===owner)throw new Error('Return deposit address is not fresh');

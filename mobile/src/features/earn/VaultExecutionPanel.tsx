@@ -213,16 +213,17 @@ export function VaultExecutionPanel({
   onWithdrawalComplete?: (proof: EarnInvestmentExitProof) => void;
 }) {
   const funded = presentation === "funded";
-  const returnUSDC = useMemo(
+  const returnSigner = useMemo(
     () =>
       intent.status === "prepared" &&
       intent.profileId === "ethereum-usdc" &&
       !intent.distribution &&
       intent.investmentSlot === undefined
-        ? getStoredEarnSigner()?.returnUSDC
+        ? getStoredEarnSigner()
         : undefined,
     [intent.status, intent.profileId, intent.distribution, intent.investmentSlot],
   );
+  const returnUSDC = returnSigner?.returnUSDC;
   const [copyMessage, setCopyMessage] = useState("");
   const v = useVaultExecution(intent, funded),
     blocked = v.operations.some((op) => op.blocked),
@@ -496,6 +497,7 @@ export function VaultExecutionPanel({
             walletId={intent.walletId}
             redemption={last.operationId}
             method={returnUSDC}
+            ethMethod={returnSigner?.returnETH}
           />
         )}
         {withdrawn && !returnUSDC && (
