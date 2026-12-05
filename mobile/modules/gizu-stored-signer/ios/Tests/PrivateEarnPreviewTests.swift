@@ -174,3 +174,87 @@ extension PrivateEarnFundingRecoveryTests {
     XCTAssertThrowsError(try restoredStorage.saveRobinhoodAllocation(restored,plan:plan))
   }
 }
+
+extension PrivateEarnFundingRecoveryTests {
+  @MainActor func testDistributedFundingReloadsExactBytesAndAdvancesOnlyPastVerifiedReceipts() async throws {
+    let store = try storage(), wallet = try record(verified:true)
+    defer { wallet.close() }
+    try store.save(wallet)
+    for (index, weights) in [[10000], [3000,7000], [2000,2000,2000,2000,2000]].enumerated() {
+      let journal = EarnFlowJournal(store:store,record:wallet)
+      var row = LegacyPrivateFunding(id:"deposit_\(index)", budget:"10000000", cycle:index+1,
+        distribution:weights, legs:Array(repeating:.init(),count:weights.count))
+      var old: LegacyPrivateFunding?
+      for slot in weights.indices {
+        row.legs[slot].quote = "quote-\(slot)"
+        row.legs[slot].signed = "signed-\(slot)"
+        try journal.savePrivateFunding(row,replacing:old)
+        do {
+          _ = try await journal.submitPrivateFunding(row,slot:slot,authorize:{}) { _ in throw WalletFailure.unavailable }
+          XCTFail("Lost acknowledgement")
+        } catch WalletFailure.unavailable {}
+        let reopened = EarnFlowJournal(store:store,record:wallet)
+        let saved = try XCTUnwrap(reopened.privateFunding())
+        XCTAssertEqual(saved.slot,slot)
+        XCTAssertTrue(saved.reserved)
+        row = try await reopened.submitPrivateFunding(saved,slot:slot,authorize:{}) { XCTAssertEqual($0,"signed-\(slot)") }
+        XCTAssertEqual(row.slot,slot)
+        old = row
+        row.legs[slot].receipt = CashoutReceipt(transactionHash:"tx-\(slot)",logIndex:0,receivedAtoms:"10",blockNumber:"1",blockHash:"block")
+        try reopened.savePrivateFunding(row,replacing:old)
+        old = row
+      }
+      XCTAssertFalse(row.reserved)
+      XCTAssertEqual(row.slot,weights.count)
+      XCTAssertEqual(try journal.privateFunding(),row)
+    }
+  }
+}
+
+extension PrivateEarnFundingRecoveryTests {
+  func testRobinhoodSponsoredReplayKeepsSignedOperationUntilSharesAreProven() throws {
+    let store = try storage(), wallet = try record(verified:true)
+    defer { wallet.close() }
+    try store.save(wallet)
+    let plan = try RobinhoodAllocation(walletId:wallet.id,budget:"1000000",cycle:1,weights:[10000])
+    try store.saveRobinhoodAllocation(wallet,plan:plan)
+    let journal = EarnFlowJournal(store:store,record:wallet)
+    var row = LegacyPrivateFunding(id:plan.id,budget:plan.budget,cycle:1,distribution:plan.weights,
+      legs:[.init(quote:"quote",signed:"payout",submitted:true,receipt:.init(transactionHash:"payment",logIndex:0,receivedAtoms:"900000",blockNumber:"10",blockHash:"block"))])
+    try journal.savePrivateFunding(row,replacing:nil)
+    var old = row
+    row.deposits = [.init(authorization:"delegation",signed:"original bytes",hash:"operation hash",proposal:"approved terms")]
+    try journal.savePrivateFunding(row,replacing:old)
+    let reopened = EarnFlowJournal(store:store,record:wallet)
+    old = try XCTUnwrap(reopened.privateFunding())
+    XCTAssertEqual(old.depositSlot,0)
+    XCTAssertThrowsError(try store.finishRobinhoodAllocation(wallet,plan:plan))
+    row.deposits?[0].signed = "replacement"
+    XCTAssertThrowsError(try reopened.savePrivateFunding(row,replacing:old))
+    row = old
+    row.deposits?[0].tx = "confirmed transaction"
+    row.deposits?[0].shares = "110"
+    try reopened.savePrivateFunding(row,replacing:old)
+    try store.finishRobinhoodAllocation(wallet,plan:plan)
+    let finished = try store.load()
+    defer { finished.close() }
+    XCTAssertNil(try RobinhoodAllocation.saved(finished))
+    XCTAssertEqual(try journal.privateFunding()?.depositSlot,1)
+  }
+
+  func testRobinhoodVaultReceiptBindsTokenVaultRouterOwnerAmountAndPositiveShares() throws {
+    let owner = "0x" + String(repeating:"1",count:40), router = EarnValues.robinhoodRouter
+    func log(_ address:String,_ signature:String,_ from:String,_ to:String,_ values:[String]) throws -> [String:Any] {
+      ["address":address,"topics":try [EarnSourceRPC.topic(signature),"0x"+EarnValues.addressWord(from),"0x"+EarnValues.addressWord(to)],
+        "data":"0x" + (try values.map { try earnAmountWord(value:$0) }.joined())]
+    }
+    let transfer = try log(SwapChain.robinhood.payoutToken,"Transfer(address,address,uint256)",owner,router,["99"])
+    let minted = try log(EarnValues.robinhoodVault,"Deposit(address,address,uint256,uint256)",router,owner,["99","110"])
+    XCTAssertEqual(try robinhoodDepositShares([transfer,minted],owner:owner,amount:"99"),"110")
+    for logs in [[minted],[transfer],[transfer,minted,minted],
+      [transfer,try log(EarnValues.robinhoodVault,"Deposit(address,address,uint256,uint256)",router,owner,["98","110"])],
+      [transfer,try log(EarnValues.robinhoodVault,"Deposit(address,address,uint256,uint256)",router,owner,["99","0"])]] {
+      XCTAssertThrowsError(try robinhoodDepositShares(logs,owner:owner,amount:"99"))
+    }
+  }
+}

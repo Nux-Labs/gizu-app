@@ -50,6 +50,46 @@ function describe(value: unknown) {
   }
 }
 
+type Funding = {
+  id: string;
+  slot: number;
+  statuses: string[];
+  depositSlot?: number;
+  depositPending?: boolean;
+  depositFailed?: boolean;
+};
+function fundingState(value: unknown): Funding | null {
+  const row = value as { planId?: string; wallets?: unknown[]; funding?: Funding };
+  if (!row.planId || !row.wallets?.length) return null;
+  const state = row.funding ?? {
+    id: row.planId,
+    slot: 0,
+    statuses: row.wallets.map(() => "unsigned"),
+  };
+  if (
+    state.id !== row.planId ||
+    !Array.isArray(state.statuses) ||
+    state.statuses.length !== row.wallets.length ||
+    state.statuses.some((status, i) =>
+      i < state.slot
+        ? status !== "confirmed"
+        : i > state.slot
+          ? status !== "unsigned"
+          : !["unsigned", "submissionUnknown", "pending"].includes(status),
+    ) ||
+    (state.depositSlot !== undefined &&
+      (!Number.isInteger(state.depositSlot) ||
+        state.depositSlot < 0 ||
+        state.depositSlot > state.statuses.length ||
+        (state.slot < state.statuses.length && state.depositSlot !== 0))) ||
+    !Number.isInteger(state.slot) ||
+    state.slot < 0 ||
+    state.slot > state.statuses.length
+  )
+    throw Error("Invalid funding state");
+  return state;
+}
+
 function savedAllocationText(value: unknown) {
   const row = value as { budget?: string; wallets?: { address: string; amount: string }[] };
   if (!row.budget && !row.wallets) return "";
@@ -70,6 +110,8 @@ export function RobinhoodDepositPreview({
   allocation?: {
     load(id: string): Promise<unknown>;
     save(id: string, plan: string): Promise<unknown>;
+    invest?(id: string, plan: string, slot: number): Promise<unknown>;
+    advance?(id: string, plan: string, slot: number): Promise<unknown>;
   };
 }) {
   const [amount, setAmount] = useState("");
@@ -77,6 +119,7 @@ export function RobinhoodDepositPreview({
   const [message, setMessage] = useState("");
   const [planId, setPlanId] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
+  const [funding, setFunding] = useState<Funding | null>(null);
   const [reload, setReload] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
@@ -87,6 +130,7 @@ export function RobinhoodDepositPreview({
       .then((value) => {
         if (active) {
           setSaved(savedAllocationText(value));
+          setFunding(fundingState(value));
           setLoadFailed(false);
         }
       })
@@ -139,6 +183,42 @@ export function RobinhoodDepositPreview({
       if (generation.current === attempt) setBusy(false);
     }
   }
+  const delivered = funding && funding.slot === funding.statuses.length;
+  const nextSlot = delivered ? (funding.depositSlot ?? 0) : (funding?.slot ?? 0);
+  const nextAction = delivered ? allocation?.invest : allocation?.advance;
+  const actionLabel = delivered
+    ? nextSlot === funding.statuses.length
+      ? "Finish confirmed deposit"
+      : funding.depositPending
+        ? `Check vault deposit for wallet ${nextSlot + 1}`
+        : `Review vault deposit for wallet ${nextSlot + 1}`
+    : funding?.statuses[nextSlot] === "unsigned"
+      ? `Review funding for wallet ${nextSlot + 1}`
+      : `Resume funding for wallet ${nextSlot + 1}`;
+  async function advance() {
+    if (!allocation || !nextAction || !funding) return;
+    const attempt = ++generation.current;
+    setBusy(true);
+    try {
+      const result = (await nextAction(walletId, funding.id, nextSlot)) as {
+        invested?: boolean;
+      } | null;
+      const latest = await allocation.load(walletId);
+      if (attempt === generation.current) {
+        setFunding(fundingState(latest));
+        setSaved(savedAllocationText(latest));
+        setMessage(result?.invested ? "Vault deposits confirmed for all investment wallets." : "");
+      }
+    } catch {
+      if (attempt === generation.current) {
+        setMessage("Check saved progress before continuing.");
+        setLoadFailed(true);
+        setReload((n) => n + 1);
+      }
+    } finally {
+      if (attempt === generation.current) setBusy(false);
+    }
+  }
   return (
     <Screen>
       <BackAction fallback="Vaults" />
@@ -170,6 +250,25 @@ export function RobinhoodDepositPreview({
         onPress={() => void preview()}
       />
       {saved && <Typography selectable>{saved}</Typography>}
+      {delivered && (
+        <Typography>
+          USDG delivery confirmed for every wallet. The vault deposit requires separate approval.
+        </Typography>
+      )}
+      {funding?.depositFailed ? (
+        <Typography accessibilityRole="alert">
+          The vault transaction reverted. Check the wallet’s USDG balance.
+        </Typography>
+      ) : (
+        funding &&
+        nextAction && (
+          <Button
+            disabled={busy || loadFailed}
+            label={actionLabel}
+            onPress={() => void advance()}
+          />
+        )
+      )}
       {loadFailed && (
         <Button label="Retry saved allocation" onPress={() => setReload((n) => n + 1)} />
       )}
@@ -184,7 +283,12 @@ export function RobinhoodDepositPreview({
               const result = await allocation.save(walletId, planId);
               if (generation.current === attempt) {
                 setSaved(savedAllocationText(result));
-                setMessage("Allocation saved. Funding this plan is not yet available on iOS.");
+                setFunding(fundingState(result));
+                setMessage(
+                  allocation.advance
+                    ? "Allocation saved."
+                    : "Allocation saved. Funding this plan is not yet available on iOS.",
+                );
               }
             } catch {
               if (generation.current === attempt) {

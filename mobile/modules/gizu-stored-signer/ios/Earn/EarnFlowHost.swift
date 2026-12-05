@@ -216,14 +216,35 @@ internal final class EarnFlowJournal: EarnCatalogueJournal {
       contents.completedFunding = completed
     } else { try require(current == old) }
     try EarnGasFunding.validateTransition(from: old?.gas, to: next.gas, expired: expiredGas)
-    try require(next.legs.count == 2 && (next.gas == nil || next.complete))
+    try require(next.legs.count == (next.distribution?.count ?? 2) && (1...5).contains(next.legs.count) &&
+      (next.gas == nil || (next.distribution == nil && next.complete)))
+    if let weights = next.distribution {
+      _ = try earnDistributionAllocations(distribution:EarnFlowHost.encode(["version":1,"weightsBps":weights]),
+        creditedAtoms:next.budget,splitOffsetAtoms:"0")
+    }
     for leg in next.legs {
       try require((leg.quote == nil) == (leg.signed == nil))
       try require(leg.signed != nil || (!leg.submitted && leg.received == nil && leg.scan == nil))
     }
-    try require(next.legs[0].received != nil || next.legs[1] == LegacyPrivateFunding.Leg())
+    try require(next.legs.dropFirst(next.slot + 1).allSatisfy { $0 == LegacyPrivateFunding.Leg() })
+    if let deposits = next.deposits {
+      try require(next.distribution != nil && next.complete && deposits.count == next.legs.count)
+      for d in deposits {
+        try require((d.signed == nil) == (d.hash == nil) && (d.signed == nil) == (d.proposal == nil))
+        try require(d.tx == nil || d.signed != nil)
+        try require((d.shares == nil && d.reverted != true) == (d.tx == nil))
+      }
+      let before = old?.deposits ?? Array(repeating:LegacyPrivateFunding.Deposit(),count:deposits.count)
+      try require(old?.complete == true && before.count == deposits.count)
+      for (i,d) in deposits.enumerated() where d != before[i] {
+        let prior = before[i]
+        try require(i == old?.depositSlot && prior.tx == nil &&
+          (prior.authorization == nil || prior.authorization == d.authorization) &&
+          (prior.signed == nil || (prior.signed == d.signed && prior.hash == d.hash && prior.proposal == d.proposal)))
+      }
+    } else { try require(old?.deposits == nil) }
     if let old {
-      try require(old.id == next.id && old.budget == next.budget && old.cycle == next.cycle)
+      try require(old.id == next.id && old.budget == next.budget && old.cycle == next.cycle && old.distribution == next.distribution)
       for (index, pair) in zip(old.legs, next.legs).enumerated() {
         let (before, after) = pair
         if index != old.slot { try require(before == after) }

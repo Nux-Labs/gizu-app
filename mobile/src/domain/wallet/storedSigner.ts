@@ -341,6 +341,8 @@ export interface StoredSignerContract {
     slot: number,
   ): Promise<unknown>;
   getRobinhoodAllocation?(walletId: string): Promise<unknown>;
+  investRobinhood?(walletId: string, planId: string, slot: number): Promise<unknown>;
+  advanceRobinhoodFunding?(walletId: string, planId: string, slot: number): Promise<unknown>;
   saveRobinhoodAllocation?(walletId: string, planId: string): Promise<unknown>;
   reviewRobinhoodDeposit?(walletId: string, budget: string): Promise<unknown>;
   reviewPrivateEarnDeposit?(walletId: string, budget: string): Promise<unknown>;

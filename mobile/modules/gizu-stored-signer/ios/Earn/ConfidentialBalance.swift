@@ -52,7 +52,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     return try await request("https://api.gizu.io" + path, body)
   }
   func sourceRelay(chain: Int, method: String, params: [Any]) async throws -> Any {
-    _ = try fundingUsdc(chain)
+    if chain != 4663 { _ = try fundingUsdc(chain) }
     if chain == 43114 {
       guard ["submit","receipt"].contains(method), params.count == 1, let data = params[0] as? [String:Any] else { throw WalletFailure.invalid }
       return try await request("https://api.gizu.io/v1/funding/43114/" + method,data)
@@ -89,14 +89,19 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     try await request("https://api.gizu.io/v1/earn/native/payout/preview", body)
   }
 
-  func ethereumFundingQuote(_ body: [String:Any]) async throws -> [String:Any] {
+  func privateFundingQuote(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/private-funding/prepare", body)
   }
-  func ethereumFundingStatus(_ body: [String:Any]) async throws -> [String:Any] {
+  func privateFundingStatus(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/private-funding/status", body)
   }
   func incomingDepositPreview(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/ethereum/incoming-deposit-preview", body, timeout: 45)
+  }
+
+  func robinhoodDepositPlan(owner: String, operationId: String) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/robinhood/deposit-plan",
+      ["owner":owner,"operationId":operationId,"revision":1], timeout:45)
   }
 
   func ethereumDepositPlan(owner: String, operationId: String) async throws -> [String: Any] {

@@ -631,6 +631,8 @@ export function getStoredEarnSigner() {
       ? {
           robinhoodAllocation: {
             load: native.getRobinhoodAllocation.bind(native),
+            advance: native.advanceRobinhoodFunding?.bind(native),
+            invest: native.investRobinhood?.bind(native),
             save: native.saveRobinhoodAllocation.bind(native),
           },
         }

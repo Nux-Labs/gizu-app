@@ -244,6 +244,21 @@ including older hold/invest pairs and distributed investment wallets. It totals 
 their estimated underlying amount (USDC or USDG) at one canonical block. An unsuccessful refresh shows
 the last verified observation when available. Restored positions are read-only.
 
+On the original iPhone, the Steakhouse USDG preview can save its wallet split.
+Debug builds also expose **Review funding for wallet**. Each slot uses its saved
+USDC amount and a separate passkey approval. The encrypted journal retains the
+signed payout before submission. A retry uses the same bytes. The next wallet
+becomes available after the route and its finalized Robinhood USDG transfer
+are verified.
+
+After every payout settles, **Review vault deposit for wallet** requests a
+sponsored deposit for that wallet’s verified credit. First-use delegation and
+the deposit have separate native approvals. Reopening the flow checks the saved
+user-operation hash. Completion requires a finalized receipt with the expected
+USDG transfer, vault deposit, and positive shares for the investment wallet.
+Release builds expose preview and allocation saving while the iOS withdrawal
+flow is under development.
+
 On the original iOS wallet, the legacy Ethereum deposit screen can review a budget
 from the shared private USDC balance. The review checks for pending wallet activity,
 requests separate quotes for the 10% hold and remaining investment payouts, and estimates the vault

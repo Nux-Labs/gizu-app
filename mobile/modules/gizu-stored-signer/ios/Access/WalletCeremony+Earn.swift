@@ -204,7 +204,13 @@ extension WalletCeremony {
     let wallet = try flowWallet(walletId)
     defer { wallet.close() }
     guard wallet.id == wallet.journalId else { return [:] }
-    return try RobinhoodAllocation.saved(wallet)?.summary(wallet) ?? [:]
+    guard let plan = try RobinhoodAllocation.saved(wallet) else { return [:] }
+    var result = try plan.summary(wallet)
+    if let funding = try EarnFlowJournal(store:store,record:wallet).privateFunding(forCycle:plan.cycle),
+      funding.id == plan.id, funding.distribution == plan.weights {
+      result["funding"] = funding.snapshot()
+    }
+    return result
   }
 
   func saveRobinhoodAllocation(_ walletId: String, planId: String) async throws -> [String: Any] {

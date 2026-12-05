@@ -209,6 +209,26 @@ internal final class WalletStorage {
         "intentId": storedEarnIntentIdentity(walletId: current.id, profile: profile, cycleIndex: current.earnCycleIndex).id])
     }
     rows.append(plan.row)
+    try saveRobinhoodCycles(current,rows:rows)
+  }
+
+  func finishRobinhoodAllocation(_ expected: WalletRecord, plan: RobinhoodAllocation) throws {
+    Self.vaultAllocationLock.lock()
+    defer { Self.vaultAllocationLock.unlock() }
+    let current = try load()
+    defer { current.close() }
+    try require(current.verified && current.id == expected.id && current.id == current.journalId &&
+      current.journalId == expected.journalId && !current.discoveryRecoveryRequired && !current.earnRecoveryRequired)
+    guard try RobinhoodAllocation.saved(current) == plan,
+      let row = try EarnFlowJournal(store:self,record:current).privateFunding(forCycle:plan.cycle),
+      row.id == plan.id, row.distribution == plan.weights, row.complete, row.depositSlot == row.legs.count,
+      var rows = try JSONSerialization.jsonObject(with:Data(current.earnCycles.utf8)) as? [[String:Any]],
+      let i = rows.firstIndex(where: { $0["depositJourneyId"] as? String == plan.id }) else { throw WalletFailure.invalid }
+    rows[i]["depositFinished"] = true
+    try saveRobinhoodCycles(current,rows:rows)
+  }
+
+  private func saveRobinhoodCycles(_ current: WalletRecord, rows:[[String:Any]]) throws {
     // Keep the selected intent: other Earn operations may still reference it.
     let updated = try WalletRecord(id: current.id, credential: current.credential, entropy: Data(current.entropy),
       verified: true, journalId: current.journalId, roleRegistry: current.roleRegistry, earnChain: current.earnChain,

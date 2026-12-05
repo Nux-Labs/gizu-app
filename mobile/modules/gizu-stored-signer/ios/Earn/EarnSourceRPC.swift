@@ -40,15 +40,15 @@ internal struct EarnSourceRPC {
     try require(code != "0x")
     return try earnContractCodeHash(code:code)
   }
-  func state(owner: String, recipient: String, reviewed: EarnGuardedVaultState? = nil) async throws -> NativeSponsoredState {
-    try require([143,8453,42161].contains(chain))
+  func state(owner: String, recipient: String, reviewed: EarnGuardedVaultState? = nil, robinhoodDeposit: String? = nil) async throws -> NativeSponsoredState {
+    try require(([143,8453,42161].contains(chain) && robinhoodDeposit == nil) || (chain == 4663 && robinhoodDeposit != nil))
     let header: [String:Any]
     if let reviewed {
       try require(reviewed.chainId == UInt64(chain))
       header = try EarnValues.object(await rpc.call("eth_getBlockByNumber",["0x"+String(reviewed.blockNumber,radix:16),false]))
       try require(try rpcText(header,"hash").lowercased() == reviewed.blockHash && rpcText(header,"parentHash").lowercased() == reviewed.parentHash)
     } else { header = try await head() }
-    let token = try fundingUsdc(chain)
+    let token = try chain == 4663 ? SwapChain.robinhood.payoutToken : fundingUsdc(chain)
     let hash = try EarnValues.hash(rpcText(header,"hash")), pin = try EarnValues.pinned(hash)
     let ownerWord = try EarnValues.addressWord(owner), zero = String(repeating:"0",count:64)
     let opNonce = try await uint(Self.entryPoint,"0x35567e1a" + ownerWord + zero,pin)
@@ -60,13 +60,23 @@ internal struct EarnSourceRPC {
     let sender = try await rpc.text("eth_getCode",[owner,pin]), target = try await rpc.text("eth_getCode",[recipient,pin])
     let tokenHash = try await code(token,pin), pm = try await code(Self.paymaster,pin), impl = try await code(Self.implementation,pin)
     let ep = try await code(Self.entryPoint,pin)
+    var shares = "0", preview = "0", redeem = "0", vaultHash = "0x" + zero, routerHash = vaultHash
+    if let amount = robinhoodDeposit {
+      let vault = EarnValues.robinhoodVault
+      try require(try await call(vault,"0x38d52e0f",pin).lowercased() == "0x" + EarnValues.addressWord(token))
+      shares = try await uint(vault,"0x70a08231" + ownerWord,pin)
+      preview = try await uint(vault,"0xef8b30f7" + earnAmountWord(value:amount),pin)
+      redeem = try await uint(vault,"0xd905777e" + ownerWord,pin)
+      vaultHash = try await code(vault,pin)
+      routerHash = try await code(EarnValues.robinhoodRouter,pin)
+    }
     try await checkBlock(header)
     return try .init(chainId:UInt64(chain),owner:owner,observedAt:now(),blockNumber:EarnValues.uint(rpcText(header,"number")),
       blockHash:hash,parentHash:EarnValues.hash(rpcText(header,"parentHash")),entryPointNonce:Self.quantity(opNonce),
-      transactionNonce:nonce,latestTransactionNonce:nonce,tokenBalanceAtoms:balance,paymasterAllowanceAtoms:allowance,shares:"0",
-      previewDepositShares:"0",maxRedeemShares:"0",vaultAsset:token,tokenDecimals:6,senderCode:sender,recipientCode:target,
+      transactionNonce:nonce,latestTransactionNonce:nonce,tokenBalanceAtoms:balance,paymasterAllowanceAtoms:allowance,shares:shares,
+      previewDepositShares:preview,maxRedeemShares:redeem,vaultAsset:token,tokenDecimals:6,senderCode:sender,recipientCode:chain == 4663 ? "0x" : target,
       baseFeeWei:earnQuantityValue(value:rpcText(header,"baseFeePerGas")),tokenCodeHash:tokenHash,paymasterCodeHash:pm,
-      implementationCodeHash:impl,entryPointCodeHash:ep,vaultCodeHash:"0x" + zero,routerCodeHash:"0x" + zero)
+      implementationCodeHash:impl,entryPointCodeHash:ep,vaultCodeHash:vaultHash,routerCodeHash:routerHash)
   }
   func permitState(owner: String, prepared: [String:Any]) async throws -> [String:Any] {
     try require(chain == 43114)

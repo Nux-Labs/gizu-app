@@ -396,6 +396,19 @@ public final class GizuStoredSignerModule: Module {
     AsyncFunction("advancePrivateEarnFunding") { (walletId: String, budget: String, id: String, slot: Int, promise: Promise) in
       self.run(promise, operation: "advancePrivateEarnFunding", syncActivity: .command) { try await $0.advancePrivateFunding(walletId,budget:budget,expectedId:id,slot:slot) }
     }
+    // Ship the production funding entry point together with the Robinhood exit.
+    #if DEBUG
+    AsyncFunction("investRobinhood") { (walletId: String, id: String, slot: Int, promise: Promise) in
+      self.run(promise, operation: "investRobinhood", syncActivity: .command) {
+        try await $0.investRobinhood(walletId, planId:id, slot:slot)
+      }
+    }
+    AsyncFunction("advanceRobinhoodFunding") { (walletId: String, id: String, slot: Int, promise: Promise) in
+      self.run(promise, operation: "advanceRobinhoodFunding", syncActivity: .command) {
+        try await $0.advanceRobinhoodFunding(walletId, planId:id, slot:slot)
+      }
+    }
+    #endif
     AsyncFunction("getRobinhoodAllocation") { (walletId: String, promise: Promise) in
       self.run(promise, operation: "getRobinhoodAllocation") { try $0.savedRobinhoodAllocation(walletId) }
     }
