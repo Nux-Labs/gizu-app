@@ -300,10 +300,12 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     });
   }
   registerEarlyAccessRoutes(app, earlyAccess, secret.NODE_ENV === "local");
+  let signupExports: PgTelegramSignupExports | undefined;
   let stopTelegramExports: (() => Promise<void>) | undefined;
   if (secret.TELEGRAM_BOT_TOKEN && secret.TELEGRAM_WEBHOOK_SECRET && secret.TELEGRAM_BOT_USERNAME
     && secret.TELEGRAM_CHAT_ID && secret.TELEGRAM_SIGNUP_OPERATOR_IDS) {
-    const signupExports = new PgTelegramSignupExports(pgPool);
+    const store = new PgTelegramSignupExports(pgPool);
+    signupExports = store;
     const config = {
       secret: secret.TELEGRAM_WEBHOOK_SECRET,
       groupId: secret.TELEGRAM_CHAT_ID,
@@ -311,9 +313,9 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
       operatorIds: new Set(secret.TELEGRAM_SIGNUP_OPERATOR_IDS.split(",").map((id) => id.trim())),
     };
     const telegram = new TelegramApi(secret.TELEGRAM_BOT_TOKEN, { timeoutSeconds: 5 });
-    registerTelegramWebhook(app, signupExports, config);
+    registerTelegramWebhook(app, store, config, (groupId, text) => telegram.sendMessage(groupId, text));
     app.addHook("onReady", async () => {
-      stopTelegramExports = startTelegramSignupExports(signupExports, telegram, config, app.log);
+      stopTelegramExports = startTelegramSignupExports(store, telegram, config, app.log);
     });
   }
   registerTokenRoutes(
@@ -751,6 +753,9 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
 
   const purgeExpiredCache = new PurgeExpiredCacheUseCase(cache);
   const purgeTimer = setInterval(() => {
+    void signupExports?.purgeFinished().catch(() =>
+      app.log.error({ code: "TELEGRAM_SIGNUP_EXPORT_PURGE_FAILED" }, "signup export cleanup failed"),
+    );
     void recoveryAdmission
       .purgeExpired()
       .catch(() =>

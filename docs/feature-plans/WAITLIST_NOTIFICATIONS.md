@@ -37,7 +37,7 @@ The [dispatcher](../../backend/src/usecase/early-access/dispatch-notifications.t
 3. Queue the export after authorization and deduplicate Telegram retries by `update_id` in PostgreSQL so rolling ECS deployments can share the work. Rate-limit exports per operator and recheck active configuration before sending the file. Reuse the existing CLI export's read-only cursor and formula-safe CSV serialization. Include one row per saved signup, oldest first, with email, signup time, source, and platform. Set a file-size limit and return a clear error for an oversized export. Log result codes and counts without listing any email addresses. [Operator export](../../backend/scripts/export-early-access.mjs)
 4. In a test group, verify the command, private delivery, 404s for the retired web routes, and the output for existing and new signups. Test that a forged webhook, non-allowlisted group member, wrong group, anonymous sender, repeated update, or oversized export produces no file. Verify that losing webhook delivery leaves the bot's outbound signup alerts working.
 
-The backend accepts one export per operator per minute and caps the CSV at 4 MiB. The worker can recover abandoned export reads. It closes the job before attempting delivery to prevent a repeated webhook or interrupted worker from sending a second copy. If delivery fails, the operator can issue a new command after the cooldown.
+The backend accepts one export per operator per minute and caps the CSV at 4 MiB. It attempts one group acknowledgement after accepting an export and processes the export even if the acknowledgement fails. The worker can recover abandoned export reads and expires jobs ten minutes after their original request. It closes each job before attempting delivery to prevent a repeated webhook or interrupted worker from sending a second copy. If delivery fails, the operator can issue a new command after the cooldown. The existing backend cleanup removes terminal job records after seven days.
 
 ## Product Q&A
 
@@ -88,3 +88,78 @@ The backend accepts one export per operator per minute and caps the CSV at 4 MiB
 - **C.** Alert the team and add a retry action to the protected admin page for the failed channel.
 
 Before rollout, verify the chosen sender in Postmark and confirm the monitored reply inbox and private Telegram group.
+
+## Post-Implementation Behavior Q&A
+
+**Review baseline** Telegram `/signups` at `e117c9e6` · **Status** Questions 1–9 reviewed · Changes implemented and tested locally
+
+### 1. What should an authorized operator see while their export is being prepared?
+
+- **A.** Wait for the CSV or final status in DM.
+- **B.** Acknowledge the request immediately in the admin group, then send the result in DM.
+- **C.** Acknowledge the request immediately in DM, then send the result in the same conversation.
+
+**Answer 1B · Implemented locally.** The review baseline queued the export without messaging the group. The webhook now attempts an acknowledgement for each newly accepted request. The CSV still goes to the requesting operator in DM. [Webhook handler](../../backend/src/http/routes/telegram-webhook.routes.ts)
+
+### 2. What should happen if the same operator runs `/signups` again during the one-minute cooldown?
+
+- **A.** Ignore the second command silently.
+- **B.** Tell the operator in DM how long to wait before trying again.
+- **C.** Reply to the command in the admin group with the remaining wait time.
+
+**Answer 2A · Matches the code.** The plan caps exports at one per operator per minute. A second command during cooldown queues no export and sends no chat message. [Export queue](../../backend/src/adapters/postgres/pg-telegram-signup-exports.ts) · [Webhook handler](../../backend/src/http/routes/telegram-webhook.routes.ts)
+
+### 3. What should happen if Telegram times out during upload and the bot cannot tell whether the CSV arrived?
+
+- **A.** Let the operator check their DM and run the command again after the cooldown.
+- **B.** Post a brief status in the admin group asking the operator to check their DM before retrying.
+- **C.** Retry the upload once automatically, accepting that the operator might receive two copies.
+
+**Answer 3A · Matches the plan and code.** The worker closes the job before uploading the CSV. On a timeout it logs the failure and leaves the operator to check their DM and issue a new command after the cooldown. Live Telegram delivery remains unverified. [Export dispatcher](../../backend/src/usecase/early-access/dispatch-telegram-exports.ts)
+
+### 4. If the group acknowledgement fails after the export is queued, should the system retry the acknowledgement?
+
+- **A.** Try the acknowledgement once and log any failure. The export continues independently.
+- **B.** Queue the acknowledgement separately and retry it once on a temporary failure. The export continues independently, and an ambiguous timeout can produce a duplicate acknowledgement.
+
+**Answer 4A · Implemented locally.** The webhook makes one acknowledgement attempt after committing a newly accepted export. A failed group message is logged and the export remains eligible. A short queue hold lets the webhook attempt the acknowledgement first and releases the export automatically if the request is interrupted. Repeated updates send no additional acknowledgement. [Webhook handler](../../backend/src/http/routes/telegram-webhook.routes.ts) · [Export queue](../../backend/src/adapters/postgres/pg-telegram-signup-exports.ts)
+
+### 5. When should permission revocation block an export whose upload has yet to start during a rolling deployment?
+
+- **A.** After ECS replaces every task with the old allowlist. Continue managing the allowlist through task configuration.
+- **B.** As soon as the operator is removed from a shared allowlist. Every worker checks that shared source immediately before upload.
+
+**Answer 5A · Matches the code and rollout guide.** Each ECS task loads the allowlist from its environment. Workers check that configured allowlist before uploading. Complete revocation takes effect once every task with the previous settings has stopped. [Backend wiring](../../backend/src/app.ts) · [Export dispatcher](../../backend/src/usecase/early-access/dispatch-telegram-exports.ts) · [Deployment guide](../app-guide/BACKEND_DEPLOYMENT.md#telegram-signups)
+
+### 6. How long should a queued export remain eligible if the worker is down?
+
+- **A.** Expire it 10 minutes after the request. The operator can run the command again.
+- **B.** Expire it one hour after the request. The operator can run the command again.
+- **C.** Keep it eligible until the worker can process it, even after a long outage.
+
+**Answer 6A · Implemented locally.** The worker uses the original request time to close expired jobs. It checks the deadline when claiming a job and again before starting an upload. A job reaching ten minutes while queued or while its CSV is being prepared sends no file. [Export queue](../../backend/src/adapters/postgres/pg-telegram-signup-exports.ts) · [Export dispatcher](../../backend/src/usecase/early-access/dispatch-telegram-exports.ts)
+
+### 7. Where should the Telegram export worker run in production?
+
+- **A.** Run it inside the existing ECS API service. The API and export worker deploy and scale together.
+- **B.** Run it as a separate ECS worker service. The API still receives commands, and the worker can deploy and scale independently.
+
+**Answer 7A · Matches the code.** The existing ECS API starts the export worker in the same process. Keep the deployment simple and scale them together. [Backend wiring](../../backend/src/app.ts)
+
+### 8. When several operators request an export at once, how many CSV jobs should run concurrently?
+
+- **A.** Allow one job per worker instance. Adding instances increases throughput and can raise database load.
+- **B.** Allow one job across all instances. For overlapping requests, the other jobs wait in the queue.
+- **C.** Allow up to two jobs across all instances. This permits parallel exports while capping database load from them.
+
+**Answer 8A · Matches the code.** Each API task runs at most one export at a time. PostgreSQL claims keep replicas from processing the same job. Total concurrency follows the number of running tasks. [Export dispatcher](../../backend/src/usecase/early-access/dispatch-telegram-exports.ts) · [Export queue](../../backend/src/adapters/postgres/pg-telegram-signup-exports.ts)
+
+### 9. How long should PostgreSQL retain completed or expired export job records?
+
+Keep only job metadata, such as the Telegram update ID, requester ID, and timestamps. The CSV itself stays out of PostgreSQL.
+
+- **A.** Keep records for 7 days to cover recent duplicate updates and troubleshooting.
+- **B.** Keep records for 30 days to allow longer investigations.
+- **C.** Keep records for 90 days for a longer audit trail.
+
+**Answer 9A · Implemented locally.** The existing backend cleanup deletes terminal job metadata after seven days and preserves pending and leased jobs. Recent update IDs remain available for deduplication and troubleshooting. [Export queue](../../backend/src/adapters/postgres/pg-telegram-signup-exports.ts)

@@ -206,12 +206,21 @@ node scripts/register-telegram-signups-webhook.mjs https://api.gizu.io
 
 Keep the bot in privacy mode. Each operator opens a private chat with the bot
 and taps **Start** once. From the configured group, run `/signups@BotUsername`
-to receive the export privately. Issue at most one export per operator per minute.
+to receive the export privately. The bot attempts one group acknowledgement after
+accepting a request. It logs a failed acknowledgement and still processes the export.
+Issue at most one export per operator per minute.
 The CSV includes email, signup time, source, and platform in oldest-first order
 and is limited to 4 MiB. The operator CSV export handles larger lists.
 
+The worker runs one export per ECS API task. An export expires ten minutes after
+the request, including when it expires during CSV preparation. After expiry the
+operator can issue a new command. The existing backend cleanup removes finished
+job metadata after seven days and preserves active jobs. Old terminal rows from
+before this change use their request timestamp for cleanup.
+
 Test with a configured operator and an operator outside the allowlist. Verify
-that only the authorized operator receives a file. If the upload fails, check
+that the group receives only the acknowledgement and the authorized operator
+receives the file in DM. If the upload fails, check
 the backend logs and issue a new command after the cooldown. To revoke access,
 remove the user ID and replace the ECS tasks running the old configuration.
 

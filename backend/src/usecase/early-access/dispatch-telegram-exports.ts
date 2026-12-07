@@ -27,7 +27,7 @@ export async function dispatchTelegramSignupExport(store: Store, api: Telegram, 
   const job = await store.claim();
   if (!job) return;
   const allowed = () => job.groupId === access.groupId && access.operatorIds.has(job.operatorId);
-  if (!allowed() || job.attempts > 3) {
+  if (job.expired || !allowed() || job.attempts > 3) {
     await store.close(job);
     log.error({ updateId: job.updateId, code: "TELEGRAM_SIGNUP_EXPORT_STOPPED" }, "signup export stopped");
     return;

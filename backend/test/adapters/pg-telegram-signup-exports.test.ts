@@ -20,8 +20,12 @@ test("Telegram signup jobs deduplicate updates and rate-limit operators across w
     const exports = new PgTelegramSignupExports(pool);
     const other = new PgTelegramSignupExports(pool);
     const request = { updateId: 10, operatorId: "501", groupId: "-100123" };
-    await exports.enqueue(request);
-    await Promise.all([other.enqueue(request), exports.enqueue({ ...request, updateId: 11 }), other.enqueue({ ...request, updateId: 12 })]);
+    assert.equal(await exports.enqueue(request), true);
+    assert.deepEqual(await Promise.all([
+      other.enqueue(request), exports.enqueue({ ...request, updateId: 11 }), other.enqueue({ ...request, updateId: 12 }),
+    ]), [false, false, false]);
+    assert.equal(await other.claim(), undefined);
+    await exports.release(request.updateId);
     const claims = (await Promise.all([exports.claim(), other.claim()])).filter((value) => value !== undefined);
     assert.equal(claims.length, 1);
     const job = claims[0]!;
@@ -31,7 +35,9 @@ test("Telegram signup jobs deduplicate updates and rate-limit operators across w
     await pool.query("update telegram_signup_exports set requested_at = now() - interval '2 minutes'");
     await other.enqueue({ ...request, updateId: 11 });
     assert.equal(await exports.claim(), undefined);
-    await other.enqueue({ ...request, updateId: 13 });
+    assert.equal(await other.enqueue({ ...request, updateId: 13 }), true);
+    // Simulate a webhook interrupted before release. The initial hold still ends.
+    await pool.query("update telegram_signup_exports set available_at = '-infinity' where update_id = 13");
     const lease = await exports.claim();
     assert.ok(lease);
     assert.equal(lease.updateId, 13);
@@ -59,6 +65,54 @@ test("Telegram signup jobs deduplicate updates and rate-limit operators across w
   }
 });
 
+test("PostgreSQL expires old exports and purges only terminal records older than seven days", {
+  skip: !process.env.TEST_DATABASE_URL,
+}, async () => {
+  const schema = `telegram_retention_test_${randomUUID().replaceAll("-", "")}`;
+  const admin = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}` });
+  try {
+    await admin.query(`create schema ${schema}`);
+    // Start with the schema from the previous release to exercise the in-place upgrade.
+    await pool.query(`create table telegram_signup_exports (
+      update_id bigint primary key, operator_id text not null, group_id text not null,
+      requested_at timestamptz not null default clock_timestamp(), accepted boolean not null,
+      available_at timestamptz, attempts integer not null default 0
+    )`);
+    const exports = new PgTelegramSignupExports(pool);
+    const request = { updateId: 20, operatorId: "501", groupId: "-100123" };
+    assert.equal(await exports.enqueue(request), true);
+    await exports.release(20);
+    await pool.query("update telegram_signup_exports set requested_at = clock_timestamp() - interval '10 minutes' where update_id = 20");
+    const expired = await exports.claim();
+    assert.ok(expired?.expired);
+    assert.equal(await exports.close(expired), false);
+    assert.equal(await exports.claim(), undefined);
+
+    assert.equal(await exports.enqueue({ ...request, updateId: 21 }), true);
+    await exports.release(21);
+    const fresh = await exports.claim();
+    assert.ok(fresh && !fresh.expired);
+    await pool.query("update telegram_signup_exports set requested_at = clock_timestamp() - interval '10 minutes' where update_id = 21");
+    assert.equal(await exports.close(fresh), false);
+    assert.equal(await exports.claim(), undefined);
+
+    await pool.query(`insert into telegram_signup_exports
+      (update_id, operator_id, group_id, requested_at, accepted, available_at, finished_at) values
+      (30, '501', '-100123', now() - interval '8 days', true, null, now() - interval '8 days'),
+      (31, '501', '-100123', now() - interval '8 days', true, null, null),
+      (32, '501', '-100123', now() - interval '8 days', true, null, now() - interval '6 days'),
+      (33, '501', '-100123', now() - interval '8 days', true, now() + interval '1 minute', null)`);
+    await exports.purgeFinished();
+    const { rows } = await pool.query("select update_id::int as id from telegram_signup_exports order by id");
+    assert.deepEqual(rows.map(({ id }) => id), [20, 21, 32, 33]);
+  } finally {
+    await pool.end();
+    await admin.query(`drop schema if exists ${schema} cascade`);
+    await admin.end();
+  }
+});
+
 test("signup exports go only to the operator and send only a setup prompt to the group if DMs are closed", async (t) => {
   const api = new Api("test-token");
   let blockDm = false;
@@ -73,7 +127,7 @@ test("signup exports go only to the operator and send only a setup prompt to the
     assert.match(message, /tap Start/);
   });
   const store = {
-    claim: async () => ({ updateId: 10, operatorId: "501", groupId: "-100123", attempts: 1 }),
+    claim: async () => ({ updateId: 10, operatorId: "501", groupId: "-100123", attempts: 1, expired: false }),
     read: async () => ({ count: 2, csv: Buffer.from("email\r\n") }),
     close: async () => true,
   };
@@ -81,6 +135,9 @@ test("signup exports go only to the operator and send only a setup prompt to the
   const log = { info() {}, error() {} };
   await dispatchTelegramSignupExport({ ...store, read: async () => assert.fail("revoked operator must not read signups") },
     api, { ...access, operatorIds: new Set() }, log);
+  await dispatchTelegramSignupExport({ ...store, claim: async () => ({ ...await store.claim(), expired: true }),
+    read: async () => assert.fail("expired job must not read signups") }, api, access, log);
+  await dispatchTelegramSignupExport({ ...store, close: async () => false }, api, access, log);
   assert.equal(sendDocument.mock.callCount(), 0);
   await dispatchTelegramSignupExport(store, api, access, log);
   assert.equal(sendMessage.mock.callCount(), 0);

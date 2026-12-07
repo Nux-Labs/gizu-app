@@ -15,8 +15,9 @@ const updateSchema = z.object({
 
 export function registerTelegramWebhook(
   app: FastifyInstance,
-  store: Pick<PgTelegramSignupExports, "enqueue">,
+  store: Pick<PgTelegramSignupExports, "enqueue" | "release">,
   config: { secret: string; groupId: string; operatorIds: ReadonlySet<string>; botUsername: string },
+  acknowledge: (groupId: string, text: string) => Promise<unknown>,
 ) {
   const secret = Buffer.from(config.secret);
   const addressed = `/signups@${config.botUsername.toLowerCase()}`;
@@ -37,12 +38,23 @@ export function registerTelegramWebhook(
     const text = message.text.trimEnd().toLowerCase();
     if (message.sender_chat !== undefined || groupId !== config.groupId || !config.operatorIds.has(operatorId)
       || (text !== "/signups" && text !== addressed)) return reply.code(200).send();
+    let accepted: boolean;
     try {
-      await store.enqueue({ updateId: update_id, groupId, operatorId });
-      return reply.code(200).send();
+      accepted = await store.enqueue({ updateId: update_id, groupId, operatorId });
     } catch {
       request.log.error({ code: "TELEGRAM_SIGNUP_ENQUEUE_FAILED", updateId: update_id }, "could not queue signup export");
       return reply.code(503).send();
     }
+    if (accepted) {
+      try {
+        await acknowledge(groupId, "Signup export requested. The result will arrive in a private message.");
+      } catch {
+        request.log.error({ code: "TELEGRAM_SIGNUP_ACK_FAILED", updateId: update_id }, "could not acknowledge signup export");
+      }
+      await store.release(update_id).catch(() => {
+        request.log.error({ code: "TELEGRAM_SIGNUP_RELEASE_FAILED", updateId: update_id }, "signup export will wait for its initial hold to expire");
+      });
+    }
+    return reply.code(200).send();
   });
 }
