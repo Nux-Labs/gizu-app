@@ -592,3 +592,33 @@ Validation: all 723 Android Debug tests and all 723 Release tests passed with no
 failures or skips, and the standalone release APK built successfully. Formatting
 and the independent code review passed. No funded transactions were submitted,
 and this build has not been installed on the phone.
+
+## December 7 confirmed-refund recovery
+
+The Swap funding-probe branch now includes current main and reuses the existing
+confirmed-source retirement paths for Aurora-refunded funding on Android and
+iOS. Restoring an approved refunded child completes its reservation and retires
+the parent before scope-loss persistence can mark that completed reservation
+signed again. Pending or failed signed funding retains its source ownership.
+
+Android imports and execution share the existing saved native-budget adoption
+rules, including historical full-balance plans without an explicit amount. Source
+chain and owner still bind retirement; unrelated chain reservations and already
+credited private funds remain unchanged. iOS reconciles saved retirement before
+new funding, buy, sale or recovery admission and clears a retired in-memory
+parent before installing its replacement. Cache invalidation remains durable and
+idempotent, so repeated restoration cannot erase a later deposit observation.
+No fee, allocation, recipient, signature or nonce policy was changed.
+
+Verification used actual native operations and encrypted journals: 36 related
+Android JVM tests passed, including six restart/cancellation/legacy regressions.
+These exercise restored-state persistence rather than the complete Android
+restore/cache orchestration. They ran through a direct Kotlin/JUnit host harness
+because the local app Gradle plugin/cache and Android SDK installation are
+incomplete; an Android APK build was not certified. The iOS portable native suite executed 258 tests with eight
+fixture-signer skips and no failures (31 funding tests); its platform adapters
+omit iOS file-protection flags and one UIKit-only test. All 85 production Swift
+sources passed iPhone SDK typechecking, with the existing MainActor conversion
+warning. Backend typechecks/build passed and its full suite passed 712 tests
+with 17 optional skips. Independent patch review found no actionable issues.
+No physical-device or funded execution was performed.

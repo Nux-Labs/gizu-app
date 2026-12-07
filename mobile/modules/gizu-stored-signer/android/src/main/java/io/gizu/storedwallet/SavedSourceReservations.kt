@@ -67,25 +67,14 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
             uniffi.gizu_stored_signer_core.SwapOperation.restore(raw, "https://api.gizu.io")
           val status = operation.use { JSONObject(it.publicStatus()) }
           val complete = status.getString("phase") == "COMPLETE"
-          val reverted = revertedFundingSource(state, status)
-          // A refunded route already executed its signed source operation; the deposit went back
-          // to the source wallet, whose live balance any new plan reads.
-          val refunded = refundedFundingSource(state, status)
-          if ((complete || reverted || refunded) && p.optInt("sourceChainId", 143) == 43114) {
-            val index = p.getInt("sourceIndex")
-            val owner = publicAccountAddress(record, index)
+          val retired = retiredFundingSource(state, status)
+          val sourceChain = p.optInt("sourceChainId", 143)
+          if (!complete || sourceChain == 43114) {
+            val owner = publicAccountAddress(record, p.optInt("sourceIndex", 1))
             check(state.getString("source").equals(owner, true))
-            ledger.adoptSavedSource(
-              state.getString("id"),
-              owner,
-              index,
-              p.getString("amountAtoms"),
-              0,
-              "swap",
-              43114,
-            )
+            adoptSavedSwapFunding(ledger, state, complete)
           }
-          if (complete || reverted || refunded)
+          if (complete || retired)
             ledger.complete(state.getString("id")) {
               io.gizu.storedwallet.swap
                 .MainnetPortfolio(context)
@@ -95,24 +84,6 @@ internal fun fundingReservations(context: Context, record: WalletRecord): Fundin
                   state.getString("source"),
                 )
             }
-          if (!complete && !reverted && !refunded) {
-            val index = p.optInt("sourceIndex", 1)
-            val owner = publicAccountAddress(record, index)
-            check(state.getString("source").equals(owner, true))
-            val amount = data.optString("budget", "1")
-            val parsed =
-              if (amount.startsWith("0x")) BigInteger(amount.removePrefix("0x"), 16)
-              else amount.toBigInteger()
-            ledger.adoptSavedSource(
-              state.getString("id"),
-              owner,
-              index,
-              parsed.max(BigInteger.ONE).toString(),
-              0,
-              "swap",
-              p.optInt("sourceChainId", 143),
-            )
-          }
         }
       }
     }
@@ -144,4 +115,35 @@ internal fun refundedFundingSource(state: JSONObject, status: JSONObject): Boole
     data.opt("fundingRefunded") == true &&
     !data.isNull("signedOperation") &&
     status.opt("sourceRefunded") == true
+}
+
+/** A signed source whose native result makes further funding authority unnecessary. */
+internal fun retiredFundingSource(state: JSONObject, status: JSONObject): Boolean =
+  revertedFundingSource(state, status) || refundedFundingSource(state, status)
+
+/** The native signed budget also covers historical full-balance swaps with no plan amount. */
+internal fun adoptSavedSwapFunding(
+  ledger: FundingReservations,
+  state: JSONObject,
+  complete: Boolean = false,
+) {
+  val plan = state.getJSONObject("plan")
+  val budget =
+    if (complete) plan.getString("amountAtoms")
+    else {
+      val amount = state.getJSONObject("data").optString("budget", "1")
+      val parsed =
+        if (amount.startsWith("0x")) BigInteger(amount.removePrefix("0x"), 16)
+        else amount.toBigInteger()
+      parsed.max(BigInteger.ONE).toString()
+    }
+  ledger.adoptSavedSource(
+    state.getString("id"),
+    state.getString("source"),
+    if (complete) plan.getInt("sourceIndex") else plan.optInt("sourceIndex", 1),
+    budget,
+    0,
+    "swap",
+    fundingNetwork(plan.optInt("sourceChainId", 143)).chainId,
+  )
 }

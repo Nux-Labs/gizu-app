@@ -8,6 +8,7 @@ import io.gizu.storedwallet.PRIVATE_USDC_ASSET
 import io.gizu.storedwallet.RpcFailure
 import io.gizu.storedwallet.WalletRecord
 import io.gizu.storedwallet.WalletStore
+import io.gizu.storedwallet.adoptSavedSwapFunding
 import io.gizu.storedwallet.assertPrivateExecutionAvailable
 import io.gizu.storedwallet.earnWithdrawalIndices
 import io.gizu.storedwallet.fundingNetwork
@@ -15,8 +16,7 @@ import io.gizu.storedwallet.fundingReservations
 import io.gizu.storedwallet.fundingSourceId
 import io.gizu.storedwallet.portfolio.NativeOwnedConfidentialPortfolio
 import io.gizu.storedwallet.portfolio.NativeOwnedPortfolio
-import io.gizu.storedwallet.refundedFundingSource
-import io.gizu.storedwallet.revertedFundingSource
+import io.gizu.storedwallet.retiredFundingSource
 import java.math.BigInteger
 import java.security.SecureRandom
 import kotlinx.coroutines.CancellationException
@@ -396,7 +396,7 @@ internal class SwapEngine(
     val op = checkNotNull(operation)
     if (
       batch != null &&
-        revertedFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
+        retiredFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
     )
       persist()
   }
@@ -411,7 +411,7 @@ internal class SwapEngine(
       var op = checkNotNull(operation)
       if (
         batch != null &&
-          revertedFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
+          retiredFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
       ) {
         persist()
         return SwapUi.Done(view())
@@ -837,7 +837,7 @@ internal class SwapEngine(
     if (
       batch != null &&
         op != null &&
-        revertedFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
+        retiredFundingSource(JSONObject(op.exportState()), JSONObject(op.publicStatus()))
     ) {
       persist()
       return
@@ -954,25 +954,23 @@ internal class SwapEngine(
       lastInvalidatedPublicSaleProgress = progress
     }
     saved.save(batch?.id ?: op.operationId(), state, checkNotNull(fundingAddress), batch?.json)
-    if (batch != null && revertedFundingSource(JSONObject(state), current)) {
+    if (batch != null && retiredFundingSource(JSONObject(state), current)) {
       val funding = checkNotNull(batch)
-      check(funding.pooled && !funding.executing && !funding.current.has("creditedAtoms"))
+      check(!funding.executing && !funding.current.has("creditedAtoms"))
       val child = funding.current
+      val native = JSONObject(state)
+      val sourceChain =
+        fundingNetwork(native.getJSONObject("plan").optInt("sourceChainId", 143)).chainId
+      check(child.optInt("sourceChainId", 143) == sourceChain)
+      check(child.getString("fundingAddress").equals(native.getString("source"), true))
       val ledger = checkNotNull(reservations)
-      ledger.adoptSavedSource(
-        op.operationId(),
-        child.getString("fundingAddress"),
-        child.getInt("sourceIndex"),
-        child.getString("budgetAtoms"),
-        0,
-        "swap",
-        43114,
-      )
+      check(child.getInt("sourceIndex") == native.getJSONObject("plan").optInt("sourceIndex", 1))
+      adoptSavedSwapFunding(ledger, native)
       ledger.complete(op.operationId()) {
         if (!child.optBoolean("originObservationInvalidated")) {
           store.load().use { record ->
             MainnetPortfolio(saved.context)
-              .invalidateConfirmedFunding(record, 43114, child.getString("fundingAddress"))
+              .invalidateConfirmedFunding(record, sourceChain, child.getString("fundingAddress"))
           }
           child.put("originObservationInvalidated", true)
           saved.save(funding.id, state, checkNotNull(fundingAddress), funding.json)
@@ -1015,15 +1013,18 @@ internal class SwapEngine(
 
   /**
    * Whether the saved swap must be resumed before a new one may start. A cancelled batch whose
-   * funding Aurora refunded has nothing left to resume: its signed operation stays PAUSED, so
-   * without this exception every new Swap silently reran the refunded funding.
+   * source was refunded or reverted has nothing left to resume. Its saved native operation may
+   * remain paused, but its source authority has already been retired.
    */
   private fun needsResume(existing: JSONObject, previous: SwapOperation): Boolean {
     val phase = JSONObject(previous.publicStatus()).getString("phase")
     val existingBatch = existing.optJSONObject("fundingBatch")?.let { SwapFundingBatch.restore(it) }
     if (
       existingBatch?.cancelled == true &&
-        refundedFundingSource(JSONObject(previous.exportState()), JSONObject(previous.publicStatus()))
+        retiredFundingSource(
+          JSONObject(previous.exportState()),
+          JSONObject(previous.publicStatus()),
+        )
     )
       return false
     return (phase != "CANCELLED" && phase != "COMPLETE") || existingBatch?.pending == true
