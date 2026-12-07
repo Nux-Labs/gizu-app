@@ -84,6 +84,7 @@ import Foundation
             })
           return true
         }
+        try await flow.checkpointSignedActivity(authority: checkAuthorization)
         // Only the exact durably signed bytes may be replayed. An expired router deadline fails closed.
         _ = try EarnFlowHost.requireSpendGrant(row, now: reader.now())
         guard row.delegatedReviews?[id] == last.reviewHash, let expires = last.expiresAtMs, expires > reader.now()
@@ -238,6 +239,8 @@ import Foundation
         minimumCreditAtoms:minimum,baselineEnvelope:baseline,settlementEnvelope:settlement,recoveryEnvelope:recovery,
         sponsor:EarnBaseSignedOperation(userOperationHash:hash,maximumFeeAtoms:maximum,retainedGasTokenAtoms:retained,sponsorEnvelope:sponsorEnvelope))
       try flow.persistGuarded(verifiedRow,childId:id,transcript:[item])
+      try await flow.checkpointSignedActivity(authority: checkAuthorization)
+      try require(deadline > reader.now())
       try await checkGuardedAdmission(binding,policy:policy)
       try checkAuthorization()
       let authorized = try flow.get(row.id)
@@ -279,6 +282,8 @@ import Foundation
       expiresAtMs: deadline, returnDestination: destination, approvedMinimumTransfer: minimumTransfer, approvedMaximumAssetFee: maximumAssetFee,
       approvedMinimumCredit: approvedCredit, minimumCreditAtoms: minimum, baselineEnvelope: baseline, settlementEnvelope: settlement, recoveryEnvelope: recovery))
     try flow.persistGuarded(saved, childId: id, transcript: transcript)
+    try await flow.checkpointSignedActivity(authority: checkAuthorization)
+    try require(deadline > reader.now() && EarnFlowHost.requireSpendGrant(saved, now: reader.now()) == grant)
     try checkAuthorization()
     try require(try await rpc.text("eth_sendRawTransaction", [signed.rawTransaction]).lowercased() == signed.transactionHash.lowercased())
     return true

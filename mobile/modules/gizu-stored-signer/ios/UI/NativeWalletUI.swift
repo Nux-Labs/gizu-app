@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 @MainActor internal final class NativeWalletUI: UIViewController, UIDocumentPickerDelegate {
   private let stack = UIStackView()
   private var approval: CheckedContinuation<Void, Error>?
-  private var paymentChoice: CheckedContinuation<String?, Error>?
   private var restoreChoice: CheckedContinuation<RestoreSource, Error>?
   private var document: CheckedContinuation<URL, Error>?
   var networkLabel = "GIZU · WALLET"
@@ -90,7 +89,7 @@ import UniformTypeIdentifiers
 
         Backup only restores the allocations in your file. You can scan for newer wallets afterward.
 
-        Read-only recovery also downloads your encrypted catalogue. You can view recovered allocations and check supported pending payments. You cannot spend from this wallet on this device, even after a payment confirms. This version has no option to turn spending back on.
+        Read-only recovery also downloads your encrypted catalogue. You can view recovered allocations. You cannot spend from this wallet on this device. This version has no option to turn spending back on.
         """)
       let cancel = stack.arrangedSubviews.last
       button("Restore backup only", primary: true, selector: #selector(selectBackup))
@@ -112,38 +111,6 @@ import UniformTypeIdentifiers
     choice.resume(returning: source)
   }
 
-  func choosePayment(_ payments: [RestoredPayment], results: [String: String], message: String)
-    async throws -> String? {
-    try Task.checkCancellation()
-    return try await withCheckedThrowingContinuation { continuation in
-      paymentChoice = continuation
-      show("Pending payments", message, cancelTitle: "Done")
-      for payment in payments {
-        let label = UILabel()
-        label.numberOfLines = 0
-        label.adjustsFontForContentSizeCategory = true
-        label.font = .preferredFont(forTextStyle: .body)
-        let amount = payment.amountMON
-        label.text = "\(results[payment.hash] ?? "Pending") · \(amount) MON\nTo \(payment.to)\nMonad testnet"
-        stack.insertArrangedSubview(label, at: stack.arrangedSubviews.count - 1)
-        if results[payment.hash] == nil {
-          let check = UIButton(type: .system, primaryAction: UIAction(title: "Check status") { [weak self] _ in
-            self?.finishPaymentChoice(payment.hash)
-          })
-          check.accessibilityLabel = "Check status for \(amount) MON to \(payment.to)"
-          stack.insertArrangedSubview(check, at: stack.arrangedSubviews.count - 1)
-        }
-      }
-    }
-  }
-
-  private func finishPaymentChoice(_ hash: String?) {
-    guard let callback = paymentChoice else { return }
-    paymentChoice = nil
-    if hash != nil { show("Checking status", "Waiting for a finalized transaction receipt…", cancelTitle: "Close") }
-    callback.resume(returning: hash)
-  }
-
   @objc private func accept() {
     let callback = approval
     approval = nil
@@ -152,13 +119,11 @@ import UniformTypeIdentifiers
   }
 
   @objc private func cancel() {
-    if paymentChoice != nil { finishPaymentChoice(nil) } else { onCancel?() }
+    onCancel?()
   }
   func stop() {
     restoreChoice?.resume(throwing: WalletFailure.cancelled)
     restoreChoice = nil
-    paymentChoice?.resume(throwing: WalletFailure.cancelled)
-    paymentChoice = nil
     let pending = approval
     approval = nil
     pending?.resume(throwing: WalletFailure.cancelled)

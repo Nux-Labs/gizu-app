@@ -134,8 +134,6 @@ function setup(
       earnSourceService={source}
       earnLiquidityService={liquidity}
       earnPayoutService={payout}
-      walletBalanceService={{ getBalance: jest.fn().mockResolvedValue("10000000") }}
-      walletTransferService={{ history: jest.fn(), send: jest.fn(), cancel: jest.fn() }}
       opportunityService={{
         list: jest.fn().mockResolvedValue({ list: [], page: 0, items: 8, total: 0 }),
         detail: jest.fn(),
@@ -894,9 +892,10 @@ test("multi-account review authorizes each leg separately and gates payouts unti
   expect(payout.execute).not.toHaveBeenCalled();
 });
 
-test("reopens the funded cycle, copies the investment address, refreshes gas and separately approves the vault deposit", async () => {
+function mockFundedSigner(gasFunding?: jest.Mock) {
   const advance = jest.fn();
   jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    ...(gasFunding ? { gasFunding } : {}),
     reviewPrivateEarnDeposit: jest.fn(),
     privateFunding: {
       advance,
@@ -914,6 +913,11 @@ test("reopens the funded cycle, copies the investment address, refreshes gas and
     prepareEarnIntent: jest.fn(),
     lock: jest.fn(),
   });
+  return advance;
+}
+
+test("reopens the funded cycle, copies the investment address, refreshes gas and separately approves the vault deposit", async () => {
+  const advance = mockFundedSigner();
   const copy = jest.spyOn(clipboardService, "copy").mockResolvedValue();
   const vault = setup();
   vault.plan.mockRejectedValueOnce(
@@ -938,4 +942,121 @@ test("reopens the funded cycle, copies the investment address, refreshes gas and
   await userEvent.press(await screen.findByRole("button", { name: "Authorize deposit" }));
   expect(await screen.findByText(/Pendle USDC position · 9.95 USDC deposited/)).toBeVisible();
   expect(advance).not.toHaveBeenCalled();
+});
+
+test("reopens a saved gas order, reconciles its fill and keeps the vault approval separate", async () => {
+  const gasFunding = jest
+    .fn()
+    .mockResolvedValueOnce({ stage: "signed" })
+    .mockResolvedValueOnce({ stage: "pending" })
+    .mockResolvedValueOnce({ stage: "filled" });
+  mockFundedSigner(gasFunding);
+  const vault = setup();
+  await open();
+  await userEvent.press(await screen.findByRole("button", { name: "Continue to vault deposit" }));
+  await userEvent.press(await screen.findByRole("button", { name: "Retry saved gas order" }));
+  expect(await screen.findByText(/Waiting for ETH settlement/)).toBeVisible();
+  expect(vault.plan).not.toHaveBeenCalled();
+  await userEvent.press(screen.getByRole("button", { name: "Check gas funding" }));
+  expect(await screen.findByRole("button", { name: "Authorize deposit" })).toBeVisible();
+  expect(gasFunding.mock.calls).toEqual(
+    ["load", "retry", "check"].map((action) => [walletId, intent.intentId, action]),
+  );
+  expect(vault.plan).toHaveBeenCalledTimes(1);
+  expect(vault.execute).not.toHaveBeenCalled();
+});
+
+test("offers USDC beside manual gas funding and requests a separate order after the permit", async () => {
+  const gasFunding = jest
+    .fn()
+    .mockResolvedValueOnce({ stage: "none" })
+    .mockResolvedValueOnce({ stage: "permit" })
+    .mockResolvedValueOnce({ stage: "pending" });
+  mockFundedSigner(gasFunding);
+  const vault = setup();
+  vault.plan.mockRejectedValueOnce(
+    new ExternalEthRequired("400000000000000", "100000000000000", Date.now() + 45000),
+  );
+  await open();
+  await userEvent.press(await screen.findByRole("button", { name: "Continue to vault deposit" }));
+  expect(
+    await screen.findByRole("button", { name: "Copy investment wallet address" }),
+  ).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Use USDC for gas" }));
+  await userEvent.press(await screen.findByRole("button", { name: "Review gas swap" }));
+  expect(await screen.findByText(/Waiting for ETH settlement/)).toBeVisible();
+  expect(gasFunding.mock.calls).toEqual(
+    ["load", "start", "order"].map((action) => [walletId, intent.intentId, action]),
+  );
+  expect(vault.execute).not.toHaveBeenCalled();
+});
+
+test("recovers an interrupted USDC return and only shows private credit after settlement", async () => {
+  const returnUSDC = jest
+    .fn()
+    .mockResolvedValueOnce({ stage: "ready" })
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ stage: "pending" })
+    .mockResolvedValueOnce({ stage: "awaitingSettlement", ethWei: "1000000000000000" })
+    .mockResolvedValueOnce({
+      stage: "credited",
+      ethWei: "1000000000000000",
+      creditAtoms: "9000000",
+    });
+  const returnETH = jest
+    .fn()
+    .mockResolvedValueOnce({ stage: "ready" })
+    .mockResolvedValueOnce({ stage: "belowGas", ethWei: "21000", feeWei: "22000" })
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockResolvedValueOnce({ stage: "signed", retryable: true })
+    .mockResolvedValueOnce({ stage: "pending" })
+    .mockResolvedValueOnce({ stage: "awaitingSettlement", ethWei: "0" })
+    .mockResolvedValueOnce({ stage: "credited", creditAtoms: "1500000", ethWei: "0" });
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    returnETH,
+    returnUSDC,
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+    reviewPrivateEarnDeposit: undefined,
+  });
+  const redeemed = { ...operation("withdrawn"), kind: "vaultRedeemAll" as const };
+  const vault = setup([redeemed]);
+  await open();
+  await userEvent.press(
+    await screen.findByRole("button", { name: "Return USDC to private balance" }),
+  );
+  expect(await screen.findByText("USDC return pending on Ethereum.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Return USDC to private balance" })).toBeNull();
+  expect(returnETH).not.toHaveBeenCalled();
+  await userEvent.press(screen.getByRole("button", { name: "Check saved return" }));
+  expect(await screen.findByText("Waiting for private credit")).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Check private credit" }));
+  expect(await screen.findByText("Private balance credited · 9 USDC")).toBeVisible();
+  expect(screen.getByText("ETH remaining after the USDC return · 0.001 ETH")).toBeVisible();
+  expect(returnUSDC.mock.calls.map((call) => call[2])).toEqual([
+    "load",
+    "start",
+    "load",
+    "check",
+    "check",
+  ]);
+  await userEvent.press(await screen.findByRole("button", { name: "Review remaining ETH return" }));
+  expect(await screen.findByText(/does not cover the current network fee/)).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Review remaining ETH return" }));
+  await userEvent.press(await screen.findByRole("button", { name: "Retry saved return" }));
+  expect(await screen.findByText("ETH return pending on Ethereum.")).toBeVisible();
+  await userEvent.press(screen.getByRole("button", { name: "Check saved return" }));
+  await userEvent.press(await screen.findByRole("button", { name: "Check private credit" }));
+  expect(await screen.findByText("Private balance credited · 1.5 USDC")).toBeVisible();
+  expect(returnETH.mock.calls.map((call) => call[2])).toEqual([
+    "load",
+    "start",
+    "start",
+    "load",
+    "retry",
+    "check",
+    "check",
+  ]);
+  expect(vault.execute).not.toHaveBeenCalled();
 });

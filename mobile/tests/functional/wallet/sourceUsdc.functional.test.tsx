@@ -119,12 +119,6 @@ function setup(earnWalletService?: EarnWalletService) {
     restoreWallet: jest.fn(),
     lock: jest.fn(),
   };
-  const balance = { getBalance: jest.fn().mockResolvedValue("19990574") };
-  const transfers = {
-    history: jest.fn().mockResolvedValue({ entries: [], blocked: false }),
-    send: jest.fn(),
-    cancel: jest.fn(),
-  };
   const portfolio = {
     getMainnetPortfolio: jest.fn().mockResolvedValue(mainnetPortfolio(walletId, address)),
     getFundingChainIds: jest.fn().mockResolvedValue([143, 8453, 42161]),
@@ -135,8 +129,6 @@ function setup(earnWalletService?: EarnWalletService) {
       earnWalletService={earnWalletService}
       mainnetPortfolioService={portfolio}
       accessService={createStoredWalletAccess(() => native)}
-      walletBalanceService={balance}
-      walletTransferService={transfers}
       opportunityService={{
         list: jest.fn().mockResolvedValue({ list: [], page: 0, items: 8, total: 0 }),
         detail: jest.fn(),
@@ -152,7 +144,7 @@ function setup(earnWalletService?: EarnWalletService) {
       }}
     />,
   );
-  return { native, balance, portfolio, transfers, clipboard };
+  return { native, portfolio, clipboard };
 }
 async function open() {
   await screen.findByRole("button", { name: "Unlock wallet" });
@@ -197,60 +189,66 @@ test("Home combines vault value with liquid USDC and shows one named vault posit
   expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
 });
 
-test("a restored Ethereum vault position appears once on Home and Earn without preparing a deposit", async () => {
-  const prepare = jest.fn();
-  const { portfolio } = setup({
-    load: async () => ({ status: "recoveryRequired" }),
-    prepare,
-    cancel: jest.fn(),
-  });
-  const token = earnProfiles["ethereum-usdc"].vault.toLowerCase();
-  portfolio.getMainnetPortfolio.mockResolvedValue({
-    ...mainnetPortfolio(walletId, address),
-    positions: [
-      {
-        assetId: `1:${token}`,
-        chainId: 1,
-        token,
-        symbol: "USDC",
-        decimals: 6,
-        shareDecimals: 18,
-        readOnly: true,
-        shareAtoms: "200",
-        observedAtoms: "200",
-        balanceAtoms: "200",
-        underlyingAtoms: "3000000",
-        observedUnderlyingAtoms: "3000000",
-        valueUsdcAtoms: "3000000",
-        complete: true,
-        stale: false,
-        checkedAt: Date.now(),
-        valuationUnavailable: false,
-        conversionEstimated: true,
-      },
-    ],
-  });
-  await open();
-  expect(await screen.findByRole("button", { name: "View Pendle USDC position" })).toBeVisible();
-  expect(screen.getAllByText("3 USDC deposited")).toHaveLength(1);
-  await userEvent.press(screen.getByRole("button", { name: "View Pendle USDC position" }));
-  expect(await screen.findByText("Recovered position · read-only")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Withdraw" })).toBeDisabled();
-  await openEarnLink();
-  expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
-  expect(screen.getAllByText("3 USDC deposited")).toHaveLength(1);
-  expect(prepare).not.toHaveBeenCalled();
-});
+test.each([
+  ["ethereum-usdc", "Pendle USDC", "USDC"],
+  ["robinhood-usdg", "Steakhouse USDG", "USDG"],
+] as const)(
+  "a restored %s position appears once on Home and Earn and stays read-only",
+  async (profileId, name, symbol) => {
+    const prepare = jest.fn();
+    const { portfolio } = setup({
+      load: async () => ({ status: "recoveryRequired" }),
+      prepare,
+      cancel: jest.fn(),
+    });
+    const { vault, chainId } = earnProfiles[profileId];
+    const token = vault.toLowerCase();
+    portfolio.getMainnetPortfolio.mockResolvedValue({
+      ...mainnetPortfolio(walletId, address),
+      positions: [
+        {
+          assetId: `${chainId}:${token}`,
+          chainId,
+          token,
+          symbol,
+          decimals: 6,
+          shareDecimals: 18,
+          readOnly: true,
+          shareAtoms: "2000000000000000000",
+          observedAtoms: "2000000000000000000",
+          balanceAtoms: "2000000000000000000",
+          underlyingAtoms: "3000000",
+          observedUnderlyingAtoms: "3000000",
+          valueUsdcAtoms: profileId === "ethereum-usdc" ? "3000000" : null,
+          complete: true,
+          stale: false,
+          checkedAt: Date.now(),
+          valuationUnavailable: false,
+          conversionEstimated: true,
+        },
+      ],
+    });
+    await open();
+    expect(await screen.findByRole("button", { name: `View ${name} position` })).toBeVisible();
+    expect(screen.getAllByText(`3 ${symbol} estimated value`)).toHaveLength(1);
+    await userEvent.press(screen.getByRole("button", { name: `View ${name} position` }));
+    expect(await screen.findByText("Read-only vault position")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Withdraw" })).toBeDisabled();
+    await openEarnLink();
+    expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
+    expect(screen.getAllByText(`3 ${symbol} estimated value`)).toHaveLength(1);
+    expect(screen.getByText("Vault shares · 2")).toBeVisible();
+    expect(prepare).not.toHaveBeenCalled();
+  },
+);
 
 test("mainnet Home and Earn share the native portfolio without another source RPC", async () => {
-  const { portfolio, balance, transfers } = setup();
+  const { portfolio } = setup();
   await open();
   expect(await screen.findByLabelText("19.990574 USD")).toBeVisible();
   await openEarnLink();
   expect(await screen.findByText("Source balance: 19.990574 USDC")).toBeVisible();
   expect(portfolio.getMainnetPortfolio).toHaveBeenCalled();
-  expect(balance.getBalance).not.toHaveBeenCalled();
-  expect(transfers.history).not.toHaveBeenCalled();
 });
 
 test("Home and Earn show one combined cash balance without choosing funding networks", async () => {
@@ -346,13 +344,11 @@ test("a feature native build still offers only the backend-enabled funding netwo
   expect(screen.queryByRole("radio", { name: "Arbitrum, USDC" })).toBeNull();
 });
 
-test("mainnet Home has no Send action and never calls the testnet transfer signer", async () => {
-  const { transfers } = setup();
+test("mainnet Home has no Send action", async () => {
+  setup();
   await open();
   expect(await screen.findByRole("button", { name: "Add funds" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-  expect(transfers.send).not.toHaveBeenCalled();
-  expect(transfers.history).not.toHaveBeenCalled();
 });
 
 test("a failed refresh keeps the prior balance with a quiet refresh instead of an error", async () => {

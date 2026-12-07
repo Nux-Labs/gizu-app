@@ -85,7 +85,7 @@ export function VaultPositionScreen({
         }
       />
       {position?.readOnly ? (
-        <Typography>Recovered position · read-only</Typography>
+        <Typography>Read-only vault position</Typography>
       ) : (
         hasBalance && (
           <Typography>Your funds remain invested until you choose to withdraw.</Typography>

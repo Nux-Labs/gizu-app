@@ -26,6 +26,7 @@ internal struct WalletCatalogue {
     }
 
     struct HistoryRow: Decodable {
+      let generation: String?
       let domain: String
       let data: String
       let snapshotRevision: Int
@@ -68,6 +69,15 @@ internal struct WalletCatalogue {
       let bytes = try JSONSerialization.data(withJSONObject: rows.keys.sorted().compactMap { rows[$0] },
         options: [.sortedKeys])
       return (chain, index, String(decoding: bytes, as: UTF8.self))
+    }
+
+    func retainedSnapshot() throws -> Data {
+      guard var object = try JSONSerialization.jsonObject(with: snapshot) as? [String: Any],
+        let history = object["history"] as? [[String: Any]] else { throw WalletFailure.invalid }
+      let retained = history.filter { $0["domain"] as? String != "gizu-stored-operations" }
+      if retained.count == history.count { return snapshot }
+      object["history"] = retained
+      return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
     init(revision: Int, snapshot: Data) throws {

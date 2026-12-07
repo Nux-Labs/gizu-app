@@ -462,7 +462,7 @@ class GizuStoredSignerModule : Module() {
           "backup" to eligible(appContext.currentActivity),
           "walletRecovery" to eligible(appContext.currentActivity),
           "walletDiscovery" to eligible(appContext.currentActivity),
-          "transfers" to eligible(appContext.currentActivity),
+          "transfers" to false,
           "swaps" to eligible(appContext.currentActivity),
           "earnWallets" to eligible(appContext.currentActivity),
           "earnVaultExecution" to eligible(appContext.currentActivity),
@@ -2650,52 +2650,6 @@ class GizuStoredSignerModule : Module() {
           throw WalletExists()
         withProviderUi(activity) { BackupHost.open(activity, true) }
         withContext(Dispatchers.IO) { publicState(store) }
-      }
-    }
-    AsyncFunction("executeOperation") { proposal: Map<String, Any?>, promise: Promise ->
-      runCeremony(promise) { activity, store ->
-        val journal = store.load().use { operationJournal(activity, it) }
-        reconcileOperations(journal, MonadRpc())
-        val operation = store.load().use { createOperation(journal, it, proposal) }
-        withProviderUi(activity) {
-          TransferHost.open(
-            activity,
-            operation.getString("operationId"),
-            operation.getInt("revision"),
-          )
-        }
-        journal.public(journal.get(operation.getString("operationId")))
-      }
-    }
-    AsyncFunction("listOperations") { promise: Promise ->
-      runCeremony(promise) { activity, store ->
-        val journal = store.load().use { operationJournal(activity, it) }
-        reconcileOperations(journal, MonadRpc())
-        journal.all().map { journal.public(it) }
-      }
-    }
-    AsyncFunction("getOperationStatus") { id: String, promise: Promise ->
-      runCeremony(promise) { activity, store ->
-        val journal = store.load().use { operationJournal(activity, it) }
-        reconcileOperations(journal, MonadRpc())
-        journal.public(journal.get(id))
-      }
-    }
-    AsyncFunction("resumeOperation") { id: String, revision: Int, promise: Promise ->
-      runCeremony(promise) { activity, store ->
-        val journal = store.load().use { operationJournal(activity, it) }
-        check(journal.get(id).getInt("revision") == revision)
-        withProviderUi(activity) { TransferHost.open(activity, id, revision) }
-        journal.public(journal.get(id))
-      }
-    }
-    AsyncFunction("cancelOperation") { id: String, promise: Promise ->
-      scope.launch {
-        if (TransferHost.id == id) task?.cancel()
-        runCeremony(promise, wait = true) { activity, store ->
-          val journal = store.load().use { operationJournal(activity, it) }
-          journal.public(journal.cancel(id))
-        }
       }
     }
     AsyncFunction("getSwapDeposit") { promise: Promise ->

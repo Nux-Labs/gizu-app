@@ -1,7 +1,7 @@
 import { useIsFocused } from "@react-navigation/native";
 import { ToastHost } from "@/components/organisms/toast/ToastHost";
 import { useSession } from "@/application/SessionProvider";
-import { NativeTransaction } from "./NativeTransaction";
+import { MainnetTransaction } from "@/features/wallet/MainnetScreens";
 import { useState } from "react";
 import { View } from "react-native";
 import { Fingerprint } from "lucide-react-native";
@@ -27,8 +27,8 @@ export function TransactionScreen(
   const focused = useIsFocused();
   return (
     <View className="flex-1">
-      {session?.kind === "testnet" || session?.kind === "mainnet" ? (
-        <NativeTransaction {...props} />
+      {session?.kind === "mainnet" ? (
+        <MainnetTransaction {...props} />
       ) : (
         <DemoTransaction {...props} />
       )}

@@ -30,7 +30,6 @@
     "debug:ui": "node scripts/start-app.cjs ui",
     "stored-signer:build": "bash modules/gizu-stored-signer/scripts/build.sh",
     "stored-signer:test": "cargo test --locked --manifest-path modules/gizu-stored-signer/core/Cargo.toml",
-    "debug:testnet": "node scripts/start-app.cjs testnet",
     "debug:stored-wallet": "node scripts/start-app.cjs stored-wallet",
     "format:kotlin": "node scripts/format-kotlin.cjs write",
     "format:kotlin:check": "node scripts/format-kotlin.cjs check",

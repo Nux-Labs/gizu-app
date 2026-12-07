@@ -38,11 +38,6 @@ export function createWalletRecoveryService(
         return { recovery: false, discovery: false };
       }
     },
-    async reviewPayments(id) {
-      const bridge = getBridge();
-      if (!bridge?.reviewRestoredPayments) throw new Error("Payment review is unavailable.");
-      await bridge.reviewRestoredPayments(id);
-    },
     status: (id) => run(id, (bridge) => bridge.getWalletRecoveryStatus(id)),
     sync: (id) => run(id, (bridge) => bridge.syncWalletRecovery(id)),
     restore: (id) => run(id, (bridge) => bridge.restoreWalletRecovery(id)),

@@ -36,6 +36,7 @@ import Foundation
       return raw
     }
     _ = try checked()
+    try await flow.checkpointSignedActivity(authority: authorize)
     try await verifyRuntime()
     try authorize()
     let raw = try checked()

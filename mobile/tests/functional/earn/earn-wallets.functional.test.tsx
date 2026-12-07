@@ -105,8 +105,6 @@ function setup(catalog?: OpportunityDetail) {
       earnWalletService={earn}
       earnPreflightService={preflight}
       earnPrivateBalanceService={privateBalance}
-      walletBalanceService={{ getBalance: jest.fn().mockResolvedValue("19990574") }}
-      walletTransferService={{ history: jest.fn(), send: jest.fn(), cancel: jest.fn() }}
       opportunityService={{
         list: jest.fn().mockResolvedValue({
           list: catalog ? [catalog] : [],
@@ -450,4 +448,116 @@ test("reopens a saved private payout before allowing the investment payout", asy
   expect(
     await screen.findByText(/Hold payout: Confirmed. Investment payout: Awaiting settlement/),
   ).toBeVisible();
+});
+
+test("previews the Robinhood split and Android fee bounds without preparing a deposit", async () => {
+  const review = jest.fn().mockResolvedValue({
+    status: "ready",
+    expiresAtMs: Date.now() + 45000,
+    planId: "deposit_one",
+    totalDeposit: "948001",
+    rows: ["247500", "742501"].map((input) => ({
+      input,
+      estimated: input,
+      bps: 0,
+      deposit: String(BigInt(input) - 21000n),
+      price: (10n ** 27n).toString(),
+      shares: input,
+      fee: "10000",
+      reserve: "11000",
+    })),
+  });
+  const savedPlan = {
+    planId: "deposit_one",
+    budget: "990001",
+    wallets: [
+      { address: "first", amount: "247500" },
+      { address: "second", amount: "742501" },
+    ],
+  };
+  const allocation = {
+    load: jest.fn().mockResolvedValue({}),
+    save: jest.fn().mockResolvedValue(savedPlan),
+    advance: jest.fn().mockResolvedValue({}),
+    invest: jest.fn().mockResolvedValue({}),
+  };
+  jest.spyOn(nativeBridge, "getStoredEarnSigner").mockReturnValue({
+    robinhoodAllocation: allocation,
+    reviewRobinhoodDeposit: review,
+    reviewPrivateEarnDeposit: undefined,
+    getEarnIntent: jest.fn(),
+    prepareEarnIntent: jest.fn(),
+    lock: jest.fn(),
+  });
+  const { earn } = setup();
+  await open();
+  const user = userEvent.setup();
+  await user.press(
+    screen.getByRole("button", { name: "Preview a Robinhood deposit from private USDC" }),
+  );
+  await user.type(screen.getByLabelText("USDC deposit amount"), "0.990001");
+  const preview = screen.getByRole("button", { name: "Preview deposit" });
+  await user.press(preview);
+  expect(review).toHaveBeenCalledWith(walletId, "990001");
+  expect(await screen.findByText(/Estimated vault deposit: 0.948001 USDG/)).toBeVisible();
+  expect(screen.getByText(/Wallet 2: 0.742501 USDC/)).toBeVisible();
+  expect(
+    screen.getByText(
+      /minimum 0.716251 USDG. Vault gas cap 0.0125 USDG, withdrawal reserve 0.00825 USDG/,
+    ),
+  ).toBeVisible();
+  expect(allocation.save).not.toHaveBeenCalled();
+  await user.press(screen.getByRole("button", { name: "Save wallet allocation" }));
+  expect(allocation.save).toHaveBeenCalledWith(walletId, "deposit_one");
+  expect(await screen.findByText(/Saved allocation · 0.990001 USDC/)).toBeVisible();
+  allocation.load.mockResolvedValue({
+    ...savedPlan,
+    funding: { id: savedPlan.planId, slot: 0, statuses: ["submissionUnknown", "unsigned"] },
+  });
+  await user.press(screen.getByRole("button", { name: "Review funding for wallet 1" }));
+  expect(allocation.advance).toHaveBeenCalledWith(walletId, savedPlan.planId, 0);
+  expect(screen.queryByRole("button", { name: "Review funding for wallet 2" })).toBeNull();
+  allocation.load.mockResolvedValue({
+    ...savedPlan,
+    funding: { id: savedPlan.planId, slot: 1, statuses: ["confirmed", "unsigned"] },
+  });
+  await user.press(await screen.findByRole("button", { name: "Resume funding for wallet 1" }));
+  expect(await screen.findByRole("button", { name: "Review funding for wallet 2" })).toBeVisible();
+  allocation.load.mockResolvedValue({
+    ...savedPlan,
+    funding: { id: savedPlan.planId, slot: 2, statuses: ["confirmed", "confirmed"] },
+  });
+  await user.press(screen.getByRole("button", { name: "Review funding for wallet 2" }));
+  expect(await screen.findByText(/USDG delivery confirmed for every wallet/)).toBeVisible();
+  const paid = { id: savedPlan.planId, slot: 2, statuses: ["confirmed", "confirmed"] };
+  allocation.load.mockResolvedValue({
+    ...savedPlan,
+    funding: { ...paid, depositSlot: 0, depositPending: true },
+  });
+  await user.press(screen.getByRole("button", { name: "Review vault deposit for wallet 1" }));
+  expect(allocation.invest).toHaveBeenCalledWith(walletId, savedPlan.planId, 0);
+  allocation.load.mockResolvedValue({ ...savedPlan, funding: { ...paid, depositSlot: 1 } });
+  await user.press(await screen.findByRole("button", { name: "Check vault deposit for wallet 1" }));
+  allocation.load.mockResolvedValue({});
+  allocation.invest.mockResolvedValue({ invested: true });
+  await user.press(
+    await screen.findByRole("button", { name: "Review vault deposit for wallet 2" }),
+  );
+  expect(
+    await screen.findByText(/Vault deposits confirmed for all investment wallets/),
+  ).toBeVisible();
+  review.mockResolvedValueOnce({
+    status: "insufficient",
+    available: "50000",
+    expiresAtMs: Date.now() + 45000,
+  });
+  await user.press(preview);
+  expect(await screen.findByText(/Available private USDC: 0.05/)).toBeVisible();
+  review.mockResolvedValueOnce({ status: "expired" });
+  await user.press(preview);
+  expect(await screen.findByText(/This estimate expired/)).toBeVisible();
+  review.mockRejectedValueOnce(new Error("unavailable"));
+  await user.press(preview);
+  expect(await screen.findByText(/fresh Robinhood estimate is unavailable/)).toBeVisible();
+  expect(earn.prepare).not.toHaveBeenCalled();
 });

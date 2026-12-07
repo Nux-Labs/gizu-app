@@ -101,12 +101,34 @@ internal final class WalletStorage {
       let key = try keys.existing() ?? keys.create()
       let aad = Data("gizu-catalogue:v1:\(record.id):\(generation)".utf8)
       var clear = withUnsafeBytes(of: UInt32(catalogue.revision).bigEndian) { Data($0) }
-      clear.append(catalogue.snapshot)
+      clear.append(try catalogue.retainedSnapshot())
       defer { clear.wipe() }
       try files.write("gizu-catalogue-\(generation).enc",
         bytes: WalletEnvelope.encrypt(clear, key: key, aad: aad))
     }
     try save(restored, allowKeyCreation: true)
+  }
+
+  func retainedCatalogueSnapshot(_ record: WalletRecord) throws -> WalletCatalogue.Snapshot? {
+    guard let revision = record.catalogueRevision else { return nil }
+    guard let key = try keys.existing() else { throw WalletFailure.unavailable }
+    let aad = Data("gizu-catalogue:v1:\(record.id):\(record.journalId)".utf8)
+    var clear = try WalletEnvelope.decrypt(
+      files.read("gizu-catalogue-\(record.journalId).enc", limit: WalletCatalogue.maxSize + 36), key: key, aad: aad)
+    defer { clear.wipe() }
+    let prefix = withUnsafeBytes(of: UInt32(revision).bigEndian) { Data($0) }
+    try require(clear.starts(with: prefix))
+    return try JSONDecoder().decode(WalletCatalogue.Snapshot.self, from: clear.dropFirst(4))
+  }
+
+  func recoveredSwapPhase(_ record: WalletRecord) throws -> String? {
+    guard let snapshot = try retainedCatalogueSnapshot(record) else { return nil }
+    let swaps = snapshot.history.filter { $0.domain == "gizu-swap" }
+    guard !swaps.isEmpty else { return nil }
+    guard swaps.count == 1, let row = swaps.first, let generation = row.generation,
+      let phase = try? StoredSwapFile.cataloguePhase(swapObject(row.data), walletId: record.id, generation: generation)
+    else { return "PROGRESS_UNAVAILABLE" }
+    return phase
   }
 
   func requireReconciledCatalogue() throws {
@@ -166,6 +188,56 @@ internal final class WalletStorage {
     return encoded
   }
 
+  func saveRobinhoodAllocation(_ expected: WalletRecord, plan: RobinhoodAllocation) throws {
+    Self.vaultAllocationLock.lock()
+    defer { Self.vaultAllocationLock.unlock() }
+    let current = try load()
+    defer { current.close() }
+    try require(current.id == expected.id && current.journalId == current.id && expected.journalId == current.journalId && expected.entropy == current.entropy && current.id == plan.walletId &&
+      current.verified && !current.discoveryRecoveryRequired && !current.earnRecoveryRequired)
+    if let saved = try RobinhoodAllocation.saved(current) {
+      try require(saved == plan)
+      return
+    }
+    guard var rows = try JSONSerialization.jsonObject(with: Data(current.earnCycles.utf8)) as? [[String:Any]]
+    else { throw WalletFailure.invalid }
+    let greatest = max(current.discoveryHighWater, current.earnCycleIndex, rows.compactMap { $0["cycleIndex"] as? Int }.max() ?? 0)
+    try require(plan.cycle == greatest + 1)
+    if rows.isEmpty && current.earnChain != 0 {
+      let profile = current.earnChain == 1 ? "ethereum-usdc" : "robinhood-usdg"
+      rows.append(["cycleIndex": current.earnCycleIndex, "chainId": current.earnChain,
+        "intentId": storedEarnIntentIdentity(walletId: current.id, profile: profile, cycleIndex: current.earnCycleIndex).id])
+    }
+    rows.append(plan.row)
+    try saveRobinhoodCycles(current,rows:rows)
+  }
+
+  func finishRobinhoodAllocation(_ expected: WalletRecord, plan: RobinhoodAllocation) throws {
+    Self.vaultAllocationLock.lock()
+    defer { Self.vaultAllocationLock.unlock() }
+    let current = try load()
+    defer { current.close() }
+    try require(current.verified && current.id == expected.id && current.id == current.journalId &&
+      current.journalId == expected.journalId && !current.discoveryRecoveryRequired && !current.earnRecoveryRequired)
+    guard try RobinhoodAllocation.saved(current) == plan,
+      let row = try EarnFlowJournal(store:self,record:current).privateFunding(forCycle:plan.cycle),
+      row.id == plan.id, row.distribution == plan.weights, row.complete, row.depositSlot == row.legs.count,
+      var rows = try JSONSerialization.jsonObject(with:Data(current.earnCycles.utf8)) as? [[String:Any]],
+      let i = rows.firstIndex(where: { $0["depositJourneyId"] as? String == plan.id }) else { throw WalletFailure.invalid }
+    rows[i]["depositFinished"] = true
+    try saveRobinhoodCycles(current,rows:rows)
+  }
+
+  private func saveRobinhoodCycles(_ current: WalletRecord, rows:[[String:Any]]) throws {
+    // Keep the selected intent: other Earn operations may still reference it.
+    let updated = try WalletRecord(id: current.id, credential: current.credential, entropy: Data(current.entropy),
+      verified: true, journalId: current.journalId, roleRegistry: current.roleRegistry, earnChain: current.earnChain,
+      earnCycleIndex: current.earnCycleIndex, earnCycles: String(decoding: JSONSerialization.data(withJSONObject: rows), as: UTF8.self),
+      discoveryHighWater: current.discoveryHighWater, catalogueRevision: current.catalogueRevision)
+    defer { updated.close() }
+    try save(updated)
+  }
+
   /// Freeze the per-wallet gas suballocation before preparing any payout. A retry
   /// may read the same value; it cannot change the original distribution or reserve.
   func freezeEarnGasReserve(_ expected: WalletRecord, intentId: String, gasReserveJson: String) throws -> String {
@@ -212,10 +284,12 @@ internal final class WalletStorage {
     try require(current.earnChain == 0 || current.earnChain == chain || current.earnRecoveryRequired)
     if current.earnChain == chain { return }
     var cycles = current.earnCycles
-    if current.earnChain == 0 && !current.earnRecoveryRequired && cycles == "[]" {
+    if current.earnChain == 0 && !current.earnRecoveryRequired {
       let profile = chain == 1 ? "ethereum-usdc" : "robinhood-usdg"
-      let rows: [[String: Any]] = [["cycleIndex": 0, "chainId": chain,
-        "privateAccount": "shared", "intentId": "earn-v1:\(current.id.lowercased()):\(profile)"]]
+      guard var rows = try JSONSerialization.jsonObject(with:Data(cycles.utf8)) as? [[String:Any]],
+        !rows.contains(where: { $0["cycleIndex"] as? Int == current.earnCycleIndex }) else { throw WalletFailure.invalid }
+      rows.append(["cycleIndex": current.earnCycleIndex, "chainId": chain, "privateAccount": "shared",
+        "intentId": storedEarnIntentIdentity(walletId:current.id,profile:profile,cycleIndex:current.earnCycleIndex).id])
       cycles = String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self)
     }
     let updated = try WalletRecord(
@@ -281,5 +355,50 @@ internal final class WalletStorage {
       discoveryRecoveryRequired = try values.decodeIfPresent(Bool.self, forKey: .discoveryRecoveryRequired) ?? false
       earnCycles = try values.decodeIfPresent(String.self, forKey: .earnCycles) ?? "[]"
     }
+  }
+}
+
+internal struct RobinhoodAllocation: Equatable {
+  let walletId: String
+  let budget: String
+  let cycle: Int
+  let weights: [Int]
+  let id: String
+
+  init(walletId: String, budget: String, cycle: Int, weights: [Int], id: String = "deposit_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()) throws {
+    try require((1...1_000_000).contains(cycle) && (1...5).contains(weights.count))
+    _ = try earnDistributionAllocations(distribution: EarnFlowHost.encode(["version":1, "weightsBps":weights]),
+      creditedAtoms: budget, splitOffsetAtoms: "0")
+    self.walletId = walletId
+    self.budget = budget
+    self.cycle = cycle
+    self.weights = weights
+    self.id = id
+  }
+
+  var row: [String:Any] {
+    ["cycleIndex":cycle, "chainId":4663, "privateAccount":"shared", "investmentSlot":0,
+      "intentId":storedEarnIntentIdentity(walletId:walletId,profile:"robinhood-usdg",cycleIndex:cycle).id,
+      "distributionBudgetAtoms":budget, "distribution":["version":1,"weightsBps":weights] as [String:Any],
+      "depositFinished":false, "depositJourneyId":id]
+  }
+
+  func summary(_ wallet: WalletRecord) throws -> [String:Any] {
+    let amounts = try earnDistributionAllocations(distribution: EarnFlowHost.encode(["version":1,"weightsBps":weights]),
+      creditedAtoms:budget, splitOffsetAtoms:"0")
+    let owners = try deriveEarnDistributionAddresses(entropy:wallet.entropy, chainId:4663, cycleIndex:UInt32(cycle), count:UInt32(weights.count))
+    return ["planId":id,"budget":budget,"wallets":zip(owners,amounts).map { ["address":$0.0,"amount":$0.1] }]
+  }
+
+  static func saved(_ wallet: WalletRecord) throws -> Self? {
+    guard let rows = try JSONSerialization.jsonObject(with:Data(wallet.earnCycles.utf8)) as? [[String:Any]]
+    else { throw WalletFailure.invalid }
+    let open = rows.filter { $0["chainId"] as? Int == 4663 && $0["vaultRef"] == nil && $0["depositJourneyId"] != nil &&
+      $0["depositFinished"] as? Bool == false && $0["depositAbandoned"] as? Bool != true }
+    guard let row = open.first else { return nil }
+    guard open.count == 1, let distribution = row["distribution"] as? [String:Any],
+      let weights = distribution["weightsBps"] as? [Int], let budget = row["distributionBudgetAtoms"] as? String,
+      let cycle = row["cycleIndex"] as? Int, let id = row["depositJourneyId"] as? String else { throw WalletFailure.invalid }
+    return try Self(walletId:wallet.id,budget:budget,cycle:cycle,weights:weights,id:id)
   }
 }

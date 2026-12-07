@@ -28,12 +28,7 @@ function setup() {
     getSwapDeposit: jest.fn().mockResolvedValue({ fundingAddress: "0x" + "1".repeat(40) }),
     lock: jest.fn(),
   } satisfies StoredWalletBridge;
-  const view = render(
-    <AppRoot
-      accessService={createStoredWalletAccess(() => native)}
-      walletBalanceService={{ getBalance: jest.fn().mockResolvedValue("0") }}
-    />,
-  );
+  const view = render(<AppRoot accessService={createStoredWalletAccess(() => native)} />);
   return { ...native, unmount: view.unmount };
 }
 beforeEach(() => jest.spyOn(Linking, "getInitialURL").mockResolvedValue(null));

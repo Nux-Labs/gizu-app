@@ -119,8 +119,6 @@ function setup(saved: SponsoredOperation[] = [], available = true, privateAtoms 
         cancel: jest.fn(),
       }}
       earnRobinhoodService={service}
-      walletBalanceService={{ getBalance: jest.fn().mockResolvedValue("10000000") }}
-      walletTransferService={{ history: jest.fn(), send: jest.fn(), cancel: jest.fn() }}
       opportunityService={{
         list: jest.fn().mockResolvedValue({ list: [], page: 0, items: 8, total: 0 }),
         detail: jest.fn(),

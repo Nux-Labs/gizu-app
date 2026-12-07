@@ -20,9 +20,6 @@ async function session(
 ): Promise<WalletSession> {
   if (state.status !== "ready" || !/^[0-9a-f-]{36}$/i.test(state.walletId))
     throw new Error("Verified backup required");
-  const account = state.accounts?.find((item) => item.accountIndex === 0);
-  if (!account || account.chainId !== 10143 || !/^0x[0-9a-f]{40}$/i.test(account.address))
-    throw new Error("Invalid native wallet");
   const { fundingAddress } = await native.getSwapDeposit();
   if (!/^0x[0-9a-f]{40}$/i.test(fundingAddress)) throw new Error("Invalid native funding account");
   return {

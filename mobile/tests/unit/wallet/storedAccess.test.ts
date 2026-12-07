@@ -6,7 +6,7 @@ const pending: StoredWalletState = { status: "backupRequired", walletId };
 const ready: StoredWalletState = {
   status: "ready",
   walletId,
-  accounts: [{ accountIndex: 0, address: "0x" + "1".repeat(40), chainId: 10143 }],
+  accounts: [],
 };
 function setup(state: StoredWalletState = { status: "absent" }) {
   const native = {

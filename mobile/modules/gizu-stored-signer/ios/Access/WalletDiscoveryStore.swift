@@ -58,7 +58,7 @@ internal struct WalletDiscoveryState: Codable {
       "findings": findings.suffix(50).reversed().map(\.summary),
       "recoveryRequired": recoveryRequired,
     ]
-    if catalogueRevision != nil { value["canReviewRestoredPayments"] = true }
+    if catalogueRevision != nil { value["catalogueReadOnly"] = true }
     if paused && !running {
       value["messageCode"] = providerUnavailable ? "scanUnavailable" : "scanIncomplete"
     }

@@ -4,6 +4,8 @@ import Foundation
 internal enum EarnValues {
   static let vault = "0x55C1B6e461a6334B567bAF0FEb5D728715446f05"
   static let usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+  static let robinhoodRouter = "0xcc108538f36242d6e0d6b9255f6d9ccd137d70fe"
+  static let robinhoodVault = "0xbeeff033f34c046626b8d0a041844c5d1a5409dd"
   static let router = "0x02912516d49dE997db75B9D7858faAE59209650B"
   static func addressWord(_ value: String) throws -> String {
     try require(value.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil)

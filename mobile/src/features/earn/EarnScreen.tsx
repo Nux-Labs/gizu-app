@@ -1,3 +1,4 @@
+import { RobinhoodDepositPreview } from "./RobinhoodDepositPreview";
 import { PrivateDepositReview, parseFunding, type FundedDeposit } from "./PrivateDepositReview";
 import { getStoredEarnSigner } from "@/services/wallet/nativeBridge";
 import { DepositJourneyScreen } from "./DepositJourneyScreen";
@@ -65,7 +66,7 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
   const vault = load.opportunity;
   if (target) return <DepositJourneyScreen vault={target} />;
   const profile = catalogEarnProfile(vault);
-  if (profile === "robinhood-usdg") return <DepositJourneyScreen profileId={profile} />;
+  if (profile === "robinhood-usdg") return <RobinhoodDepositEntry />;
   if (profile) return <CatalogEarnStart profile={profile} />;
   return (
     <Screen>
@@ -82,6 +83,22 @@ function CatalogEarnEntry({ opportunityId }: { opportunityId: string }) {
         Deposits to this vault are not available in Gizu yet. No funds have moved.
       </Typography>
     </Screen>
+  );
+}
+
+function RobinhoodDepositEntry() {
+  const walletId = useFundingWallet().session.walletId ?? "";
+  const signer = useMemo(() => getStoredEarnSigner(), []);
+  const review = signer?.reviewRobinhoodDeposit;
+  return review ? (
+    <RobinhoodDepositPreview
+      key={walletId}
+      walletId={walletId}
+      review={review}
+      allocation={signer?.robinhoodAllocation}
+    />
+  ) : (
+    <DepositJourneyScreen profileId="robinhood-usdg" />
   );
 }
 
@@ -201,10 +218,12 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
   const intent = earn.state && "intentId" in earn.state ? earn.state : null;
   const recovery = earn.state?.status === "recoveryRequired";
   const portfolio = useOptionalMainnetWallet();
-  const restoredPosition = portfolioVaultPosition(portfolio?.snapshot, "ethereum-usdc");
-  const showRestoredPosition =
-    restoredPosition?.readOnly &&
-    (!restoredPosition.complete || restoredPosition.shareAtoms !== "0");
+  const restoredPositions = profiles.flatMap((profileId) => {
+    const position = portfolioVaultPosition(portfolio?.snapshot, profileId);
+    return position?.readOnly && (!position.complete || position.shareAtoms !== "0")
+      ? [{ profileId, position }]
+      : [];
+  });
   const privateSigner = useMemo(() => getStoredEarnSigner(), []);
   const [completed, setCompleted] = useState<FundedDeposit | null>(null);
   const [openFunded, setOpenFunded] = useState(false);
@@ -235,7 +254,7 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
   if (openFunded && currentDeposit) return <FundedDepositScreen deposit={currentDeposit} />;
   if (newDeposit)
     return newDeposit === "robinhood-usdg" ? (
-      <DepositJourneyScreen profileId={newDeposit} />
+      <RobinhoodDepositEntry />
     ) : (
       <CatalogEarnStart profile={newDeposit} />
     );
@@ -257,14 +276,21 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
             onPress={() => setNewDeposit("ethereum-usdc")}
           />
         )}
-      {showRestoredPosition && (
-        <Surface>
+      {!recovery && privateSigner?.reviewRobinhoodDeposit && (
+        <Button
+          label="Preview a Robinhood deposit from private USDC"
+          variant="secondary"
+          onPress={() => setNewDeposit("robinhood-usdg")}
+        />
+      )}
+      {restoredPositions.map(({ profileId, position }) => (
+        <Surface key={profileId}>
           <View className="gap-2 p-5">
-            <Typography variant="heading">{vaultNames["ethereum-usdc"]}</Typography>
-            <VaultPositionSummary position={restoredPosition} />
+            <Typography variant="heading">{vaultNames[profileId]}</Typography>
+            <VaultPositionSummary position={position} />
           </View>
         </Surface>
-      )}
+      ))}
       {earn.cycles.length > 1 &&
         earn.cycles
           .filter((cycle) => !profile || cycle.profileId === profile)
@@ -296,7 +322,7 @@ function EarnJourney({ profile }: { profile?: EarnProfileId }) {
         <Typography accessibilityLiveRegion="polite">Checking saved earn intent…</Typography>
       ) : intent ? (
         <>
-          {(!showRestoredPosition || intent.profileId !== "ethereum-usdc") && (
+          {!restoredPositions.some(({ profileId }) => profileId === intent.profileId) && (
             <Typography variant="heading">{earnProfiles[intent.profileId].name}</Typography>
           )}
           <Button

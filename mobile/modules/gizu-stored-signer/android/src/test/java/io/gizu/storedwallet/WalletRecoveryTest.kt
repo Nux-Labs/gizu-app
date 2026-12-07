@@ -101,6 +101,94 @@ class WalletRecoveryTest {
   ) = WalletRecoveryEngine(store, state, remote, { history }, retain, observe)
 
   @Test
+  fun iosBatchRestoreRetainsEvidenceAcrossRestartWithoutEnablingSubmission() = runBlocking {
+    val fixture =
+      checkNotNull(javaClass.getResourceAsStream("/ios-multiwallet-swap-catalogue.json"))
+        .bufferedReader()
+        .use { JSONObject(it.readText()) }
+    val history = fixture.getJSONArray("history")
+    val remote = Remote()
+    val id = wallet().use { it.id }
+    suspend fun publish(revision: Long, content: JSONObject) {
+      wallet().use { record ->
+        WalletRecoveryCrypto(record.entropy).use { crypto ->
+          val clear = content.toString().toByteArray()
+          val pages = JSONArray()
+          for (offset in clear.indices step 65536) {
+            val page = crypto.pageLocator("fixture-$revision-$offset")
+            val chunk = clear.copyOfRange(offset, minOf(offset + 65536, clear.size))
+            remote.put(page, crypto.token, 0, crypto.encrypt(page, 1, chunk))
+            pages.put(page)
+          }
+          val digest =
+            java.security.MessageDigest.getInstance("SHA-256").digest(clear).joinToString("") {
+              "%02x".format(it)
+            }
+          val manifest =
+            JSONObject()
+              .put("version", 1)
+              .put("size", clear.size)
+              .put("digest", digest)
+              .put("pages", pages)
+              .toString()
+              .toByteArray()
+          remote.put(
+            crypto.locator,
+            crypto.token,
+            revision - 1,
+            crypto.encrypt(crypto.locator, revision, manifest),
+          )
+        }
+      }
+    }
+    publish(1, fixture)
+    val target = WalletStore(MemoryFile(), Keys())
+    wallet().use { target.restore(it) }
+    val state = MemoryFile()
+    val file = MemoryFile()
+    val key = Keys().create()
+    fun receiver() =
+      WalletRecoveryEngine(
+        target,
+        state,
+        remote,
+        retainHistory = { _, _ -> error("Imported executable history") },
+        observeCycle = { _, _, _ -> 0 },
+        reconcileRestored = { error("Activated foreign swap") },
+        iosSwapArchive = { IosSwapArchive(file, key, it) },
+      )
+    val published = remote.objects.toMap()
+    file.fail = true
+    assertTrue(runCatching { receiver().restore(id) }.isFailure)
+    assertTrue(runCatching { receiver().sync(id) }.isFailure)
+    file.fail = false
+    repeat(2) {
+      val restored = receiver().restore(id)
+      assertEquals(true, restored["catalogueReadOnly"])
+      assertEquals("FUNDING", restored["savedSwapPhase"])
+      assertEquals(true, restored["recoveryRequired"])
+    }
+    assertEquals("FUNDING", receiver().status(id)["savedSwapPhase"])
+    target.load().use {
+      val clear = IosSwapArchive(file, key, it).read()
+      assertTrue(nativeJsonEqual(fixture, JSONObject(String(clear))))
+      assertFalse(String(file.read()).contains("avalanche_parent"))
+    }
+    assertTrue(runCatching { receiver().sync(id) }.isFailure)
+    assertEquals(published, remote.objects)
+    val swap = history.objects().single { it.getString("domain") == "gizu-swap" }
+    val root = JSONObject(swap.getString("data"))
+    root.getJSONObject("batch").put("paused", true)
+    swap.put("data", root.toString())
+    history.objects().forEach { it.put("snapshotRevision", 2) }
+    publish(2, fixture)
+    assertEquals("PAUSED", receiver().restore(id)["savedSwapPhase"])
+    remote.objects.putAll(published)
+    assertTrue(runCatching { receiver().restore(id) }.isFailure)
+    assertEquals("PAUSED", receiver().status(id)["savedSwapPhase"])
+  }
+
+  @Test
   fun hkdfDomainsAuthenticatedLocatorRevisionAndTampering() {
     WalletRecoveryCrypto(ByteArray(32) { it.toByte() }).use { crypto ->
       assertEquals(64, crypto.locator.length)

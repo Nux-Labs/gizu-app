@@ -1,3 +1,4 @@
+import { createWalletRecoveryService } from "@/services/wallet/recovery";
 import { act, fireEvent, render, screen, userEvent, waitFor } from "@testing-library/react-native";
 import { WalletRecoveryAction } from "@/features/account/WalletRecoveryAction";
 import type { WalletRecoveryService, WalletRecoveryStatus } from "@/domain/wallet/recovery";
@@ -192,18 +193,21 @@ test("a restored iOS wallet can discover and resume with no catalogue sync capab
   expect(api.discover).toHaveBeenLastCalledWith("wallet", 2);
 });
 
-test("read-only iOS recovery opens read-only payment review for the active wallet", async () => {
+test("read-only iOS recovery keeps the wallet locked without offering retired payments", async () => {
   const api = { ...service(), reviewPayments: jest.fn().mockResolvedValue(undefined) };
   api.available.mockResolvedValue({ recovery: false, discovery: true });
   api.status.mockResolvedValue({
     ...initial,
     recoveryRequired: true,
-    canReviewRestoredPayments: true,
+    catalogueReadOnly: true,
+    savedSwapPhase: "FUNDING",
   });
   render(<WalletRecoveryAction walletId="restored" service={api} />);
-  await userEvent.press(await screen.findByRole("button", { name: "Pending payments" }));
+  await screen.findByText(/This wallet was restored read-only/);
+  expect(screen.queryByRole("button", { name: "Pending payments" })).toBeNull();
   expect(screen.getByText(/This wallet was restored read-only/)).toBeVisible();
-  expect(api.reviewPayments).toHaveBeenCalledWith("restored");
+  expect(screen.getByText("Swap at last sync · funding")).toBeVisible();
+  expect(api.reviewPayments).not.toHaveBeenCalled();
   expect(api.sync).not.toHaveBeenCalled();
   expect(api.cancel).not.toHaveBeenCalled();
 });
@@ -214,9 +218,87 @@ test("an original iOS wallet can sync transfer activity independently of catalog
   api.status.mockResolvedValue({ ...initial, canSyncCatalogue: true });
   render(<WalletRecoveryAction walletId="original" service={api} />);
   await userEvent.press(
-    await screen.findByRole("button", { name: "Sync encrypted transfer activity" }),
+    await screen.findByRole("button", { name: "Sync encrypted wallet activity" }),
   );
   expect(api.sync).toHaveBeenCalledWith("original");
   expect(await screen.findByText(/Recovery metadata synced · revision 3/)).toBeVisible();
   expect(api.restore).not.toHaveBeenCalled();
+});
+
+test("Android shows the saved iOS Swap phase and can restore a later checkpoint", async () => {
+  const api = service();
+  const restored = {
+    ...initial,
+    catalogueReadOnly: true,
+    recoveryRequired: true,
+    savedSwapPhase: "FUNDING",
+  };
+  api.status.mockResolvedValue(restored);
+  api.restore.mockResolvedValue({ ...restored, savedSwapPhase: "PAUSED" });
+  render(<WalletRecoveryAction walletId="wallet" service={api} />);
+  expect(await screen.findByText("Swap at last sync · funding")).toBeVisible();
+  expect(screen.getByText(/Use the original iPhone to manage this Swap/)).toBeVisible();
+  expect(screen.queryByText("Recovery metadata needs syncing.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sync encrypted recovery" })).toBeNull();
+  await userEvent.press(screen.getByRole("button", { name: "Restore saved wallet catalogue" }));
+  expect(await screen.findByText("Swap at last sync · paused")).toBeVisible();
+  expect(api.sync).not.toHaveBeenCalled();
+});
+
+test("iOS shows all six discovery networks after scanning and after reopening Account", async () => {
+  const assets = [
+    [
+      1,
+      "Ethereum",
+      ["ETH", "USDC", "WETH", "Vault shares", "USDT"],
+      "ETH, USDC, WETH, Vault shares, USDT",
+    ],
+    [4663, "Robinhood", ["USDG"], "USDG"],
+    [143, "Monad", ["MON"], "MON"],
+    [8453, "Base", ["USDC", "eip155:8453:0x" + "a".repeat(40)], "USDC, Vault shares"],
+    [42161, "Arbitrum One", ["USDC", "unrecognized asset description"], "USDC, Other asset"],
+    [43114, "Avalanche", ["AVAX"], "AVAX"],
+  ] as const;
+  const progress = {
+    ...initial,
+    phase: "ready",
+    scanTargetCycle: 2,
+    scannedThroughCycle: 2,
+    scannedCandidates: 144,
+    discoveredWallets: 6,
+    recoveryRequired: true,
+    findings: assets.map(([chainId, , tokens]) => ({
+      chainId,
+      cycle: 1,
+      role: "hold",
+      assets: tokens,
+    })),
+  };
+  const native = {
+    getWalletRecoveryStatus: jest
+      .fn()
+      .mockResolvedValueOnce({ ...initial, recoveryRequired: true })
+      .mockResolvedValue(progress),
+    discoverWallets: jest.fn().mockResolvedValue(progress),
+    syncWalletRecovery: jest.fn(),
+    restoreWalletRecovery: jest.fn(),
+    cancelWalletDiscovery: jest.fn(),
+  };
+  const service = createWalletRecoveryService(
+    () => native,
+    async () => ({ walletDiscovery: true }),
+  );
+  const account = <WalletRecoveryAction walletId="wallet" service={service} />;
+  const view = render(account);
+  await userEvent.press(await screen.findByRole("button", { name: "Scan for more wallets" }));
+  async function checkFindings() {
+    expect(await screen.findByText("144 wallets checked · 6 with funds")).toBeVisible();
+    for (const [, network, , labels] of assets)
+      expect(screen.getByText(network + " · Cycle 1 · Holding wallet · " + labels)).toBeVisible();
+  }
+  await checkFindings();
+  view.unmount();
+  render(account);
+  await checkFindings();
+  expect(native.discoverWallets).toHaveBeenCalledTimes(1);
 });

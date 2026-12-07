@@ -24,7 +24,7 @@ import Foundation
       let expected = try b.settlementExpected(record)
       if record.settlement == nil {
         let auth = try await earnSharedReturnRead(wallet,account:b.account,api:api)
-        let response = try await api.sourceSettlement(["expected":expected,"signedData":["standard":"erc191","payload":auth.payload,"signature":auth.signature]])
+        let response = try await api.earnSettlement(["expected":expected,"signedData":["standard":"erc191","payload":auth.payload,"signature":auth.signature]])
         guard try b.verifySettlement(response,expected:expected,at:Int64(now())) else { return true }
         record.settlement = try EarnFlowHost.encode(response)
       }
@@ -107,6 +107,9 @@ import Foundation
     try ledger.adoptSigned(parentId:b.id,sourceId:b.id,chainId:b.chain,token:fundingUsdc(b.chain),owner:b.owner,budgetAtoms:b.budget,operationId:b.id)
     record.handedOff = true
     saved = try flow.saveSource(saved,child:child,record:record)
+    try await flow.checkpointSignedActivity(authority: check)
+    try check()
+    try require(deadline > rpc.now())
     if b.chain == 43114 {
       let ack = try EarnValues.object(await api.sourceRelay(chain:b.chain,method:"submit",params:[EarnFlowHost.object(raw)]))
       try require(try ack["sourceChainId"] as? Int == b.chain && EarnValues.hash(rpcText(ack,"quoteHash")) == hash)

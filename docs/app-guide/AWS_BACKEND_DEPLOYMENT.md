@@ -208,6 +208,13 @@ portable. See [recovery persistence](../../backend/docs/wallet-recovery.md).
    A new execution fetches the latest `main` source, tests/builds/pushes it,
    then updates the ECS service with that build's tagged image.
 
+The standard ECS deploy action uses the task definition attached to the service
+as its starting point. Before starting the release, attach the revision with the
+required configuration changes and wait for the service to stabilize. For the
+Telegram-only waitlist rollout, use a revision with the four Telegram secret
+mappings and omit the Postmark token mapping. After the new image is healthy,
+register and test the [Telegram webhook](BACKEND_DEPLOYMENT.md#telegram-signups).
+
 ## Verify and migrate
 
 Verify health, chains/catalogs, database writes, provider access, and prospective

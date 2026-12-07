@@ -68,14 +68,16 @@ internal struct EarnFlowRecord: Codable {
 
 /// Each mutation runs synchronously in the module's exclusive wallet ceremony.
 /// A crash after claiming a child always resumes through its provider's read-only lookup.
-internal final class EarnFlowJournal {
-  private let store: WalletStorage
-  private let generation: String
-  private let walletId: String
+internal final class EarnFlowJournal: EarnCatalogueJournal {
+  let store: WalletStorage
+  let generation: String
+  let walletId: String
+  let catalogueRemote: CatalogueObjects
   private var name: String { "gizu-earn-flow-\(generation).enc" }
   private var aad: Data { Data("gizu:earn-flow:v3:\(walletId):\(generation)".utf8) }
 
-  init(store: WalletStorage, record: WalletRecord) {
+  init(store: WalletStorage, record: WalletRecord, catalogueRemote: CatalogueObjects = WalletCatalogueRemote()) {
+    self.catalogueRemote = catalogueRemote
     self.store = store
     generation = record.journalId
     walletId = record.id
@@ -130,36 +132,119 @@ internal final class EarnFlowJournal {
     }
     return digest
   }
+  /// Carry the committed manifest and its reachable immutable bytes. Abandoned writes
+  /// and superseded revisions can share this directory but are outside the manifest.
+  func catalogueData() throws -> [String: Any] {
+    let manifest = try load()
+    var blobs: [String: String] = [:]
+    var encodedSize = 0
+    func include(_ id: String) throws -> Data {
+      try require(id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+      let bytes = try blob(id)
+      try require(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == id)
+      if blobs[id] == nil {
+        encodedSize += 4 * ((bytes.count + 2) / 3)
+        try require(encodedSize <= WalletCatalogue.maxSize)
+        blobs[id] = bytes.base64EncodedString()
+      }
+      return bytes
+    }
+    func includeRow(_ row: EarnFlowRecord) throws {
+      for references in [row.sourceBlobs, row.evidenceBlobs, row.guardedTranscripts] {
+        for id in (references ?? [:]).values where blobs[id] == nil { _ = try include(id) }
+      }
+      if let id = row.payoutBlob { _ = try include(id) }
+      for first in (row.archivedReturns ?? [:]).values {
+        var link: String? = first
+        var visited = Set<String>()
+        while let id = link {
+          try require(visited.insert(id).inserted)
+          let node = try JSONDecoder().decode(ReturnArchive.self, from: include(id))
+          _ = try include(node.transcript)
+          link = node.previous
+        }
+      }
+    }
+    func includePointer(_ pointer: Pointer) throws {
+      let row = try JSONDecoder().decode(EarnFlowRecord.self, from: include(pointer.body))
+      try require(row.id == pointer.id)
+      if blobs[pointer.registry] == nil { _ = try include(pointer.registry) }
+      try includeRow(row)
+    }
+    for row in manifest.records { try includeRow(row) }
+    for pointer in manifest.active ?? [] { try includePointer(pointer) }
+    var archive = manifest.archive
+    var visited = Set<String>()
+    while let id = archive {
+      try require(visited.insert(id).inserted)
+      let node = try JSONDecoder().decode(Archive.self, from: include(id))
+      try includePointer(node.row)
+      archive = node.previous
+    }
+    for references in [manifest.waiting, manifest.completedFunding] {
+      for id in (references ?? [:]).values where blobs[id] == nil { _ = try include(id) }
+    }
+    if let id = manifest.privateFundingBlob { _ = try include(id) }
+    return ["version": 1, "walletId": walletId, "generation": generation,
+      "manifest": try JSONSerialization.jsonObject(with: JSONEncoder().encode(manifest)), "blobs": blobs]
+  }
+
   func privateFunding() throws -> LegacyPrivateFunding? {
     guard let digest = try load().privateFundingBlob else { return nil }
     return try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob(digest))
   }
 
   func privateFunding(forCycle cycle: Int) throws -> LegacyPrivateFunding? {
-    if let latest = try privateFunding(), !latest.complete || latest.cycle == cycle { return latest }
+    if let latest = try privateFunding(), latest.reserved || latest.cycle == cycle { return latest }
     guard let digest = try load().completedFunding?[String(cycle)] else { return nil }
     return try JSONDecoder().decode(LegacyPrivateFunding.self, from:blob(digest))
   }
 
-  func savePrivateFunding(_ next: LegacyPrivateFunding, replacing old: LegacyPrivateFunding?) throws {
+  func savePrivateFunding(_ next: LegacyPrivateFunding, replacing old: LegacyPrivateFunding?, expiredGas: Bool = false) throws {
     var contents = try mutable()
     let current = try contents.privateFundingBlob.map {
       try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob($0))
     }
-    if old == nil, let current {
-      try require(current.complete && next.cycle != current.cycle && contents.completedFunding?[String(next.cycle)] == nil)
+    if let current, next.cycle != current.cycle {
+      try require(!current.reserved)
       var completed = contents.completedFunding ?? [:]
+      let archived = try completed.removeValue(forKey: String(next.cycle)).map {
+        try JSONDecoder().decode(LegacyPrivateFunding.self, from: blob($0))
+      }
+      try require(archived == old)
       completed[String(current.cycle)] = contents.privateFundingBlob
       contents.completedFunding = completed
     } else { try require(current == old) }
-    try require(next.legs.count == 2)
+    try EarnGasFunding.validateTransition(from: old?.gas, to: next.gas, expired: expiredGas)
+    try require(next.legs.count == (next.distribution?.count ?? 2) && (1...5).contains(next.legs.count) &&
+      (next.gas == nil || (next.distribution == nil && next.complete)))
+    if let weights = next.distribution {
+      _ = try earnDistributionAllocations(distribution:EarnFlowHost.encode(["version":1,"weightsBps":weights]),
+        creditedAtoms:next.budget,splitOffsetAtoms:"0")
+    }
     for leg in next.legs {
       try require((leg.quote == nil) == (leg.signed == nil))
       try require(leg.signed != nil || (!leg.submitted && leg.received == nil && leg.scan == nil))
     }
-    try require(next.legs[0].received != nil || next.legs[1] == LegacyPrivateFunding.Leg())
+    try require(next.legs.dropFirst(next.slot + 1).allSatisfy { $0 == LegacyPrivateFunding.Leg() })
+    if let deposits = next.deposits {
+      try require(next.distribution != nil && next.complete && deposits.count == next.legs.count)
+      for d in deposits {
+        try require((d.signed == nil) == (d.hash == nil) && (d.signed == nil) == (d.proposal == nil))
+        try require(d.tx == nil || d.signed != nil)
+        try require((d.shares == nil && d.reverted != true) == (d.tx == nil))
+      }
+      let before = old?.deposits ?? Array(repeating:LegacyPrivateFunding.Deposit(),count:deposits.count)
+      try require(old?.complete == true && before.count == deposits.count)
+      for (i,d) in deposits.enumerated() where d != before[i] {
+        let prior = before[i]
+        try require(i == old?.depositSlot && prior.tx == nil &&
+          (prior.authorization == nil || prior.authorization == d.authorization) &&
+          (prior.signed == nil || (prior.signed == d.signed && prior.hash == d.hash && prior.proposal == d.proposal)))
+      }
+    } else { try require(old?.deposits == nil) }
     if let old {
-      try require(old.id == next.id && old.budget == next.budget && old.cycle == next.cycle)
+      try require(old.id == next.id && old.budget == next.budget && old.cycle == next.cycle && old.distribution == next.distribution)
       for (index, pair) in zip(old.legs, next.legs).enumerated() {
         let (before, after) = pair
         if index != old.slot { try require(before == after) }

@@ -29,6 +29,8 @@ docker run -d --platform linux/amd64 --name "$name-api" --network "$name" \
   -e DATABASE_URL=postgresql://postgres:smoke-only@db:5432/gizu \
   -e MERKL_API_URL=https://example.invalid -e MERKL_API_KEY=smoke-only \
   -e ONEINCH_API_KEY=smoke-only -e AURORA_API_KEY=smoke-only -e PIMLICO_API_KEY=smoke-only \
+  -e POSTMARK_SERVER_TOKEN=smoke-only -e POSTMARK_REPLY_TO=team@example.com \
+  -e TELEGRAM_BOT_TOKEN=smoke-only -e TELEGRAM_CHAT_ID=-1001234567890 \
   -e EARN_GATEWAY_RECOVERY_KEY=1111111111111111111111111111111111111111111111111111111111111111 \
   "$image" >/dev/null
 ready=0
@@ -47,4 +49,4 @@ docker exec "$name-api" /app/backend/.runtime/anvil-v1.8.3/anvil-fork --version
 docker stop --time 30 "$name-api" >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' "$name-api")
 [[ $code == 0 ]] || { echo "Expected clean SIGTERM shutdown, got exit code $code" >&2; exit 1; }
-echo 'PostgreSQL 18 health, packaged Anvil, RDS CA presence and clean SIGTERM shutdown passed'
+echo 'PostgreSQL 18 health, signup notification startup, packaged Anvil, RDS CA presence and clean SIGTERM shutdown passed'

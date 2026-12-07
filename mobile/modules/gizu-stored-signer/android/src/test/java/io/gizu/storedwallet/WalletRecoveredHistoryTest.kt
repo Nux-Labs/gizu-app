@@ -9,7 +9,7 @@ import org.junit.Test
 
 class WalletRecoveredHistoryTest {
   @Test
-  fun restoresTransferPublishedByIosBeforeBroadcast() {
+  fun skipsLegacySignedIosTransferDuringRestore() {
     val objects =
       checkNotNull(javaClass.getResourceAsStream("/ios-signed-transfer-catalogue.json")).use {
         JSONObject(it.bufferedReader().readText())
@@ -26,26 +26,11 @@ class WalletRecoveredHistoryTest {
         JSONObject(history.getJSONObject(0).getString("data"))
           .getJSONArray("operations")
           .getJSONObject(0)
-      importer().import(history)
-      val journal =
-        OperationJournal(
-          files.getValue("gizu-operations-$current.enc"),
-          { key },
-          wallet,
-          current,
-        ) { _, _ ->
-          fail("Import must not submit a transfer")
-        }
-      val imported = journal.get(source.getString("operationId"))
-      val step = imported.steps().single()
-      assertEquals("unknown", step.getString("status"))
-      assertTrue(imported.blocked())
-      assertEquals(source.steps().single().getString("raw"), step.getString("raw"))
-      assertEquals(
-        source.steps().single().getString("transactionHash"),
-        step.getString("transactionHash"),
-      )
-      assertEquals("1000000000000000", step.getString("valueWei"))
+      assertTrue(source.steps().single().getString("raw").isNotEmpty())
+      val retained = currentRecoveryHistory(history)
+      importer().import(retained)
+      assertEquals(0, retained.length())
+      assertFalse(files.containsKey("gizu-operations-$current.enc"))
     }
   }
 

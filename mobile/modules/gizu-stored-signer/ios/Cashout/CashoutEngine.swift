@@ -6,13 +6,14 @@ internal final class CashoutEngine {
   private let gateway: CashoutGateway
   private let read: (CashoutSource) async throws -> [String: Any]
   private let authority: () throws -> Void
+  private let checkpoint: () async throws -> Void
   private let catalogue: (WalletRecord) throws -> [CashoutSource]
   private let assertCanStart: (WalletRecord) throws -> Void
 
   init(
     store: WalletStorage, journal: CashoutJournal, gateway: CashoutGateway,
     read: @escaping (CashoutSource) async throws -> [String: Any],
-    authority: @escaping () throws -> Void,
+    authority: @escaping () throws -> Void, checkpoint: @escaping () async throws -> Void = {},
     catalogue: @escaping (WalletRecord) throws -> [CashoutSource],
     assertCanStart: @escaping (WalletRecord) throws -> Void
   ) {
@@ -21,6 +22,7 @@ internal final class CashoutEngine {
     self.gateway = gateway
     self.read = read
     self.authority = authority
+    self.checkpoint = checkpoint
     self.catalogue = catalogue
     self.assertCanStart = assertCanStart
   }
@@ -271,6 +273,8 @@ internal final class CashoutEngine {
       try authority()
       try Task.checkCancellation()
       guard let signed = row.children[i].signedData else { throw WalletFailure.invalid }
+      try await checkpoint()
+      try wallet { _ in () }
       do {
         let response = try await gateway.submit(signed)
         row = try journal.update(row) {

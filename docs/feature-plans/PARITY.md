@@ -58,7 +58,7 @@ Physical-iPhone testing is complete. The API is deployed on AWS at
 ## Runtime modes
 
 `mobile/App.tsx` starts `AppRoot` with native stored-wallet access. Development-only
-entries are `debug:ui`, `debug:stored-wallet` and `debug:testnet`; release builds
+entries are `debug:ui` and `debug:stored-wallet`; release builds
 reject debug entries. Simulated passkey startup and legacy signer diagnostics are
 disconnected. Fixtures remain injectable in tests; the UI playground is visual,
 not a second wallet product.
@@ -76,7 +76,7 @@ not persist or enroll anyone.
 | Home                            | Observed USD total, public/private cash, tracked tokens and supported vault positions                        | Synthetic portfolio/chart fixtures                                                 |
 | Vaults                          | Backend catalog, qualification, filters, paging, details and supported Earn entry                            | Fixture discovery/detail journeys                                                  |
 | Swap                            | Native confidential buy, capability-gated iOS/Android selected-token sell, saved resume/cancel/recovery      | Mocked public-contract and interaction checks                                      |
-| Receive / Send                  | Public Monad USDC receiving address; direct public Send unavailable                                          | Historical six-decimal transfer fixtures; explicit testnet harness uses native MON |
+| Receive / Send                  | Public Monad USDC receiving address; direct public Send unavailable                                          | Historical six-decimal transfer fixtures                                           |
 | Withdraw from Gizu              | Separate private-cash distribution, gated by native methods and capability                                   | Injected withdrawal service journeys                                               |
 | Activity                        | Local completed/cancelled swap summaries; private credit and legacy public return distinguished              | Session fixture activity                                                           |
 | Earn                            | Android guided Robinhood deposit and saved investment management; staged Ethereum flow                       | Service and real-screen fixtures                                                   |

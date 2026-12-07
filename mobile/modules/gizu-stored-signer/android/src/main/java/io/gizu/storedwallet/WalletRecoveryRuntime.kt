@@ -11,7 +11,6 @@ import uniffi.gizu_stored_signer_core.walletDiscoveryCandidates
 internal val walletRecoveryHistoryDomains =
   mapOf(
     "gizu-discovered-wallets" to "gizu-discovered-wallets",
-    "gizu-operations" to "gizu-stored-operations",
     "gizu-swap" to "gizu-swap",
     // The swap asset ledger: which tokens swaps bought, so a restored wallet still shows them.
     "gizu-holdings" to "gizu-holdings",
@@ -26,6 +25,17 @@ internal val walletRecoveryHistoryDomains =
     "gizu-funding-reservations" to "gizu-funding-reservations",
   )
 
+/** The ordinary operation journal contained only native MON on retired chain 10143. */
+internal fun currentRecoveryHistory(history: JSONArray): JSONArray {
+  require(history.length() <= 32768)
+  val retained = JSONArray()
+  for (i in 0 until history.length()) {
+    val row = history.getJSONObject(i)
+    if (row.getString("domain") != "gizu-stored-operations") retained.put(row)
+  }
+  return retained
+}
+
 /** The same authenticated portable export is used by runtime and restore roundtrip checks. */
 internal fun exportWalletRecoveryHistory(
   walletId: String,
@@ -35,7 +45,7 @@ internal fun exportWalletRecoveryHistory(
   archived: JSONArray,
   read: (String) -> ByteArray,
 ): JSONArray {
-  val result = JSONArray(archived.toString())
+  val result = currentRecoveryHistory(archived)
   for ((prefix, domain) in walletRecoveryHistoryDomains) {
     val selected =
       names
@@ -88,6 +98,17 @@ internal object WalletRecoveryRuntime {
           { record -> WalletDiscoveryRegistry(context, record).count() },
           reconcileRestored = { reconcileRecoveredHistory(context, walletStore(context)) },
           historyFingerprint = { record -> historyFingerprint(context, record) },
+          iosSwapArchive = { record ->
+            IosSwapArchive(
+              AndroidWalletFile(
+                context,
+                "gizu-ios-swap-archive-${record.journalId}.enc",
+                16 * 1024 * 1024 + 64,
+              ),
+              checkNotNull(AndroidWalletKeys().existing()),
+              record,
+            )
+          },
           discoveryResolved = { record ->
             discoveredMetadataResolved(
               record,
@@ -177,7 +198,11 @@ internal object WalletRecoveryRuntime {
   private fun retainHistory(context: Context, record: WalletRecord, history: JSONArray) {
     require(history.length() <= 32768)
     val retained = linkedMapOf<String, JSONObject>()
-    for (source in listOf(archived(context, record), history)) for (i in 0 until source.length()) {
+    for (source in
+      listOf(
+        currentRecoveryHistory(archived(context, record)),
+        currentRecoveryHistory(history),
+      )) for (i in 0 until source.length()) {
       val row = source.getJSONObject(i)
       require(
         row.getString("domain") in walletRecoveryHistoryDomains.values &&

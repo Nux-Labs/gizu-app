@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { SafeAreaProvider } from "react-native-safe-area-context";
 import { Screen } from "@/components/templates/Screen";
 import { Typography } from "@/components/atoms/Typography";
 import { Button } from "@/components/atoms/Button";
-
-import { NativeTransferScreen } from "@/development/native-transfers/NativeTransferScreen";
-import type { NativeTransfers } from "@/development/legacySigner/nativeBridge";
 
 type PublicProof = { accountIndex: number; address: string; message: string; signature: string };
 export type NativeProbe = {
@@ -13,13 +9,7 @@ export type NativeProbe = {
   cancelProbe(): void;
 };
 // Only public-result methods. No PRF, salt, path, payload or secret input API.
-export function NativeProbeScreen({
-  service,
-  onTransfers,
-}: {
-  service: NativeProbe | null;
-  onTransfers?: () => void;
-}) {
+export function NativeProbeScreen({ service }: { service: NativeProbe | null }) {
   const [proofs, setProofs] = useState<PublicProof[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(
@@ -75,30 +65,11 @@ export function NativeProbeScreen({
         loading={busy}
         onPress={() => void run()}
       />
-      {onTransfers && <Button label="Test native transfers" onPress={onTransfers} />}
       {proofs.map((proof) => (
         <Typography key={proof.accountIndex}>
           Account {proof.accountIndex}: {proof.address}
         </Typography>
       ))}
     </Screen>
-  );
-}
-// Retained harness: disconnected from native lookup and application entry points.
-const nativeProbe: NativeProbe | null = null;
-const transfers: NativeTransfers | null = null;
-export function NativeProbeApp() {
-  const [showTransfers, setShowTransfers] = useState(false);
-  return (
-    <SafeAreaProvider>
-      {showTransfers ? (
-        <NativeTransferScreen
-          service={typeof transfers?.executeOperation === "function" ? transfers : null}
-          onBack={() => setShowTransfers(false)}
-        />
-      ) : (
-        <NativeProbeScreen service={nativeProbe} onTransfers={() => setShowTransfers(true)} />
-      )}
-    </SafeAreaProvider>
   );
 }

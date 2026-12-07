@@ -1,5 +1,7 @@
+import { earnChainNames, type EarnChainId } from "../earn/vaults";
+
 type WalletDiscoveryFinding = {
-  chainId: 1 | 4663;
+  chainId: EarnChainId;
   cycle: number;
   role: "hold" | "invest" | "confidential";
   slot?: number;
@@ -14,7 +16,8 @@ export type WalletRecoveryStatus = {
   scannedThroughCycle: number;
   scannedCandidates?: number;
   canSyncCatalogue?: boolean;
-  canReviewRestoredPayments?: boolean;
+  catalogueReadOnly?: boolean;
+  savedSwapPhase?: string;
   findings?: WalletDiscoveryFinding[];
   scanTargetCycle: number;
   discoveredWallets: number;
@@ -24,13 +27,18 @@ export type WalletRecoveryStatus = {
 export type WalletRecoveryCapabilities = { recovery: boolean; discovery: boolean };
 export interface WalletRecoveryService {
   available(): Promise<WalletRecoveryCapabilities>;
-  reviewPayments?(walletId: string): Promise<void>;
   status(walletId: string): Promise<WalletRecoveryStatus>;
   sync(walletId: string): Promise<WalletRecoveryStatus>;
   restore(walletId: string): Promise<WalletRecoveryStatus>;
   discover(walletId: string, throughCycle: number): Promise<WalletRecoveryStatus>;
   cancel(walletId: string): Promise<WalletRecoveryStatus>;
 }
+function discoveryAssetLabel(asset: string): string {
+  if (asset === "Private USDC" || asset === "Vault shares") return asset;
+  if (/^eip155:[0-9]+:0x[0-9a-fA-F]{40}$/.test(asset)) return "Vault shares";
+  return /^[A-Za-z][A-Za-z0-9.-]{0,11}$/.test(asset) ? asset : "Other asset";
+}
+
 export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid wallet recovery status.");
@@ -83,7 +91,8 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
     const item = finding as Partial<WalletDiscoveryFinding> | null;
     if (
       !item ||
-      (item.chainId !== 1 && item.chainId !== 4663) ||
+      typeof item.chainId !== "number" ||
+      !Object.prototype.hasOwnProperty.call(earnChainNames, item.chainId) ||
       typeof item.cycle !== "number" ||
       !Number.isInteger(item.cycle) ||
       item.cycle < 0 ||
@@ -93,10 +102,7 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
         (!Number.isInteger(item.slot) || item.slot < 0 || item.slot > 4)) ||
       !Array.isArray(item.assets) ||
       item.assets.length === 0 ||
-      item.assets.length > 4 ||
-      !item.assets.every((asset) =>
-        ["ETH", "USDC", "WETH", "USDG", "Vault shares", "Private USDC"].includes(asset),
-      )
+      !item.assets.every((asset) => typeof asset === "string")
     ) {
       throw new Error("Invalid wallet discovery finding.");
     }
@@ -105,7 +111,7 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
       cycle: item.cycle,
       role: item.role,
       ...(item.slot !== undefined ? { slot: item.slot } : {}),
-      assets: item.assets,
+      assets: [...new Set(item.assets.map(discoveryAssetLabel))],
     };
   });
   return {
@@ -114,10 +120,15 @@ export function parseWalletRecoveryStatus(value: unknown): WalletRecoveryStatus 
     phase: row.phase as WalletRecoveryStatus["phase"],
     revision,
     synced: row.synced,
-    ...(row.canReviewRestoredPayments === true ? { canReviewRestoredPayments: true } : {}),
+    ...(row.catalogueReadOnly === true ? { catalogueReadOnly: true } : {}),
+    ...(row.catalogueReadOnly === true &&
+    typeof row.savedSwapPhase === "string" &&
+    /^[A-Z][A-Z0-9_]{0,63}$/.test(row.savedSwapPhase)
+      ? { savedSwapPhase: row.savedSwapPhase }
+      : {}),
     scannedThroughCycle,
     ...(row.scannedCandidates !== undefined
-      ? { scannedCandidates: integer("scannedCandidates", 0, 16_000_016) }
+      ? { scannedCandidates: integer("scannedCandidates", 0, 48_000_048) }
       : {}),
     ...(parsedFindings !== undefined ? { findings: parsedFindings } : {}),
     scanTargetCycle,

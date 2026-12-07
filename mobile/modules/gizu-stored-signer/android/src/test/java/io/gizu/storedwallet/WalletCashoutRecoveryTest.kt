@@ -217,6 +217,29 @@ class WalletCashoutRecoveryTest {
   }
 
   @Test
+  fun importsPaidWithdrawalFromIosWithExactSignaturesAndDeliveryEvidence() {
+    val root =
+      JSONObject(
+        checkNotNull(javaClass.getResourceAsStream("/ios-cashout-catalogue-paid.json")).use {
+          it.bufferedReader().readText()
+        }
+      )
+    val generation = root.getString("generation")
+    val row = root.getJSONArray("operations").getJSONObject(0)
+    val envelope =
+      JSONObject()
+        .put("domain", domain)
+        .put("generation", generation)
+        .put("name", "$domain-$generation.enc")
+        .put("data", root.toString())
+    importer().import(JSONArray().put(envelope))
+    val restored = journal().get(row.getString("operationId"))
+    assertTrue(nativeJsonEqual(row, restored))
+    assertNull(journal().active())
+    assertEquals("paid", journal().public(restored)["status"])
+  }
+
+  @Test
   fun groupedPaidDeliverySurvivesExportAndRestoreWithoutReassigningLegacyPaidChildren() {
     val (file, original) = grouped()
     val history =

@@ -1,3 +1,4 @@
+import { earnChainNames } from "@/domain/earn/vaults";
 import { TextInput, View } from "react-native";
 import { recoveryScanBound, type WalletRecoveryService } from "@/domain/wallet/recovery";
 import { Surface } from "@/components/molecules/Surface";
@@ -59,33 +60,39 @@ export function WalletRecoveryAction({
                   </Typography>
                 )}
                 <Button
-                  label="Sync encrypted transfer activity"
+                  label="Sync encrypted wallet activity"
                   disabled={disabled}
                   onPress={() => void v.sync()}
                 />
               </>
-            )}
-            {row?.canReviewRestoredPayments && (
-              <Button
-                label="Pending payments"
-                disabled={disabled}
-                onPress={() => void v.reviewPayments()}
-              />
             )}
             {row?.synced && (
               <Typography variant="micro">
                 Recovery metadata synced · revision {row.revision}
               </Typography>
             )}
-            {row && v.capabilities.recovery && !row.synced && (
+            {row && v.capabilities.recovery && !row.catalogueReadOnly && !row.synced && (
               <Typography>Recovery metadata needs syncing.</Typography>
             )}
-            {row?.canReviewRestoredPayments && (
+            {row?.catalogueReadOnly && (
               <Typography>
                 This wallet was restored read-only. Spending is unavailable on this device.
               </Typography>
             )}
-            {row?.recoveryRequired && !row.canReviewRestoredPayments && (
+            {row?.catalogueReadOnly && row.savedSwapPhase && (
+              <Typography>
+                {row.savedSwapPhase === "PROGRESS_UNAVAILABLE"
+                  ? "Saved Swap found. Its last step is unavailable."
+                  : `Swap at last sync · ${row.savedSwapPhase.toLowerCase().replace(/_/g, " ")}`}
+              </Typography>
+            )}
+            {row?.catalogueReadOnly && row.savedSwapPhase && v.capabilities.recovery && (
+              <Typography variant="micro">
+                Use the original iPhone to manage this Swap. Restore the catalogue again to see its
+                latest saved progress.
+              </Typography>
+            )}
+            {row?.recoveryRequired && !row.catalogueReadOnly && (
               <Typography>
                 Saved activity requires verified reconciliation before spending. Discovery never
                 submits a transaction.
@@ -104,12 +111,14 @@ export function WalletRecoveryAction({
                   disabled={disabled || !v.capabilities.recovery}
                   onPress={() => void v.restore()}
                 />
-                <Button
-                  label="Sync encrypted recovery"
-                  variant="secondary"
-                  disabled={disabled || !v.capabilities.recovery}
-                  onPress={() => void v.sync()}
-                />
+                {!row?.catalogueReadOnly && (
+                  <Button
+                    label="Sync encrypted recovery"
+                    variant="secondary"
+                    disabled={disabled || !v.capabilities.recovery}
+                    onPress={() => void v.sync()}
+                  />
+                )}
                 <HoldingDetails
                   label="Find missing wallets"
                   accessibilityLabel="Wallet discovery options"
@@ -178,7 +187,7 @@ export function WalletRecoveryAction({
                     key={`${finding.chainId}:${finding.cycle}:${finding.role}:${finding.slot ?? "legacy"}`}
                     variant="caption"
                   >
-                    {finding.chainId === 1 ? "Ethereum" : "Robinhood"} · Cycle {finding.cycle} ·{" "}
+                    {earnChainNames[finding.chainId]} · Cycle {finding.cycle} ·{" "}
                     {finding.role === "hold"
                       ? "Holding wallet"
                       : finding.role === "confidential"

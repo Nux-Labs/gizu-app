@@ -66,8 +66,8 @@ discovery never broadcast transactions.
 
 ## Discovery and older backups
 
-Discovery checks Ethereum (1) and Robinhood (4663), cycles and legacy plus
-distribution-v1 derivation namespaces. Candidates include historical
+Discovery checks deposit cycles on Ethereum, Robinhood, Monad, Base, Arbitrum One and Avalanche.
+It checks the legacy and distribution-v1 derivation namespaces. Candidates include historical
 hold/invest/confidential roles and five distribution investment slots. Shared
 cycles use main-list Account 2 for private cash; their normal owned-portfolio reads
 do not add unused legacy private identities. The bounded recovery scanner still
@@ -135,23 +135,19 @@ validated vault-cycle records receive the larger wallet-record bound; non-vault
 records retain the original limit. The remote catalogue wire format remains v1. Catalogue recovery follows the
 explicit read-only restore choice above and preserves its spending gate.
 
-Open **Account → Wallet recovery → Pending payments** after
-unlocking the restored wallet. The native screen lists signed, unresolved ordinary
-MON transfers on Monad testnet (chain 10143). **Check status** reads the original
-transaction and its receipt. A matching transaction and finalized canonical
-receipt produce **Confirmed** or **Failed**. Missing receipts, unavailable RPCs
-and inconclusive checks leave the payment pending. Final results are encrypted
-locally for this wallet generation. Checking a payment preserves the spending
-lock and all reservations. Earn, swaps and private payouts use separate journals.
+Both platforms skip the retired Monad testnet transfer journal when restoring
+an older catalogue. Other wallet allocations and supported mainnet history
+retain their existing recovery checks. An iOS catalogue restore stays read-only.
 
 ### Sync from an original iOS wallet
 
-**Account → Wallet recovery → Sync encrypted transfer activity** publishes the
-wallet’s allocation metadata and active and archived ordinary MON transfers.
-The user confirms with their passkey. Once enabled, signing or retrying an
-ordinary transfer requires the backend to acknowledge its encrypted snapshot
-before the app broadcasts it. A manual sync also captures later local status
-changes. Users still need their exported backup and original passkey.
+**Account → Wallet recovery → Sync encrypted wallet activity** publishes
+wallet allocations and saved Swap progress after passkey confirmation. This enrolls the original
+wallet in automatic Swap sync. During an active Swap, iOS saves the current journal locally and
+waits for the catalogue before sending a Swap request. Reviews, pauses, cancellations and
+completion also checkpoint the saved progress. A failed sync stops further requests. Account
+can retry publication, and the original device can reopen the saved Swap. Settlement that happens
+while the app is closed appears after the original device observes and syncs it.
 
 The writer accepts verified original wallets and checks the exact last
 acknowledged encrypted root before publishing. Backup-only and read-only
@@ -159,11 +155,32 @@ restores cannot publish. A concurrent change or missing committed root stops
 the upload. An interrupted root write is retried using the same encrypted
 manifest. Page allocation and cleanup are recorded locally under the device key.
 
-The current cross-platform writer covers ordinary transfer journals. If the
-wallet contains Swap, holdings, Earn vault, private withdrawal, discovery or
-funding-reservation journals, it refuses the upload before publishing an
-incomplete recovery history. The Android importer test reads the snapshot
-produced by the Swift writer and checks the signed bytes and transaction hash.
+After enrollment, an Earn or private withdrawal command that updates activity also publishes the
+latest saved journals when it returns. If the command fails after saving progress, iOS attempts
+a checkpoint while the wallet session is still authorized. If publication fails, Account can
+retry sync independently. Private withdrawal and Earn submission paths also checkpoint the exact saved signature before
+contacting the provider, including retries. This covers funding sources, private payouts, gas orders,
+vault execution and returns. Settlement observed later requires a subsequent checkpoint.
+
+The snapshot includes private withdrawal allocations, exact signed payloads, nonce history,
+and delivery evidence. It includes original and child vault journals, the Earn manifest,
+and each reachable funding, payout, registry, transcript, archive and evidence blob.
+A missing or damaged referenced blob stops publication. A restored iPhone stages these records
+read-only. Android has a shared private withdrawal format. Its current importer cannot consume the
+iOS Earn flow and vault formats.
+
+The iOS writer omits retired testnet transfers. It includes the active Swap journal, purchased
+holdings and finished Swap summaries, and any outstanding funding reservations. Unknown
+generation-scoped journals still prevent publication. A restored iPhone shows the saved Swap phase
+in Account. Multi-wallet funding retains the full parent, child states and reservations under their
+original generation. Android can import the standalone v1 Swap and holdings records.
+
+After backup restore, Android can also retain an iOS v2 Swap batch, including its signed children,
+unstarted funding sources and outstanding reservations. Account shows the parent phase at the last
+catalogue sync. The restored wallet is read-only. Continue the Swap on the original iPhone and
+restore again on Android to see a newer batch revision. Android keeps this snapshot encrypted and
+does not publish over it, import its children into the execution journal, or release its
+reservations.
 
 **Writer release dependency.** Android funding reservations store batches with
 legs, expiry and signed/completed flags. iOS stores per-source entries with an

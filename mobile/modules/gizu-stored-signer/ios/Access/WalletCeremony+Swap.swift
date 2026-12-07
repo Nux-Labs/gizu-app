@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 
+internal enum SwapCatalogueFailure: Error { case syncRequired }
+
 @available(iOS 18.0, *)
 @MainActor extension WalletCeremony {
   func mainnetPortfolio() async throws -> [String: Any] {
@@ -87,14 +89,25 @@ import Foundation
     return try engine.view()
   }
 
-  func cancelSwap(gateway: String) throws -> [String: Any] {
+  private func checkpointSwap(_ saved: StoredSwapFile) async throws {
+    do {
+      try await WalletCatalogueWriter.syncIfEnrolled(store: store, walletId: saved.walletId, generation: saved.generation,
+        remote: WalletCatalogueRemote(), authority: checkAuthorization)
+    } catch {
+      try checkAuthorization()
+      throw SwapCatalogueFailure.syncRequired
+    }
+  }
+
+  func cancelSwap(gateway: String) async throws -> [String: Any] {
     let record = try store.load()
     defer { record.close() }
-    let engine = StoredSwapEngine(
-      storage: store, saved: StoredSwapFile(store: store, record: record), gateway: gateway)
+    let saved = StoredSwapFile(store: store, record: record)
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
     defer { engine.close() }
     try engine.restore()
     try engine.cancel()
+    try await checkpointSwap(saved)
     return try engine.view()
   }
 
@@ -108,13 +121,15 @@ import Foundation
     try assertNoReservedEarnPayout(store: store, record: record)
     let credential = record.credential
     let walletId = record.id
-    let engine = StoredSwapEngine(
-      storage: store, saved: StoredSwapFile(store: store, record: record), gateway: gateway)
+    let saved = StoredSwapFile(store: store, record: record)
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
     defer {
       record.close()
       engine.close()
     }
     try require(record.verified)
+    // Flush pending progress before an existing terminal journal can be replaced.
+    try await checkpointSwap(saved)
     switch intent {
     case .resume:
       try engine.restore()
@@ -151,7 +166,7 @@ import Foundation
     screen.networkLabel = "GIZU · MAINNET"
     while true {
       try checkAuthorization()
-      switch try await engine.advance(onProgress: { view in
+      switch try await engine.advance(checkpoint: { try await self.checkpointSwap(saved) }, onProgress: { view in
         let phase = view["phase"] as? String ?? "Preparing"
         let step = view["step"] as? String ?? ""
         screen.show(

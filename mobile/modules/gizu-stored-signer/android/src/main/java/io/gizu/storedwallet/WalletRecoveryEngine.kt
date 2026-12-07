@@ -24,7 +24,12 @@ internal class WalletRecoveryEngine(
   private val reconcileRestored: suspend () -> Boolean = { false },
   private val historyFingerprint: (WalletRecord) -> String = { "" },
   private val discoveryResolved: (WalletRecord) -> Boolean = { !it.discoveryRecoveryRequired },
+  private val iosSwapArchive: ((WalletRecord) -> IosSwapArchive)? = null,
 ) {
+  private fun readOnly(record: WalletRecord, state: JSONObject) =
+    state.optString("iosSwapGeneration") == record.journalId ||
+      iosSwapArchive?.invoke(record)?.file?.exists() == true
+
   private val discoveryChains = listOf(1, 4663, 143, 8453, 42161, 43114)
   private val mutex = Mutex()
   @Volatile private var cancelled = false
@@ -116,12 +121,23 @@ internal class WalletRecoveryEngine(
       check(record.id == walletId)
       WalletRecoveryCrypto(record.entropy).use { crypto ->
         val state = state(crypto)
-        val fingerprint = sourceFingerprint(record, state)
+        val archived = readOnly(record, state)
         buildMap {
           put("version", 1)
           put("phase", phase)
           put("revision", state.getLong("revision"))
-          put("synced", state.optString("fingerprint") == fingerprint)
+          put(
+            "synced",
+            !archived && state.optString("fingerprint") == sourceFingerprint(record, state),
+          )
+          if (archived) {
+            put("catalogueReadOnly", true)
+            if (
+              state.optString("iosSwapGeneration") == record.journalId &&
+                state.has("savedSwapPhase")
+            )
+              put("savedSwapPhase", state.getString("savedSwapPhase"))
+          }
           put("scannedThroughCycle", state.getInt("scanned"))
           put("scanTargetCycle", state.getInt("target"))
           put("discoveredWallets", maxOf(state.getInt("count"), countKnown(record)))
@@ -233,6 +249,7 @@ internal class WalletRecoveryEngine(
       check(record.id == walletId && record.verified)
       WalletRecoveryCrypto(record.entropy).use { crypto ->
         val state = state(crypto)
+        if (readOnly(record, state)) throw WalletRecoveryFailure("RECOVERY_RECONCILIATION_REQUIRED")
         val current = remote.get(crypto.locator, crypto.token)
         val revision = state.getLong("revision")
         if (
@@ -351,6 +368,32 @@ internal class WalletRecoveryEngine(
             check(digest(clear) == manifest.getString("digest"))
             val snapshot = JSONObject(String(clear, Charsets.UTF_8))
             check(snapshot.getInt("version") == 1)
+            val history = snapshot.getJSONArray("history")
+            val savedPhase = IosSwapRecovery.phase(history, walletId, root.revision)
+            if (savedPhase != null) {
+              check(record.verified && record.journalId != record.id)
+              val archive = checkNotNull(iosSwapArchive)(record)
+              val hash = manifest.getString("digest")
+              if (state.optString("iosSwapGeneration") == record.journalId) {
+                val floor = state.getLong("iosSwapRevision")
+                if (root.revision < floor) throw WalletRecoveryFailure("RECOVERY_ROLLBACK")
+                check(root.revision != floor || state.getString("iosSwapDigest") == hash)
+              }
+              store.markRecoveryRequired(record)
+              state
+                .put("iosSwapGeneration", record.journalId)
+                .put("iosSwapRevision", root.revision)
+                .put("iosSwapDigest", hash)
+                .remove("savedSwapPhase")
+              save(crypto, state)
+              archive.save(clear)
+              store.mergeRecovery(snapshot.getJSONObject("metadata"))
+              state.put("revision", root.revision).put("savedSwapPhase", savedPhase)
+              save(crypto, state)
+              return@action
+            }
+            if (readOnly(record, state))
+              throw WalletRecoveryFailure("RECOVERY_RECONCILIATION_REQUIRED")
             // Preserve exact evidence before publishing catalogue changes. Neither operation grants
             // authority.
             store.markRecoveryRequired(record)

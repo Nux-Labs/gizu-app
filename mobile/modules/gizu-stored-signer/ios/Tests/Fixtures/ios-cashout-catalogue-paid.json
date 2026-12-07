@@ -1,0 +1,200 @@
+{
+  "generation": "7aafcc2e-0891-4e31-a7d4-03780d7b4f12",
+  "operations": [
+    {
+      "cancelled": false,
+      "children": [
+        {
+          "amountAtoms": "2386000",
+          "balanceProof": {
+            "assetId": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+            "authenticated": true,
+            "available": "3000000",
+            "confidentialAddress": "0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9",
+            "operationScoped": false,
+            "timestampMs": 1796380338703
+          },
+          "deliveryGroupId": "69b2f0afc5b3021f62235b8b09ed34fd953e88eabf6288ece2d670e0e23b499a",
+          "intentHash": "intent-1",
+          "minimumDestinationAtoms": "2385000",
+          "nonce": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "nonceHistory": [
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+          ],
+          "payloadHash": "0xfbf6652a70f045699fe1d8b58d03bd16cf0c0f153f4760ba238309d493edea3c",
+          "preparedText": "{\"amountAtoms\":\"2386000\",\"assetId\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"confidentialAccount\":\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\",\"destinationChainId\":143,\"destinationRecipient\":\"0xDF7F9c4b9B9b9580B265DCD892173e9bD90e067F\",\"destinationToken\":\"0x754704bc059f8c67012fed69bc8a327a5aafb603\",\"expiresAtMs\":1796380383684,\"intent\":{\"payload\":\"{\\\"deadline\\\":\\\"2026-12-04T10:33:03.684Z\\\",\\\"intents\\\":[{\\\"intent\\\":\\\"transfer\\\",\\\"receiver_id\\\":\\\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_0\\\",\\\"tokens\\\":{\\\"imt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\\\":\\\"2386000\\\"}}],\\\"nonce\\\":\\\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\\\",\\\"signer_id\\\":\\\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\\\",\\\"verifying_contract\\\":\\\"intents.far\\\"}\",\"standard\":\"erc191\"},\"minimumDestinationAtoms\":\"2385000\",\"observedAtMs\":1796380338684,\"operationId\":\"cashout_525A548780924F1D9A0B07E46DF16476_0\",\"quoteRequest\":{\"amount\":\"2386000\",\"confidentiality\":\"advanced\",\"depositType\":\"CONFIDENTIAL_INTENTS\",\"destinationAsset\":\"nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx\",\"dry\":false,\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0xDF7F9c4b9B9b9580B265DCD892173e9bD90e067F\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\",\"refundType\":\"CONFIDENTIAL_INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\"},\"quoteResponse\":{\"quote\":{\"amountIn\":\"2386000\",\"amountOut\":\"2385000\",\"deadline\":\"2026-12-04T10:33:03.684Z\",\"depositAddress\":\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_0\",\"minAmountOut\":\"2385000\"},\"quoteRequest\":{\"amount\":\"2386000\",\"confidentiality\":\"advanced\",\"depositType\":\"CONFIDENTIAL_INTENTS\",\"destinationAsset\":\"nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx\",\"dry\":false,\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0xDF7F9c4b9B9b9580B265DCD892173e9bD90e067F\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\",\"refundType\":\"CONFIDENTIAL_INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\"},\"signature\":\"provider\"},\"recoveryEnvelope\":\"sealed-cashout_525A548780924F1D9A0B07E46DF16476_0\"}",
+          "receivedAtoms": "2385123",
+          "reservationId": "0x63d544daee64ab113a8976cff091ad49435b19c4af4d4ebbf10572bb500ae71a",
+          "routeSucceeded": true,
+          "signedData": "{\"payload\":\"{\\\"deadline\\\":\\\"2026-12-04T10:33:03.684Z\\\",\\\"intents\\\":[{\\\"intent\\\":\\\"transfer\\\",\\\"receiver_id\\\":\\\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_0\\\",\\\"tokens\\\":{\\\"imt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\\\":\\\"2386000\\\"}}],\\\"nonce\\\":\\\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\\\",\\\"signer_id\\\":\\\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\\\",\\\"verifying_contract\\\":\\\"intents.far\\\"}\",\"signature\":\"secp256k1:8Gk7gKzxF6utuuPsiT2KkH98ndc3w4ffW8ZLFac1tCZixGQYGdb2vFUzz3E5Tf8D8dkn7B2V4rMu8zmhL1AoFspb2\",\"standard\":\"erc191\"}",
+          "signingPending": false,
+          "slot": 0,
+          "source": 0,
+          "status": "paid"
+        },
+        {
+          "amountAtoms": "614000",
+          "balanceProof": {
+            "assetId": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+            "authenticated": true,
+            "available": "3000000",
+            "confidentialAddress": "0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9",
+            "operationScoped": false,
+            "timestampMs": 1796380338703
+          },
+          "deliveryGroupId": "69b2f0afc5b3021f62235b8b09ed34fd953e88eabf6288ece2d670e0e23b499a",
+          "intentHash": "intent-2",
+          "minimumDestinationAtoms": "613000",
+          "nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "nonceHistory": [
+            "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+          ],
+          "payloadHash": "0xef7bca6c06d2e69e6a13d93f58f74922d5499872e3cb75a96ddb9cc0480e6b25",
+          "preparedText": "{\"amountAtoms\":\"614000\",\"assetId\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"confidentialAccount\":\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\",\"destinationChainId\":143,\"destinationRecipient\":\"0xC1080BB846F3B862d04e72EAd4B92A4D47233D98\",\"destinationToken\":\"0x754704bc059f8c67012fed69bc8a327a5aafb603\",\"expiresAtMs\":1796380383688,\"intent\":{\"payload\":\"{\\\"deadline\\\":\\\"2026-12-04T10:33:03.688Z\\\",\\\"intents\\\":[{\\\"intent\\\":\\\"transfer\\\",\\\"receiver_id\\\":\\\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_1\\\",\\\"tokens\\\":{\\\"imt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\\\":\\\"614000\\\"}}],\\\"nonce\\\":\\\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\\\",\\\"signer_id\\\":\\\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\\\",\\\"verifying_contract\\\":\\\"intents.far\\\"}\",\"standard\":\"erc191\"},\"minimumDestinationAtoms\":\"613000\",\"observedAtMs\":1796380338688,\"operationId\":\"cashout_525A548780924F1D9A0B07E46DF16476_1\",\"quoteRequest\":{\"amount\":\"614000\",\"confidentiality\":\"advanced\",\"depositType\":\"CONFIDENTIAL_INTENTS\",\"destinationAsset\":\"nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx\",\"dry\":false,\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0xC1080BB846F3B862d04e72EAd4B92A4D47233D98\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\",\"refundType\":\"CONFIDENTIAL_INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\"},\"quoteResponse\":{\"quote\":{\"amountIn\":\"614000\",\"amountOut\":\"613000\",\"deadline\":\"2026-12-04T10:33:03.688Z\",\"depositAddress\":\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_1\",\"minAmountOut\":\"613000\"},\"quoteRequest\":{\"amount\":\"614000\",\"confidentiality\":\"advanced\",\"depositType\":\"CONFIDENTIAL_INTENTS\",\"destinationAsset\":\"nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx\",\"dry\":false,\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0xC1080BB846F3B862d04e72EAd4B92A4D47233D98\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\",\"refundType\":\"CONFIDENTIAL_INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\"},\"signature\":\"provider\"},\"recoveryEnvelope\":\"sealed-cashout_525A548780924F1D9A0B07E46DF16476_1\"}",
+          "receivedAtoms": "613000",
+          "reservationId": "0xbbbfbba0c1602f7f30b33f82849d38ef13804a247a3cf585a1446044bae38962",
+          "routeSucceeded": true,
+          "signedData": "{\"payload\":\"{\\\"deadline\\\":\\\"2026-12-04T10:33:03.688Z\\\",\\\"intents\\\":[{\\\"intent\\\":\\\"transfer\\\",\\\"receiver_id\\\":\\\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_1\\\",\\\"tokens\\\":{\\\"imt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\\\":\\\"614000\\\"}}],\\\"nonce\\\":\\\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\\\",\\\"signer_id\\\":\\\"0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9\\\",\\\"verifying_contract\\\":\\\"intents.far\\\"}\",\"signature\":\"secp256k1:Fbj7AkTutkKTCnGcmz36XCFqpKyueUZeMYjH437GzGhhTGPNNw7ucKUXB5RAVZmhaFmNUyrczvbjYnMuDHUC5ukTH\",\"standard\":\"erc191\"}",
+          "signingPending": false,
+          "slot": 1,
+          "source": 0,
+          "status": "paid"
+        },
+        {
+          "amountAtoms": "2000000",
+          "balanceProof": {
+            "assetId": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+            "authenticated": true,
+            "available": "3000000",
+            "confidentialAddress": "0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634",
+            "operationScoped": false,
+            "timestampMs": 1796380338703
+          },
+          "deliveryGroupId": "69b2f0afc5b3021f62235b8b09ed34fd953e88eabf6288ece2d670e0e23b499a",
+          "intentHash": "intent-3",
+          "minimumDestinationAtoms": "1999000",
+          "nonce": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "nonceHistory": [
+            "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="
+          ],
+          "payloadHash": "0x32ac3c209620952ac16c41c0be32c0742dedd197dfc77f2bb4753ff0c4258bfa",
+          "preparedText": "{\"amountAtoms\":\"2000000\",\"assetId\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"confidentialAccount\":\"0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634\",\"destinationChainId\":143,\"destinationRecipient\":\"0xC1080BB846F3B862d04e72EAd4B92A4D47233D98\",\"destinationToken\":\"0x754704bc059f8c67012fed69bc8a327a5aafb603\",\"expiresAtMs\":1796380383693,\"intent\":{\"payload\":\"{\\\"deadline\\\":\\\"2026-12-04T10:33:03.693Z\\\",\\\"intents\\\":[{\\\"intent\\\":\\\"transfer\\\",\\\"receiver_id\\\":\\\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_2\\\",\\\"tokens\\\":{\\\"imt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\\\":\\\"2000000\\\"}}],\\\"nonce\\\":\\\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\\\",\\\"signer_id\\\":\\\"0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634\\\",\\\"verifying_contract\\\":\\\"intents.far\\\"}\",\"standard\":\"erc191\"},\"minimumDestinationAtoms\":\"1999000\",\"observedAtMs\":1796380338693,\"operationId\":\"cashout_525A548780924F1D9A0B07E46DF16476_2\",\"quoteRequest\":{\"amount\":\"2000000\",\"confidentiality\":\"advanced\",\"depositType\":\"CONFIDENTIAL_INTENTS\",\"destinationAsset\":\"nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx\",\"dry\":false,\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0xC1080BB846F3B862d04e72EAd4B92A4D47233D98\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634\",\"refundType\":\"CONFIDENTIAL_INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\"},\"quoteResponse\":{\"quote\":{\"amountIn\":\"2000000\",\"amountOut\":\"1999000\",\"deadline\":\"2026-12-04T10:33:03.693Z\",\"depositAddress\":\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_2\",\"minAmountOut\":\"1999000\"},\"quoteRequest\":{\"amount\":\"2000000\",\"confidentiality\":\"advanced\",\"depositType\":\"CONFIDENTIAL_INTENTS\",\"destinationAsset\":\"nep245:v2_1.omni.hot.tg:143_2dmLwYWkCQKyTjeUPAsGJuiVLbFx\",\"dry\":false,\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0xC1080BB846F3B862d04e72EAd4B92A4D47233D98\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634\",\"refundType\":\"CONFIDENTIAL_INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\"},\"signature\":\"provider\"},\"recoveryEnvelope\":\"sealed-cashout_525A548780924F1D9A0B07E46DF16476_2\"}",
+          "receivedAtoms": "1999123",
+          "reservationId": "0xd0b3575f55c493be69b761c0708339366872b95eea4c5badcf069f8500b134dd",
+          "routeSucceeded": true,
+          "signedData": "{\"payload\":\"{\\\"deadline\\\":\\\"2026-12-04T10:33:03.693Z\\\",\\\"intents\\\":[{\\\"intent\\\":\\\"transfer\\\",\\\"receiver_id\\\":\\\"deposit-cashout_525A548780924F1D9A0B07E46DF16476_2\\\",\\\"tokens\\\":{\\\"imt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\\\":\\\"2000000\\\"}}],\\\"nonce\\\":\\\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=\\\",\\\"signer_id\\\":\\\"0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634\\\",\\\"verifying_contract\\\":\\\"intents.far\\\"}\",\"signature\":\"secp256k1:DG6Y9Q4rXMiFxxDedgCzqN6jzZMZFSFXA3Yaktveo3qGTuPW2yXQNF1oYSLvH8FEnhNs9EPtaGQVLpTnzP2KqYQsS\",\"standard\":\"erc191\"}",
+          "signingPending": false,
+          "slot": 1,
+          "source": 1,
+          "status": "paid"
+        }
+      ],
+      "groupReceipt": {
+        "authenticated": true,
+        "groupId": "69b2f0afc5b3021f62235b8b09ed34fd953e88eabf6288ece2d670e0e23b499a",
+        "nativeReceivedAtMs": 1796380338729,
+        "observedAtMs": 1796380338729,
+        "operationId": "cashout_525A548780924F1D9A0B07E46DF16476",
+        "operationScoped": true,
+        "routes": [
+          {
+            "index": 0,
+            "status": "SUCCESS"
+          },
+          {
+            "index": 1,
+            "status": "SUCCESS"
+          },
+          {
+            "index": 2,
+            "status": "SUCCESS"
+          }
+        ],
+        "slots": [
+          {
+            "destinationRecipient": "0xDF7F9c4b9B9b9580B265DCD892173e9bD90e067F",
+            "minimumDestinationAtoms": "2385000",
+            "receipts": [
+              {
+                "logIndex": 0,
+                "receivedAtoms": "2385123",
+                "transactionHash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ],
+            "receivedAtoms": "2385123",
+            "slot": 0
+          },
+          {
+            "destinationRecipient": "0xC1080BB846F3B862d04e72EAd4B92A4D47233D98",
+            "minimumDestinationAtoms": "2612000",
+            "receipts": [
+              {
+                "logIndex": 1,
+                "receivedAtoms": "2612123",
+                "transactionHash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ],
+            "receivedAtoms": "2612123",
+            "slot": 1
+          }
+        ],
+        "status": "paid",
+        "verification": "destination-receipt-group-v1"
+      },
+      "operationId": "cashout_525A548780924F1D9A0B07E46DF16476",
+      "plan": {
+        "children": [
+          {
+            "amountAtoms": "2386000",
+            "slot": 0,
+            "source": 0
+          },
+          {
+            "amountAtoms": "614000",
+            "slot": 1,
+            "source": 0
+          },
+          {
+            "amountAtoms": "2000000",
+            "slot": 1,
+            "source": 1
+          }
+        ],
+        "proposal": {
+          "amountAtoms": "5000000",
+          "destinationChainId": 143,
+          "operationId": "cashout_525A548780924F1D9A0B07E46DF16476",
+          "recipientIndices": [
+            3,
+            4
+          ],
+          "sources": [
+            {
+              "address": "0x60af1c6a5d03f9f1b1b74931499bc99e72ff8da9",
+              "amountAtoms": "3000000",
+              "cycleIndex": 0,
+              "kind": "swap",
+              "profileChainId": 0
+            },
+            {
+              "address": "0xddc22349df6ca5cd2e2a64bdd5dedd8b835e5634",
+              "amountAtoms": "2000000",
+              "cycleIndex": 0,
+              "kind": "earn",
+              "profileChainId": 4663
+            }
+          ],
+          "version": 2,
+          "weightsBps": [
+            4772,
+            5228
+          ]
+        }
+      },
+      "revision": 20,
+      "walletId": "7aafcc2e-0891-4e31-a7d4-03780d7b4f12"
+    }
+  ],
+  "version": 1,
+  "walletId": "7aafcc2e-0891-4e31-a7d4-03780d7b4f12"
+}

@@ -10,7 +10,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
     completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
-  private func request(_ endpoint: String, _ body: [String: Any]?, headers: [String:String] = [:], timeout: TimeInterval = 12) async throws -> [String: Any] {
+  private func request(_ endpoint: String, _ body: [String: Any]?, headers: [String:String] = [:], timeout: TimeInterval = 12, allowBelowGas: Bool = false) async throws -> [String: Any] {
     if let transport { return try await transport(endpoint,body) }
     var request=URLRequest(url:URL(string:endpoint)!)
     request.httpMethod = body == nil ? "GET" : "POST"
@@ -23,10 +23,12 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     let session=URLSession(configuration:config,delegate:self,delegateQueue:nil)
     defer { session.invalidateAndCancel() }
     let (stream,response)=try await session.bytes(for:request)
-    try require((response as? HTTPURLResponse)?.statusCode==200)
+    let status = (response as? HTTPURLResponse)?.statusCode
+    try require(status == 200 || (allowBelowGas && status == 422))
     var bytes=Data()
     for try await byte in stream { try require(bytes.count<1_048_576); bytes.append(byte) }
     guard let result=try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { throw WalletFailure.invalid }
+    if status == 422 { try require(result["code"] as? String == "ETH_RETURN_BELOW_GAS") }
     return result
   }
   func sourceQuote(_ requestBody: [String:Any], preview: Bool = false) async throws -> [String:Any] {
@@ -50,7 +52,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     return try await request("https://api.gizu.io" + path, body)
   }
   func sourceRelay(chain: Int, method: String, params: [Any]) async throws -> Any {
-    _ = try fundingUsdc(chain)
+    if chain != 4663 { _ = try fundingUsdc(chain) }
     if chain == 43114 {
       guard ["submit","receipt"].contains(method), params.count == 1, let data = params[0] as? [String:Any] else { throw WalletFailure.invalid }
       return try await request("https://api.gizu.io/v1/funding/43114/" + method,data)
@@ -62,7 +64,7 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
       result["error"] == nil, let value = result["result"] else { throw WalletFailure.unavailable }
     return value
   }
-  func sourceSettlement(_ body: [String:Any]) async throws -> [String:Any] {
+  func earnSettlement(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/settlement",body,headers:["x-gizu-settlement-proof":"operation-history-v1"])
   }
 
@@ -87,21 +89,36 @@ internal final class ConfidentialBalance: NSObject, URLSessionTaskDelegate {
     try await request("https://api.gizu.io/v1/earn/native/payout/preview", body)
   }
 
-  func ethereumFundingQuote(_ body: [String:Any]) async throws -> [String:Any] {
+  func privateFundingQuote(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/private-funding/prepare", body)
   }
-  func ethereumFundingStatus(_ body: [String:Any]) async throws -> [String:Any] {
+  func privateFundingStatus(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/native/private-funding/status", body)
   }
   func incomingDepositPreview(_ body: [String:Any]) async throws -> [String:Any] {
     try await request("https://api.gizu.io/v1/earn/ethereum/incoming-deposit-preview", body, timeout: 45)
   }
 
-  func ethereumDepositPlan(owner: String, operationId: String) async throws -> [String: Any] {
-    try await request("https://api.gizu.io/v1/earn/ethereum/deposit-plan",
-      ["owner": owner, "operationId": operationId, "revision": 1, "existingSharesScope": "include-existing"])
+  func robinhoodDepositPlan(owner: String, operationId: String) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/robinhood/deposit-plan",
+      ["owner":owner,"operationId":operationId,"revision":1], timeout:45)
   }
 
+  func ethereumDepositPlan(owner: String, operationId: String) async throws -> [String: Any] {
+    try await request("https://api.gizu.io/v1/earn/ethereum/deposit-plan",
+      ["owner": owner, "operationId": operationId, "revision": 1, "existingSharesScope": "include-existing"], timeout: 60)
+  }
+
+  enum FusionEndpoint: String { case quote, submit, status }
+  func fusion(_ endpoint: FusionEndpoint, _ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/native/fusion/" + endpoint.rawValue, body)
+  }
+  func ethereumReturnPlan(_ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/ethereum/return-plan",body,timeout:45,allowBelowGas:body["returnAsset"] as? String == "native")
+  }
+  func ethereumReturnBinding(_ body: [String:Any]) async throws -> [String:Any] {
+    try await request("https://api.gizu.io/v1/earn/native/quote-binding",body)
+  }
   func vaultCapabilities() async throws -> [String: Any] {
     try await request("https://api.gizu.io/v1/earn/capabilities", nil)
   }
@@ -195,5 +212,120 @@ extension ConfidentialBalance {
       if result["status"] as? String != "gasUnavailable" { result["status"] = "routeUnavailable" }
     }
     return result
+  }
+}
+
+
+/// Operation-scoped credit for a finalized Ethereum return or source-funding transfer.
+internal func verifiedEarnPrivateCredit(_ response:[String:Any], expected:[String:Any],
+  id:String, account:String, now:Int64, allowHistorySurplus:Bool) throws -> String? {
+    guard response["authenticated"] as? Bool == true, response["operationScoped"] as? Bool == true,
+      response["operationId"] as? String == id, let rev = expected["revision"] as? Int, response["revision"] as? Int == rev,
+      response["assetId"] as? String == ConfidentialBalance.assetId,
+      (response["confidentialAddress"] as? String)?.lowercased() == account.lowercased(),
+      ["balance-delta-v1","operation-history-v1"].contains(response["verification"] as? String ?? ""),
+      let timestamp = response["timestampMs"] as? Int64, timestamp >= now - 60000, timestamp <= now + 5000,
+      response["minimumReturnEnvelope"] == nil, response["verifiedMinimumAtoms"] == nil,
+      try rpcText(response,"depositAddress").lowercased() == rpcText(expected,"depositAddress").lowercased(),
+      try EarnValues.hash(rpcText(response,"transactionHash")) == rpcText(expected,"transactionHash") else { throw WalletFailure.invalid }
+    let credited = try FundingAtoms.validate(rpcText(response,"creditedAtoms"))
+    if response["status"] as? String == "awaitingSettlement" { try require(credited == "0"); return nil }
+    let withinQuote = try EarnValues.atLeast(rpcText(expected,"maximumCreditAtoms"),credited)
+    guard response["status"] as? String == "credited", let envelope = response["settlementEnvelope"] as? String,
+      (1...180000).contains(envelope.utf8.count), try EarnValues.atLeast(credited,rpcText(expected,"minimumCreditAtoms")),
+      (withinQuote || (allowHistorySurplus && response["verification"] as? String == "operation-history-v1")) else { throw WalletFailure.invalid }
+    return credited
+}
+
+extension ConfidentialBalance {
+  @MainActor func reviewRobinhood(budget: String, weights: [Int], owners: [String], account: String,
+    observed: Int64, checkCurrent: @escaping () throws -> Void) async throws -> [String: Any] {
+    let amounts = try earnDistributionAllocations(distribution: EarnFlowHost.encode(["version": 1, "weightsBps": weights]),
+      creditedAtoms: budget, splitOffsetAtoms: "0")
+    try require(amounts.count == owners.count)
+    guard amounts.allSatisfy({ !FundingAtoms.less($0, "170000") }) else { return ["status": "tooSmall"] }
+    let sourceId = UUID().uuidString, depositId = UUID().uuidString
+    enum EstimateError: Error { case expired }
+    func expiry(_ row: [String: Any], _ id: String, _ assumption: String) throws -> Int64 {
+      let now = Int64(Date().timeIntervalSince1970 * 1000)
+      guard row["kind"] as? String == "preview", row["readOnly"] as? Bool == true,
+        row["executionAvailable"] as? Bool == false, row["assumption"] as? String == assumption,
+        row["operationId"] as? String == id, row["revision"] as? Int == 1,
+        let quoted = row["quotedAtMs"] as? Int64, let end = row["expiresAtMs"] as? Int64,
+        !["operation","proposal","userOperation","calldata","signedData","intent","recoveryEnvelope"].contains(where: { row[$0] != nil })
+      else { throw WalletFailure.invalid }
+      guard (now-60000...now+5000).contains(quoted), end > now, end > quoted, end <= quoted+60000
+      else { throw EstimateError.expired }
+      return end
+    }
+    // Each owner has its own payout and fork simulation. Run independent slots concurrently
+    // so a slow simulation cannot consume the other wallets' quote lifetimes.
+    let tasks = owners.indices.map { slot in Task { @MainActor in
+      try checkCurrent()
+      let owner = owners[slot], input = amounts[slot], leg = "invest:\(slot)"
+      let payout = try await self.privatePayoutPreview(["operationId": sourceId, "revision": 1, "leg": leg,
+        "profileChainId": 4663, "amountAtoms": input, "confidentialAccount": account, "recipient": owner])
+      let payoutExpiry = try expiry(payout, sourceId, "indicative-unfunded-confidential-route")
+      guard payout["profileChainId"] as? Int == 4663, payout["leg"] as? String == leg,
+        payout["amountAtoms"] as? String == input, (payout["recipient"] as? String)?.lowercased() == owner.lowercased(),
+        let policy = payout["feePolicy"] as? [String: Any], policy["route"] as? String == "payoutRobinhood",
+        policy["integratorFeeBps"] as? Int == 0, policy["applicationFeeAtoms"] as? String == "0",
+        let bps = policy["totalBps"] as? Int, (0...100).contains(bps),
+        let fees = policy["appFees"] as? [[String:Any]], fees.count <= 8
+      else { throw WalletFailure.invalid }
+      func policyIdentity(_ value: Any?) -> Bool {
+        guard let text = value as? String else { return false }
+        return text.range(of: #"^[a-zA-Z0-9_.:-]{1,128}$"#, options: .regularExpression) != nil
+      }
+      try require(policyIdentity(policy["version"]) &&
+        (policy["referral"] == nil || policy["referral"] is NSNull || policyIdentity(policy["referral"])) &&
+        fees.allSatisfy { policyIdentity($0["recipient"]) } && Set(fees.compactMap { $0["recipient"] as? String }).count == fees.count)
+      _ = try EarnValues.hash(rpcText(payout, "referenceHash"))
+      let feeAmounts = try fees.map { fee -> Int in
+        guard let value = fee["fee"] as? Int, (0...100).contains(value) else { throw WalletFailure.invalid }
+        return value
+      }
+      try require(feeAmounts.reduce(0,+) == bps)
+      let estimated = try EarnFlowWithdrawal.positive(rpcText(payout,"estimatedOutputAtoms"))
+      let minimum = try EarnFlowWithdrawal.positive(rpcText(payout,"minimumOutputAtoms"))
+      try require(!FundingAtoms.less(estimated,minimum))
+      try Task.checkCancellation()
+      try checkCurrent()
+      let vault = try await self.request("https://api.gizu.io/v1/earn/robinhood/deposit-preview",
+        ["operationId": depositId, "revision": 1, "owner": owner, "expectedUsdgAtoms": minimum, "startingUsdgAtoms": "0"], timeout: 45)
+      let vaultExpiry = try expiry(vault, depositId, "hypothetical-USDG-funding-isolated-fork")
+      try require(vault["profileId"] as? String == "robinhood-usdg" && vault["chainId"] as? Int == 4663 &&
+        (vault["owner"] as? String)?.lowercased() == owner.lowercased() && vault["expectedUsdgAtoms"] as? String == minimum &&
+        vault["startingUsdgAtoms"] as? String == "0" && (vault["vault"] as? String)?.lowercased() == EarnValues.robinhoodVault &&
+        (vault["token"] as? String)?.lowercased() == SwapChain.robinhood.payoutToken.lowercased())
+      let deposited = try EarnFlowWithdrawal.positive(rpcText(vault,"depositAmount"))
+      let fee = try EarnFlowWithdrawal.positive(rpcText(vault,"depositFeeBudget"))
+      let reserve = try EarnFlowWithdrawal.positive(rpcText(vault,"withdrawalReserve"))
+      try require(try !FundingAtoms.less(minimum, earnAmountSum(values:[deposited,fee,reserve])))
+      let price = try EarnFlowWithdrawal.positive(rpcText(vault,"maxSharePrice"))
+      let shares = try EarnFlowWithdrawal.positive(rpcText(vault,"previewShares"))
+      try require((0...18).contains(vault["shareDecimals"] as? Int ?? -1))
+      let row: [String:Any] = ["price":price, "shares":shares, "input":input, "estimated":estimated, "deposit":deposited, "fee":fee, "reserve":reserve, "bps":bps]
+      return (row, min(payoutExpiry,vaultExpiry), try rpcText(vault,"policyVersion"))
+    } }
+    // Join even on error: callers own the private-read authority until this method returns.
+    var rows = [[String:Any]](), expires = observed + 60000, policies = Set<String>()
+    var failure: Error?
+    for task in tasks {
+      do {
+        let (row, end, policy) = try await task.value
+        rows.append(row)
+        expires = min(expires,end)
+        policies.insert(policy)
+      } catch {
+        if failure == nil { failure = error }
+        tasks.forEach { $0.cancel() }
+      }
+    }
+    if failure is EstimateError { return ["status":"expired"] }
+    guard failure == nil, policies.count == 1 else { return ["status":"routeUnavailable"] }
+    guard expires > Int64(Date().timeIntervalSince1970 * 1000) + 15000 else { return ["status":"expired"] }
+    return ["status":"ready", "rows":rows, "expiresAtMs":expires,
+      "totalDeposit":try earnAmountSum(values:rows.map { try rpcText($0,"deposit") })]
   }
 }

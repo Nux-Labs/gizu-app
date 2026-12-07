@@ -238,11 +238,26 @@ details are in [portfolio](NATIVE_SIGNER_PORTFOLIO.md) and
 
 ## iOS parity rollout
 
-Home and Earn display a restored legacy Ethereum Pendle USDC position using the
-wallet addresses recorded by its saved cycles, including older hold/invest pairs
-and distributed investment wallets. iOS combines the shares and their estimated
-USDC value at one canonical block. An unsuccessful refresh shows the last
-verified observation when available. Restored positions are read-only.
+Home and Earn display restored legacy Ethereum Pendle USDC and Robinhood Steakhouse USDG
+positions. For each vault, iOS reads the unique addresses derived from its saved cycles,
+including older hold/invest pairs and distributed investment wallets. It totals shares and
+their estimated underlying amount (USDC or USDG) at one canonical block. An unsuccessful refresh shows
+the last verified observation when available. Restored positions are read-only.
+
+On the original iPhone, the Steakhouse USDG preview can save its wallet split.
+Debug builds also expose **Review funding for wallet**. Each slot uses its saved
+USDC amount and a separate passkey approval. The encrypted journal retains the
+signed payout before submission. A retry uses the same bytes. The next wallet
+becomes available after the route and its finalized Robinhood USDG transfer
+are verified.
+
+After every payout settles, **Review vault deposit for wallet** requests a
+sponsored deposit for that wallet’s verified credit. First-use delegation and
+the deposit have separate native approvals. Reopening the flow checks the saved
+user-operation hash. Completion requires a finalized receipt with the expected
+USDG transfer, vault deposit, and positive shares for the investment wallet.
+Release builds expose preview and allocation saving while the iOS withdrawal
+flow is under development.
 
 On the original iOS wallet, the legacy Ethereum deposit screen can review a budget
 from the shared private USDC balance. The review checks for pending wallet activity,
@@ -261,13 +276,35 @@ Once both receipts are confirmed, **Continue to vault deposit** opens the same
 cycle’s investment wallet and shows its received USDC. Earn restores this entry
 after reopening. If more ETH is needed, the review shows the amount, including
 the withdrawal reserve, and lets the user copy the Ethereum investment address.
-**Check balance again** refreshes the estimate after a top-up. The vault deposit
+The original wallet also offers **Use USDC for gas**. The native review shows the exact USDC
+input, minimum ETH output and estimated remaining deposit. The permit and executable
+Fusion order each require a passkey approval. The encrypted journal retains the signed
+order before submission and a retry uses the same payload. **Check gas funding** verifies
+the finalized order fill, USDC spent and ETH balance increase before refreshing the deposit.
+**Check balance again** refreshes the estimate after a manual top-up. The vault deposit
 requires a separate approval. Saved vault operations resume through their journal,
 and a confirmed deposit displays the deposited USDC amount.
 
+After a full Pendle redemption on the original iPhone, **Return USDC to private
+balance** quotes the investment wallet’s USDC and shows the minimum private credit
+and maximum Ethereum gas. Approval saves the signed transfer in the encrypted
+redemption record before submission. Reopening Earn checks that transaction.
+A finalized USDC transfer moves the return to **Waiting for private credit**.
+**Check private credit** verifies settlement against the saved quote, balance
+baseline, deposit address and transaction hash. The completion screen shows
+the verified USDC credit and the ETH left in the investment wallet after the transfer.
+
+Once that credit settles, **Review remaining ETH return** quotes the ETH balance
+less the fixed fee for 21,000 gas and shows the minimum private USDC credit.
+If the balance cannot cover gas, Earn shows the balance and fee before any
+approval. Otherwise a separate passkey approval saves the signed ETH transfer in
+the same encrypted redemption record. Retry uses the saved transaction. The ETH
+return shows its own private credit after the finalized transfer and authenticated
+settlement checks succeed.
+
 Supported iOS builds expose Ethereum vault deposits/full redemptions using the
 shared Rust policy and Swift encrypted journals. Source sponsorship, distributed private
-payouts, Ethereum Fusion liquidity, Robinhood sponsored execution and the Android
+payouts, general Ethereum liquidity operations, Robinhood sponsored execution and the Android
 partial-withdrawal journey are not enabled by those capabilities. Sufficient
 Ethereum USDC/ETH and the applicable explicit review are still required; this is
 not an end-to-end iOS Earn funding journey. Shared Rust support alone does not

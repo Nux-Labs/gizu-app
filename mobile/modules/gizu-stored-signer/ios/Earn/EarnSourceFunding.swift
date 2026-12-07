@@ -107,21 +107,7 @@ extension EarnSourceBinding {
     return expected
   }
   func verifySettlement(_ response: [String:Any], expected: [String:Any], at now: Int64) throws -> Bool {
-    guard response["authenticated"] as? Bool == true, response["operationScoped"] as? Bool == true,
-      response["operationId"] as? String == id, let rev = expected["revision"] as? Int, response["revision"] as? Int == rev,
-      response["assetId"] as? String == ConfidentialBalance.assetId,
-      (response["confidentialAddress"] as? String)?.lowercased() == account.lowercased(),
-      ["balance-delta-v1","operation-history-v1"].contains(response["verification"] as? String ?? ""),
-      let timestamp = response["timestampMs"] as? Int64, timestamp >= now - 60000, timestamp <= now + 5000,
-      response["minimumReturnEnvelope"] == nil, response["verifiedMinimumAtoms"] == nil,
-      try rpcText(response,"depositAddress").lowercased() == rpcText(expected,"depositAddress").lowercased(),
-      try EarnValues.hash(rpcText(response,"transactionHash")) == rpcText(expected,"transactionHash") else { throw WalletFailure.invalid }
-    let credited = try FundingAtoms.validate(rpcText(response,"creditedAtoms"))
-    if response["status"] as? String == "awaitingSettlement" { try require(credited == "0"); return false }
-    guard response["status"] as? String == "credited", let envelope = response["settlementEnvelope"] as? String,
-      (1...180000).contains(envelope.utf8.count), try EarnValues.atLeast(credited,rpcText(expected,"minimumCreditAtoms")),
-      try EarnValues.atLeast(rpcText(expected,"maximumCreditAtoms"),credited) else { throw WalletFailure.invalid }
-    return true
+    try verifiedEarnPrivateCredit(response, expected:expected, id:id, account:account, now:now, allowHistorySurplus:false) != nil
   }
 }
 

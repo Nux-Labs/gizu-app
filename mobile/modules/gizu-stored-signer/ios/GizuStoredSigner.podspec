@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name = 'GizuStoredSigner'
   s.version = '0.1.0'
-  s.summary = 'Native stored-wallet authorization and restricted testnet signing'
+  s.summary = 'Native wallet storage, passkey authorization and mainnet signing'
   s.description = s.summary
   s.license = { :type => 'Proprietary' }
   s.author = 'Gizu'
