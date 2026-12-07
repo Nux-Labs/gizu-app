@@ -3,8 +3,8 @@ import { GrammyError, InputFile, type Api } from "grammy";
 import type { PgTelegramSignupExports } from "../../adapters/postgres/pg-telegram-signup-exports.ts";
 
 type Store = Pick<PgTelegramSignupExports, "claim" | "close" | "read">;
-type Telegram = Pick<Api, "sendDocument" | "sendMessage">;
-type Access = { groupId: string; operatorIds: ReadonlySet<string>; botUsername: string };
+type Telegram = Pick<Api, "getChatMember" | "sendDocument" | "sendMessage">;
+type Access = { groupId: string; botUsername: string };
 type Log = Pick<FastifyBaseLogger, "error" | "info">;
 
 export function startTelegramSignupExports(store: Store, api: Telegram, access: Access, log: Log) {
@@ -26,16 +26,27 @@ export function startTelegramSignupExports(store: Store, api: Telegram, access: 
 export async function dispatchTelegramSignupExport(store: Store, api: Telegram, access: Access, log: Log) {
   const job = await store.claim();
   if (!job) return;
-  const allowed = () => job.groupId === access.groupId && access.operatorIds.has(job.operatorId);
-  if (job.expired || !allowed() || job.attempts > 3) {
+  if (job.expired || job.groupId !== access.groupId || job.attempts > 3) {
     await store.close(job);
     log.error({ updateId: job.updateId, code: "TELEGRAM_SIGNUP_EXPORT_STOPPED" }, "signup export stopped");
     return;
   }
 
   const result = await store.read();
+  let member: Awaited<ReturnType<Telegram["getChatMember"]>>;
+  try {
+    member = await api.getChatMember(access.groupId, Number(job.operatorId));
+  } catch {
+    log.error({ updateId: job.updateId, code: "TELEGRAM_SIGNUP_MEMBERSHIP_UNAVAILABLE" }, "could not verify signup requester membership");
+    return;
+  }
+  if (member.status !== "creator" && member.status !== "administrator" && member.status !== "member" &&
+    !(member.status === "restricted" && member.is_member)) {
+    await store.close(job);
+    return;
+  }
   // Close the job before sending subscriber data so a restarted worker never resends an uncertain upload.
-  if (!await store.close(job) || !allowed()) return;
+  if (!await store.close(job)) return;
   try {
     if (result === "oversized") {
       await api.sendMessage(job.operatorId, "The signup export exceeds the 4 MiB limit. Use the operator CSV export.");

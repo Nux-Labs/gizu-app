@@ -39,16 +39,17 @@ test("signup notification channels are optional and require their delivery confi
   assert.equal(env.TELEGRAM_CHAT_ID, "-1001234567890");
 });
 
-test("Telegram signup exports require all webhook and operator settings", () => {
+test("Telegram signup exports require webhook and bot settings without a user allowlist", () => {
   const command = {
-    TELEGRAM_WEBHOOK_SECRET: "secret_".repeat(5), TELEGRAM_SIGNUP_OPERATOR_IDS: "123, 456",
+    TELEGRAM_WEBHOOK_SECRET: "secret_".repeat(5),
     TELEGRAM_BOT_TOKEN: "token", TELEGRAM_CHAT_ID: "-1001234567890", TELEGRAM_BOT_USERNAME: "GizuAdminBot",
   };
-  assert.equal(parseApiEnv({ ...apiEnv, ...command }).TELEGRAM_SIGNUP_OPERATOR_IDS, "123, 456");
-  for (const key of Object.keys(command)) {
+  assert.equal(parseApiEnv({ ...apiEnv, ...command }).TELEGRAM_WEBHOOK_SECRET, command.TELEGRAM_WEBHOOK_SECRET);
+  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_BOT_USERNAME"]) {
     const partial = { ...apiEnv, ...command, [key]: undefined };
     assert.throws(() => parseApiEnv(partial), new RegExp(key));
   }
+  assert.equal(parseApiEnv({ ...apiEnv, ...command, TELEGRAM_WEBHOOK_SECRET: undefined }).TELEGRAM_WEBHOOK_SECRET, undefined);
 });
 
 test("public funding starts default to Monad and explicit feature opt-in is allowlisted", () => {

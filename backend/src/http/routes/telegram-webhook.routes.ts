@@ -16,7 +16,7 @@ const updateSchema = z.object({
 export function registerTelegramWebhook(
   app: FastifyInstance,
   store: Pick<PgTelegramSignupExports, "enqueue" | "release">,
-  config: { secret: string; groupId: string; operatorIds: ReadonlySet<string>; botUsername: string },
+  config: { secret: string; groupId: string; botUsername: string },
   acknowledge: (groupId: string, text: string) => Promise<unknown>,
 ) {
   const secret = Buffer.from(config.secret);
@@ -36,7 +36,7 @@ export function registerTelegramWebhook(
     const groupId = String(message.chat.id);
     const operatorId = String(message.from.id);
     const text = message.text.trimEnd().toLowerCase();
-    if (message.sender_chat !== undefined || groupId !== config.groupId || !config.operatorIds.has(operatorId)
+    if (message.sender_chat !== undefined || groupId !== config.groupId
       || (text !== "/signups" && text !== addressed)) return reply.code(200).send();
     let accepted: boolean;
     try {

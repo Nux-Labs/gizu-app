@@ -191,8 +191,7 @@ order by created_at;
 
 #### Telegram `/signups`
 
-The command requires `TELEGRAM_BOT_USERNAME` (without `@`),
-`TELEGRAM_SIGNUP_OPERATOR_IDS` (comma-separated numeric Telegram user IDs), and
+The command requires `TELEGRAM_BOT_USERNAME` (without `@`) and
 `TELEGRAM_WEBHOOK_SECRET` (a separate secret, such as `openssl rand -hex 32`),
 in addition to the existing bot token and group ID. Inject the webhook secret
 through AWS Secrets Manager. Deploy the API before registering the webhook.
@@ -204,11 +203,15 @@ environment, register the production URL:
 node scripts/register-telegram-signups-webhook.mjs https://api.gizu.io
 ```
 
-Keep the bot in privacy mode. Each operator opens a private chat with the bot
-and taps **Start** once. From the configured group, run `/signups@BotUsername`
-to receive the export privately. The bot attempts one group acknowledgement after
-accepting a request. It logs a failed acknowledgement and still processes the export.
-Issue at most one export per operator per minute.
+Make the bot an administrator in the private group so Telegram reliably returns
+other members' status. Keep privacy mode enabled. Telegram can still send an
+administrator bot regular group messages, which the webhook ignores. Anyone in
+the configured group can request the list. Each requester opens a private chat
+with the bot and taps **Start** once, then runs `/signups@BotUsername` from the
+group. The worker checks current membership before sending the CSV privately.
+The bot attempts one group acknowledgement after accepting a request. It logs a
+failed acknowledgement and still processes the export. Issue at most one export
+per requester per minute. [Telegram getChatMember](https://core.telegram.org/bots/api#getchatmember) · [Telegram bot FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
 The CSV includes email, signup time, source, and platform in oldest-first order
 and is limited to 4 MiB. The operator CSV export handles larger lists.
 
@@ -218,11 +221,13 @@ operator can issue a new command. The existing backend cleanup removes finished
 job metadata after seven days and preserves active jobs. Old terminal rows from
 before this change use their request timestamp for cleanup.
 
-Test with a configured operator and an operator outside the allowlist. Verify
-that the group receives only the acknowledgement and the authorized operator
-receives the file in DM. If the upload fails, check
-the backend logs and issue a new command after the cooldown. To revoke access,
-remove the user ID and replace the ECS tasks running the old configuration.
+Test with a member in the configured group and a command sent elsewhere. Verify
+that the group receives only the acknowledgement and the requester receives the
+file in DM. If membership cannot be verified, the worker withholds the file and
+can retry the check within the existing export deadline. To revoke access,
+remove the person from the Telegram group. The next membership check blocks their
+pending export. If the upload fails, check the backend logs and issue a new
+command after the cooldown.
 
 For a real database integration check, set `TEST_DATABASE_URL` to a disposable local
 PostgreSQL database and run `node --experimental-transform-types --test

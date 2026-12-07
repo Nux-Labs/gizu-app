@@ -116,6 +116,14 @@ test("PostgreSQL expires old exports and purges only terminal records older than
 test("signup exports go only to the operator and send only a setup prompt to the group if DMs are closed", async (t) => {
   const api = new Api("test-token");
   let blockDm = false;
+  let membership = { status: "member", is_member: true };
+  let lookupFails = false;
+  const getChatMember = t.mock.method(api, "getChatMember", async (chat: string, userId: number) => {
+    assert.equal(chat, "-100123");
+    assert.equal(userId, 501);
+    if (lookupFails) throw new Error("membership unavailable");
+    return membership;
+  });
   const sendDocument = t.mock.method(api, "sendDocument", async (chat: string, file: InputFile, options: { caption: string; protect_content: boolean }) => {
     assert.equal(chat, "501");
     assert.ok(file instanceof InputFile);
@@ -131,16 +139,28 @@ test("signup exports go only to the operator and send only a setup prompt to the
     read: async () => ({ count: 2, csv: Buffer.from("email\r\n") }),
     close: async () => true,
   };
-  const access = { groupId: "-100123", operatorIds: new Set(["501"]), botUsername: "TestBot" };
+  const access = { groupId: "-100123", botUsername: "TestBot" };
   const log = { info() {}, error() {} };
-  await dispatchTelegramSignupExport({ ...store, read: async () => assert.fail("revoked operator must not read signups") },
-    api, { ...access, operatorIds: new Set() }, log);
+  await dispatchTelegramSignupExport({ ...store, read: async () => assert.fail("wrong group's job must not read signups") },
+    api, { ...access, groupId: "-100124" }, log);
   await dispatchTelegramSignupExport({ ...store, claim: async () => ({ ...await store.claim(), expired: true }),
     read: async () => assert.fail("expired job must not read signups") }, api, access, log);
+  assert.equal(getChatMember.mock.callCount(), 0);
   await dispatchTelegramSignupExport({ ...store, close: async () => false }, api, access, log);
-  assert.equal(sendDocument.mock.callCount(), 0);
+  membership = { status: "left", is_member: false };
   await dispatchTelegramSignupExport(store, api, access, log);
+  membership = { status: "restricted", is_member: false };
+  await dispatchTelegramSignupExport(store, api, access, log);
+  lookupFails = true;
+  await dispatchTelegramSignupExport({ ...store, close: async () => assert.fail("a failed lookup must permit a retry") }, api, access, log);
+  assert.equal(sendDocument.mock.callCount(), 0);
   assert.equal(sendMessage.mock.callCount(), 0);
+  lookupFails = false;
+  membership = { status: "restricted", is_member: true };
+  await dispatchTelegramSignupExport(store, api, access, log);
+  assert.equal(sendDocument.mock.callCount(), 1);
+  assert.equal(sendMessage.mock.callCount(), 0);
+  membership = { status: "member", is_member: true };
   blockDm = true;
   await dispatchTelegramSignupExport(store, api, access, log);
   assert.equal(sendMessage.mock.callCount(), 1);

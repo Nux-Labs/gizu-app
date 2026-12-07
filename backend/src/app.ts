@@ -303,14 +303,13 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   let signupExports: PgTelegramSignupExports | undefined;
   let stopTelegramExports: (() => Promise<void>) | undefined;
   if (secret.TELEGRAM_BOT_TOKEN && secret.TELEGRAM_WEBHOOK_SECRET && secret.TELEGRAM_BOT_USERNAME
-    && secret.TELEGRAM_CHAT_ID && secret.TELEGRAM_SIGNUP_OPERATOR_IDS) {
+    && secret.TELEGRAM_CHAT_ID) {
     const store = new PgTelegramSignupExports(pgPool);
     signupExports = store;
     const config = {
       secret: secret.TELEGRAM_WEBHOOK_SECRET,
       groupId: secret.TELEGRAM_CHAT_ID,
       botUsername: secret.TELEGRAM_BOT_USERNAME,
-      operatorIds: new Set(secret.TELEGRAM_SIGNUP_OPERATOR_IDS.split(",").map((id) => id.trim())),
     };
     const telegram = new TelegramApi(secret.TELEGRAM_BOT_TOKEN, { timeoutSeconds: 5 });
     registerTelegramWebhook(app, store, config, (groupId, text) => telegram.sendMessage(groupId, text));
