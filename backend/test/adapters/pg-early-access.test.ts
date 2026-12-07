@@ -136,6 +136,20 @@ test("first-time landing signups enqueue atomically and channels recover indepen
     assert.ok(errors.length > 0);
     assert.ok(errors.every((error) => !JSON.stringify(error).includes("@example.com")));
 
+    const telegramOnlyApp = Fastify();
+    try {
+      registerEarlyAccessRoutes(telegramOnlyApp, new PgEarlyAccess(pool, ["telegram"]));
+      const payload = { email: "telegram-only@example.com", source: "landing-hero", consent: true, consentVersion: "2026-11-17" };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await telegramOnlyApp.inject({ method: "POST", url: "/v1/early-access", payload });
+        assert.equal(response.statusCode, 200);
+      }
+      const jobs = await pool.query("select channel from early_access_notifications where email = $1", [payload.email]);
+      assert.deepEqual(jobs.rows, [{ channel: "telegram" }]);
+    } finally {
+      await telegramOnlyApp.close();
+    }
+
     await pool.query(`alter table early_access_notifications add constraint reject_hero
       check (source <> 'landing-hero') not valid`);
     assert.equal((await signup("rollback@example.com", "landing-hero")).statusCode, 503);

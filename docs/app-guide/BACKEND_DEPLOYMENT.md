@@ -167,15 +167,20 @@ starts. Repeat and older source-less submissions do not enqueue jobs. The separa
 invitation-request email acknowledges the request. Actual invitations are sent
 separately.
 
-- For Postmark, inject `POSTMARK_SERVER_TOKEN` as an ECS secret and set
-  `POSTMARK_REPLY_TO` to the monitored inbox. `POSTMARK_FROM` defaults to
-  `Gizu <hello@gizu.io>` and `POSTMARK_MESSAGE_STREAM` to `outbound`. Verify the
-  sender in Postmark and confirm that a reply reaches the monitored inbox.
+- To deploy with email disabled, omit `POSTMARK_SERVER_TOKEN` from both ECS
+  environment variables and secret mappings. New signups still register and
+  queue Telegram alerts when Telegram is configured. Enabling email later does
+  not send confirmations for signups collected before it was enabled.
+- Once Postmark has confirmed the sender and approved external sending, inject
+  `POSTMARK_SERVER_TOKEN` as an ECS secret and set `POSTMARK_REPLY_TO` to the
+  monitored inbox. `POSTMARK_FROM` defaults to `Gizu <hello@gizu.io>` and
+  `POSTMARK_MESSAGE_STREAM` to `outbound`. Verify that a reply reaches the
+  monitored inbox.
 - For Telegram, inject `TELEGRAM_BOT_TOKEN` as an ECS secret and set
   `TELEGRAM_CHAT_ID` to the private group's numeric ID. Add the bot to the group.
   Alerts include the full subscriber email, source, and signup time.
-- Verify ECS can reach both providers. After rollout, submit a new signup with an
-  address you control and verify the email and Telegram alert. When automatic retries
+- Verify ECS can reach the configured providers. After rollout, submit a new
+  signup with an address you control and verify each enabled channel. When automatic retries
   end, the dispatcher retains the failed job and logs its ID, channel, and sanitized
   error code. Check `early_access_notifications` and the backend logs when investigating
   a report.
