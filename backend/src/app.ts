@@ -120,7 +120,6 @@ import { PgEarlyAccess } from "./adapters/postgres/pg-early-access.ts";
 import { createSignupNotificationSenders } from "./adapters/notifications/signup-notification-senders.ts";
 import { startSignupNotificationDispatcher } from "./usecase/early-access/dispatch-notifications.ts";
 import { registerEarlyAccessRoutes } from "./http/routes/early-access.routes.ts";
-import { registerAdminEarlyAccessRoutes } from "./http/routes/admin-early-access.routes.ts";
 import { PgDatabaseProbe } from "./adapters/postgres/pg-database-probe.ts";
 import { createPgPool } from "./adapters/postgres/pg-pool.ts";
 import type { ApiEnv } from "./env.schema.ts";
@@ -297,8 +296,6 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     });
   }
   registerEarlyAccessRoutes(app, earlyAccess, secret.NODE_ENV === "local");
-  if (secret.ADMIN_TOKEN)
-    registerAdminEarlyAccessRoutes(app, earlyAccess, secret.ADMIN_TOKEN);
   registerTokenRoutes(
     app,
     new OneInchTokenCatalog(secret.ONEINCH_API_KEY),

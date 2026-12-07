@@ -36,17 +36,3 @@ export interface SignupNotificationStore {
   claimNotification(leaseSeconds: number): Promise<SignupNotificationJob | undefined>;
   finishNotification(job: SignupNotificationJob, result: SignupNotificationResult): Promise<boolean>;
 }
-
-export type EarlyAccessRecord = {
-  email: string;
-  createdAt: Date;
-  platform: string | null;
-  source: string | null;
-  consent: boolean;
-  consentRecordedAt: string | null;
-};
-
-/** Read-only operator view of signups; kept separate from the public write port. */
-export interface EarlyAccessReader {
-  list(): Promise<EarlyAccessRecord[]>;
-}

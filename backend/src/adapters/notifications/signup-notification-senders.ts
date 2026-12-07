@@ -9,7 +9,6 @@ import type {
 } from "../../ports/early-access.port.ts";
 
 const requestTimeoutSeconds = 10;
-const adminUrl = "https://api.gizu.io/admin/early-access";
 const sourceLabels = {
   "landing-hero": "Landing page hero",
   "landing-footer": "Landing page footer",
@@ -59,7 +58,7 @@ export function createSignupNotificationSenders(env: ApiEnv): SignupNotification
     const chatId = env.TELEGRAM_CHAT_ID;
     senders.telegram = async (job) => {
       const heading = invitationPlatform(job.source) ? "New Gizu invitation request" : "New Gizu waitlist signup";
-      const message = [heading, sourceLabels[job.source], job.email, job.createdAt.toISOString(), adminUrl].join("\n");
+      const message = [heading, sourceLabels[job.source], job.email, job.createdAt.toISOString()].join("\n");
       try {
         const { message_id } = await api.sendMessage(chatId, message, { link_preview_options: { is_disabled: true } });
         if (!Number.isSafeInteger(message_id)) return { errorCode: "TELEGRAM_INVALID_RESPONSE", retryInSeconds: 0 };

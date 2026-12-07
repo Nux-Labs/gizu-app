@@ -58,8 +58,7 @@ test("Telegram sends the full signup details to the configured group and honors 
   let rateLimited = false;
   t.mock.method(Api.prototype, "sendMessage", async (chat: string, message: string) => {
     assert.equal(chat, "-1001234567890");
-    assert.match(message, /New Gizu invitation request\niOS invitation form\nsubscriber@example\.com/);
-    assert.match(message, /2026-12-07T10:00:00\.000Z\nhttps:\/\/api\.gizu\.io\/admin\/early-access/);
+    assert.equal(message, "New Gizu invitation request\niOS invitation form\nsubscriber@example.com\n2026-12-07T10:00:00.000Z");
     if (rateLimited) {
       throw new GrammyError("Contains subscriber@example.com", {
         ok: false, error_code: 429, description: "Too many requests", parameters: { retry_after: 70 },

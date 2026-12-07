@@ -173,15 +173,15 @@ separately.
   sender in Postmark and confirm that a reply reaches the monitored inbox.
 - For Telegram, inject `TELEGRAM_BOT_TOKEN` as an ECS secret and set
   `TELEGRAM_CHAT_ID` to the private group's numeric ID. Add the bot to the group.
-  Alerts include the full subscriber email and a link to `/admin/early-access`.
-  Configure `ADMIN_TOKEN` to enable the protected page.
+  Alerts include the full subscriber email, source, and signup time.
 - Verify ECS can reach both providers. After rollout, submit a new signup with an
   address you control and verify the email and Telegram alert. When automatic retries
   end, the dispatcher retains the failed job and logs its ID, channel, and sanitized
   error code. Check `early_access_notifications` and the backend logs when investigating
   a report.
 
-The team can retrieve the list from the protected page or from PostgreSQL:
+Use the [operator CSV export](../../landing/docs/EARLY_ACCESS.md#private-csv-export)
+or query PostgreSQL directly:
 
 ```sql
 select email, created_at, preferences
