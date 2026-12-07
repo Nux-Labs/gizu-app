@@ -8,8 +8,12 @@ import {
   createPublicClient,
   http,
 } from "viem";
+import { fundingChain } from "../../../src/adapters/pimlico/funding-chains.ts";
 import { entryPoint08Address } from "viem/account-abstraction";
-import { createRobinhoodPaymaster } from "../../../src/adapters/earn/robinhood-paymaster.ts";
+import {
+  createBaseVaultPaymaster,
+  createRobinhoodPaymaster,
+} from "../../../src/adapters/earn/robinhood-paymaster.ts";
 import { createRobinhoodPlannerProviders } from "../../../src/adapters/earn/robinhood-deposit-planner.ts";
 import {
   ROBINHOOD_PROFILE,
@@ -32,7 +36,9 @@ const simpleAbi = parseAbi([
   "function executeBatch((address target,uint256 value,bytes data)[] calls)",
   "function execute(address target,uint256 value,bytes data)",
 ]);
-function rpcMock(changedNonce = false) {
+function rpcMock(changedNonce = false, drift = false, chainId = 4663) {
+  const token =
+    chainId === 8453 ? "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" : usdg;
   const methods: string[] = [],
     sponsorOperations: any[] = [],
     estimateRequests: any[] = [];
@@ -46,7 +52,7 @@ function rpcMock(changedNonce = false) {
       let result: unknown;
       switch (method) {
         case "eth_chainId":
-          result = "0x1237";
+          result = "0x" + chainId.toString(16);
           break;
         case "eth_getBlockByNumber":
           result = {
@@ -108,7 +114,7 @@ function rpcMock(changedNonce = false) {
           result = {
             quotes: [
               {
-                token: usdg,
+                token,
                 paymaster: tokenPaymaster,
                 postOpGas: "0x1",
                 exchangeRate: "0x" + (10n ** 18n + 1n).toString(16),
@@ -131,7 +137,7 @@ function rpcMock(changedNonce = false) {
           sponsorOperations.push(params[0]);
           result = {
             paymaster: tokenPaymaster,
-            paymasterData: data,
+            paymasterData: data.replace(usdg.slice(2), token.slice(2)),
             paymasterPostOpGasLimit: "0x1",
             paymasterVerificationGasLimit: "0x1",
             isFinal: true,
@@ -142,7 +148,11 @@ function rpcMock(changedNonce = false) {
           estimates++;
           result = {
             callGasLimit: "0x1",
-            preVerificationGas: estimates === 1 ? "0x1" : "0x2",
+            preVerificationGas: drift
+              ? "0x" + (99 + estimates).toString(16)
+              : estimates === 1
+                ? "0x1"
+                : "0x2",
             verificationGasLimit: "0x1",
             paymasterPostOpGasLimit: "0x1",
             paymasterVerificationGasLimit: "0x1",
@@ -296,7 +306,7 @@ test("installed Robinhood SDK threads verified storage overrides and corrects to
     { maxFeePerGas: 2n, maxPriorityFeePerGas: 0n },
     [{ address: usdg, stateDiff: [{ slot, value }] }],
   );
-  assert.equal(result.feeCap, 15n);
+  assert.equal(result.feeCap, 17n);
   assert.equal(result.operation.factory, "0x7702");
   assert.ok(mock.estimates >= 3);
   assert.ok(
@@ -318,7 +328,7 @@ test("installed Robinhood SDK threads verified storage overrides and corrects to
     data: decoded.args[0][0]!.data,
   });
   assert.equal(approval.functionName, "approve");
-  assert.deepEqual(approval.args, [tokenPaymaster, 16n]);
+  assert.deepEqual(approval.args, [tokenPaymaster, 18n]);
   assert.equal(decoded.args[0].length, 3);
   assert.ok(
     mock.methods.every((m) => !m.includes("send") && !m.includes("sign")),
@@ -390,6 +400,65 @@ test("parallel SDK preparations retain their own calldata and state overrides wi
     );
     assert.equal(results[i]!.operation.nonce, "0x0");
   }
+  assert.ok(
+    mock.methods.every((m) => !m.includes("send") && !m.includes("sign")),
+  );
+});
+
+for (const chainId of [8453, 4663]) {
+  test(`investment sponsorship ${chainId} reserves gas-estimate headroom and preserves exact business calls`, async (t) => {
+    const mock = rpcMock(false, true, chainId);
+    t.mock.method(globalThis, "fetch", mock.fetcher);
+    const client = createPublicClient({
+      chain: chainId === 8453 ? fundingChain(8453).chain : robinhoodChain,
+      transport: http("https://offline-investment.invalid", { retryCount: 0 }),
+    });
+    const provider =
+      chainId === 8453
+        ? await createBaseVaultPaymaster(client, owner, "offline-secret", 225n)
+        : await createRobinhoodPaymaster(client, owner, "offline-secret");
+    const result = await provider.prepare(
+      [{ to: recipient, data: "0x1234", value: 0n }],
+      { maxFeePerGas: 2n, maxPriorityFeePerGas: 0n },
+    );
+    assert.equal(result.operation.preVerificationGas, "0x6b");
+    assert.equal(result.feeCap, 225n);
+    const decoded = decodeFunctionData({
+      abi: simpleAbi,
+      data: result.operation.callData,
+    });
+    assert.equal(decoded.functionName, "executeBatch");
+    if (decoded.functionName !== "executeBatch")
+      throw Error("Expected account batch");
+    const business = decoded.args[0].at(-1)!;
+    assert.equal(business.target.toLowerCase(), recipient.toLowerCase());
+    assert.equal(business.data, "0x1234");
+    assert.ok(
+      mock.methods.every((m) => !m.includes("send") && !m.includes("sign")),
+    );
+  });
+}
+
+test("Base sponsorship cannot enlarge the approved gas budget to accommodate headroom", async (t) => {
+  const mock = rpcMock(false, true, 8453);
+  t.mock.method(globalThis, "fetch", mock.fetcher);
+  const client = createPublicClient({
+    chain: fundingChain(8453).chain,
+    transport: http("https://offline-base.invalid", { retryCount: 0 }),
+  });
+  const provider = await createBaseVaultPaymaster(
+    client,
+    owner,
+    "offline-secret",
+    224n,
+  );
+  await assert.rejects(
+    provider.prepare([{ to: recipient, data: "0x1234", value: 0n }], {
+      maxFeePerGas: 2n,
+      maxPriorityFeePerGas: 0n,
+    }),
+    /exceeds or cannot cover the reviewed charge/,
+  );
   assert.ok(
     mock.methods.every((m) => !m.includes("send") && !m.includes("sign")),
   );

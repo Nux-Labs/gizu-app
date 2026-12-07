@@ -357,8 +357,10 @@ internal class GuardedWithdrawalDriver(
  * Family-scoped factory for vetted EOA installations. A missing read session cannot authorize a
  * provider owner signature. The same parent grant covers all locally reconstructed transactions.
  */
-internal abstract class GuardedErc4626EoaPolicy(private val chainRpc: TransferRpc) :
-  Erc4626WithdrawalPolicy(chainRpc) {
+internal abstract class GuardedErc4626EoaPolicy(
+  private val chainRpc: TransferRpc,
+  private val returnPreview: GuardedRoutePreview = GuardedRoutePreview(),
+) : Erc4626WithdrawalPolicy(chainRpc) {
   override val runtimeRpc: TransferRpc
     get() = chainRpc
 
@@ -389,7 +391,7 @@ internal abstract class GuardedErc4626EoaPolicy(private val chainRpc: TransferRp
         val rate =
           depositAtoms(state.baseFeeWei) * 2.toBigInteger() +
             quantity(chainRpc.text("eth_maxPriorityFeePerGas"))
-        (rate * (2L * approvalGasCeiling + vaultGasCeiling + 100000L).toBigInteger()).also {
+        guardedEoaGasFeeBudget(rate, 2L * approvalGasCeiling + vaultGasCeiling + 100000L).also {
           check(it.signum() > 0 && depositAtoms(state.nativeBalanceWei) >= it)
         }
       } else {
@@ -423,35 +425,31 @@ internal abstract class GuardedErc4626EoaPolicy(private val chainRpc: TransferRp
         baseReturnTransferAmount(amountAtoms, state.vaultAsset, base.maximumVaultFeeUsdcAtoms)
       else amountAtoms
     val preview =
-      GuardedRoutePreview()
-        .preview(
-          JSONObject()
-            .put("earnContractVersion", 3)
-            .put("vault", capacity.get("vault"))
-            .put(
-              "operationId",
-              "preview_" + java.util.UUID.randomUUID().toString().replace("-", ""),
-            )
-            .put("revision", 1)
-            .put("walletGeneration", capacity.get("walletGeneration"))
-            .put("intentId", capacity.get("intentId"))
-            .put("journeyId", capacity.get("journeyId"))
-            .put("cycleIndex", capacity.get("cycleIndex"))
-            .put("investmentSlot", capacity.get("investmentSlot"))
-            .put("owner", owner)
-            .put("confidentialAccount", capacity.get("privateRecipient"))
-            .put("maxProviderFeeBps", maximumProviderFeeBps)
-            .put("assetsAtoms", transferable)
-            .also {
-              if (capacity.has("previewRegistry"))
-                it.put("sealedRegistryJson", capacity.get("previewRegistry"))
-            },
-          key.chainId,
-          transferable,
-          false,
-          payoutAsset,
-          privateReturnFeeRoute,
-        )
+      returnPreview.preview(
+        JSONObject()
+          .put("earnContractVersion", 3)
+          .put("vault", capacity.get("vault"))
+          .put("operationId", "preview_" + java.util.UUID.randomUUID().toString().replace("-", ""))
+          .put("revision", 1)
+          .put("walletGeneration", capacity.get("walletGeneration"))
+          .put("intentId", capacity.get("intentId"))
+          .put("journeyId", capacity.get("journeyId"))
+          .put("cycleIndex", capacity.get("cycleIndex"))
+          .put("investmentSlot", capacity.get("investmentSlot"))
+          .put("owner", owner)
+          .put("confidentialAccount", capacity.get("privateRecipient"))
+          .put("maxProviderFeeBps", maximumProviderFeeBps)
+          .put("assetsAtoms", transferable)
+          .also {
+            if (capacity.has("previewRegistry"))
+              it.put("sealedRegistryJson", capacity.get("previewRegistry"))
+          },
+        key.chainId,
+        transferable,
+        false,
+        payoutAsset,
+        privateReturnFeeRoute,
+      )
     val fees =
       (depositAtoms(amountAtoms, true) * preview.getInt("providerFeeBps").toBigInteger() +
         9999.toBigInteger()) / 10000.toBigInteger()

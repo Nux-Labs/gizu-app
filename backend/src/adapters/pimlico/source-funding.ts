@@ -32,6 +32,8 @@ import {
 } from "./funding-chains.ts";
 import {
   gasFields,
+  fundingGasPrices,
+  GAS_HEADROOM_BPS,
   fundingFeeCap,
   fundingApproval,
   fundingApprovalUpperBound,
@@ -328,6 +330,7 @@ export class MonadFundingPlanner {
         !same(quotes[0]?.token, token)
       )
         throw new Error("Unsupported source sponsorship");
+      const bufferedFees = fundingGasPrices(fees.standard);
       const bundler = createSmartAccountClient({
         account,
         client,
@@ -338,7 +341,7 @@ export class MonadFundingPlanner {
           getPaymasterData: pimlico.getPaymasterStubData,
         },
         userOperation: {
-          estimateFeesPerGas: async () => fees.standard,
+          estimateFeesPerGas: async () => bufferedFees,
           prepareUserOperation: prepareUserOperationForErc20Paymaster(pimlico),
         },
       });
@@ -384,6 +387,10 @@ export class MonadFundingPlanner {
                 entryPointAddress: entryPoint08Address,
                 context: { token },
               }),
+            // All source chains allow the same measured gas headroom. Refresh
+            // sponsorship for those limits and estimate its exact bytes again.
+            // The outer approval and entered-budget checks still bind the full cap.
+            { preVerificationGasMarginBps: GAS_HEADROOM_BPS },
           );
         },
         "earn",

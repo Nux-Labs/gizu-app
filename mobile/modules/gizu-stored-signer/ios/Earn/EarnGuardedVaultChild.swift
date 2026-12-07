@@ -129,11 +129,13 @@ import Foundation
     let committed = try earnAmountSum(values: settled.map { try earnAmountProduct(left: $0.step.gasLimit, right: $0.step.maxFeePerGasWei) })
     let remaining = sponsored ? try earnAmountProduct(left:earnAmountSum(values:limits.map(String.init)),right:maxFee) : FundingAtoms.subtract(feeCap, committed)
     try require(remaining != "0")
+    let preparedRate = sponsored ? maxFee : try EarnGuardedFees.transactionRate(suggested:maxFee,
+      minimumRate:earnAmountSum(values:[observed.baseFeeWei,tip]),gasUnits:earnAmountSum(values:limits.map(String.init)),remainingBudget:remaining)
     return ["operationId": operationId, "revision": revision, "action": action,
       "assetsAtoms": action == "redeem" ? "0" : exact, "sharesAtoms": action == "redeem" ? exact : "0",
       "minimumSharesAtoms": action == "deposit" ? actualBound : "0", "minimumAssetsAtoms": action == "redeem" ? actualBound : "0",
       "maximumSharesAtoms": action == "withdraw" ? actualBound : "0", "nonce": observed.nonce,
-      "gasLimits": limits, "maxFeePerGasWei": maxFee, "priorityFeePerGasWei": tip, "maximumGasCostWei": remaining,
+      "gasLimits": limits, "maxFeePerGasWei": preparedRate, "priorityFeePerGasWei": tip, "maximumGasCostWei": remaining,
       "withdrawalReserveWei": sponsored ? "0" : reserve, "expiresAtMs": deadline]
   }
 }

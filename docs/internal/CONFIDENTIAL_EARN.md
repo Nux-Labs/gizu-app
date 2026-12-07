@@ -431,3 +431,194 @@ Operational notes:
   amounts, addresses, tokens or signatures.
 - On a 3 USDC budget the 10% hold leg lost about half to a fixed route fee
   (0.2987 USDC in, 0.147037 USDG out).
+
+## December 3 Android funding review recovery
+
+The Galaxy S23 reproduced a Steakhouse USDG review failure before the vault
+preview: the Arbitrum unsigned funding-plan endpoint returned HTTP 409 with
+`GAS_STATE_CHANGED`. The app reduced that response to `previewUnavailable`; a
+manual fresh review could succeed with the same budget. Earlier funded-wallet
+preview fixes were still present.
+
+Android now requests a fresh unsigned plan up to twice after this specific
+reference-change response. Only the exact Monad, Base and Arbitrum funding-plan
+URLs qualify. Every request retains the original amount and budget, and returned
+plans still pass the existing reference, nonce, balance, fee and approval checks.
+Persistent drift, other failures and cancellation stop preparation. Submission,
+sponsorship preparation, quote binding and authenticated balance routes do not
+use this retry. Diagnostics contain fixed service labels and allowlisted error
+codes only; provider text, wallet identities and signed payloads are excluded.
+
+Verification: the transport regression suite reproduced the missing refresh
+behavior before implementation, then all four tests passed. Full Android Debug and Release
+signer suites each passed 712 tests, and the standalone release build passed.
+Two unsigned reviews completed on the connected Galaxy S23; the second observed
+Arbitrum reference-change responses and recovered automatically to a complete
+review. No deposit was confirmed or submitted during these checks.
+
+## December 3 sponsorship instability and transport errors
+
+A later saved-deposit recovery failed at the Arbitrum funding-plan endpoint with
+HTTP 422 `GAS_APPROVAL_UNSTABLE`. This is distinct from the reference-change
+response covered by the earlier Android retry. The native funding-plan decoder
+dropped the structured failure, and the generic bridge formatter displayed the
+internal transport code `HTTP`.
+
+Android now retains allowlisted gas-policy failures from the exact funding-plan
+endpoints, uses safe recovery instructions for transport failures, and preserves
+sponsorship rejection as the journal pause reason without signing or creating
+payouts. Provider response text remains private. An unstable approval is not
+automatically retried.
+
+The approved read-only hosted probes succeeded with varying
+Arbitrum preverification gas. A local installed-SDK reproduction demonstrated
+that small successive increases can exhaust the four sponsorship/estimate
+passes. Unsigned Arbitrum funding plans now reserve 5% preverification-gas
+headroom when an estimate rises, refresh sponsorship for those limits, then
+estimate that exact sponsored operation again. The existing source budget and
+final approval bounds still apply. The follow-up audit below extends the reserve
+to final Arbitrum sponsorship and source gas-price quotes. Regression tests reject persistent growth and
+headroom that would exceed the original source budget.
+
+The backend production build, source/test typechecks and complete backend suite
+passed (673 passed, 14 optional skips). The backend patch requires the normal
+merge to `main` and AWS CodePipeline release; installing an Android APK does not
+deploy it to `api.gizu.io`. Hosted resolution must be checked after that release.
+
+Android Debug and Release signer suites each passed 716 tests. The standalone
+APK passed signing/alignment checks and was installed in place on the same
+Galaxy S23 installation; no startup errors were observed. The saved wallet and
+deposit were retained. No financial submission was initiated during diagnosis.
+
+## December 3 five-percent gas audit
+
+The preverification margin is 5% on Monad, Base and Arbitrum in both unsigned
+planning and final source sponsorship, and on Base/Robinhood investment
+sponsorship. These paths share the same backend gas-headroom constant rather
+than limiting measured-gas headroom to Arbitrum. Source funding gas-price and
+priority-fee quotes include 5% upward-rounded headroom before review/sponsorship.
+Final market comparisons
+remain enforced: ordinary movement within that quoted buffer fits; movement
+beyond it requires fresh terms. Principal and approved fee limits are never
+silently increased or reduced to make a plan fit.
+
+The audit also found unbuffered reviewed gas budgets in guarded EOA vault flows.
+Android and iOS now include 5% fee-rate headroom when creating those budgets, with
+matching bootstrap coverage. iOS unsigned transaction pricing is bounded by the
+remaining approved budget and the fresh base-fee/priority-fee floor, so it can use
+that already-approved headroom without adding another margin past the ceiling.
+Previously signed maximum costs remain committed. Qualified call-gas ceilings,
+withdrawal reserves and the empty release-policy inventory are unchanged.
+
+Android reloads public state after quote binding and final sponsorship; iOS
+reloads source state immediately before unsigned stub preparation. Slow successful
+provider responses therefore do not reuse an observation older than the native
+15-second signing window. Identity, nonces, code authority, admission and current
+funds remain validated; already-signed replay bytes are preserved.
+
+Regression coverage includes 4% drift, the exact 5% boundary, fresh sponsorship
+above that boundary, persistent nonconvergence, source budget exhaustion, gas
+price and priority-only movement, finalized approval commitments and delayed
+provider responses with changed nonce/code rejection. Hosted behavior still
+requires backend release; native changes require rebuilt clients. No funded
+transactions or physical iOS checks were performed for this audit.
+
+Validation of the five-percent audit patch: backend source/test typechecks and
+production build passed; the complete backend suite passed 684 tests with 14
+optional skips. Android Debug and Release each passed 722 tests and standalone
+release compilation. Nine focused Swift regressions passed, and all 79 production
+Swift sources passed iPhone SDK typechecking (the existing MainActor conversion
+warning remains). The linux/amd64 backend image built and passed disposable
+PostgreSQL 18, Anvil, TLS-root and clean-shutdown smoke checks. A fork-argument
+test fixture that relied on Node startup inside a one-second deadline was made
+lightweight and uses the normal fork budget; production timeouts are unchanged.
+
+## December 3 gas-reserve clarification
+
+Headroom is calculated from gas estimates, never from the user's entered deposit
+amount. For a gas-cost estimate of 2, a 5% cost buffer is 0.10, giving a 2.10
+allowance within the entered gross budget; it does not reserve 5% of the deposit.
+Changing only the entered budget must not change the reserve for identical gas
+terms. Actual network/provider charges can be lower than their reviewed maximum;
+unspent allowance is not an application fee.
+
+The fee-rate buffer and measured preverification-gas cushion address different
+quantities: a fee ceiling per gas unit and the gas units needed for exact calldata.
+Their combined token cap is calculated from the complete operation and checked
+against the original gross budget; the final cap is not promised to be exactly
+5% above a preliminary provider estimate. Integer ceilings and qualified native
+call-gas limits also remain part of that calculation. A repeated estimate that
+fits existing gas limits does not pad those limits again.
+
+All Pimlico funding origins (143, 8453, 42161) and investment token-paymaster
+paths (8453, 4663) now use the same 5% measured preverification-gas cushion.
+Ethereum and other guarded native-gas execution paths already use the shared
+native reviewed fee-rate buffer. Avalanche source funding uses an exact
+Biconomy permit quote with a bound provider fee, not a Pimlico preverification
+gas field; the provider quote and its signed fee/debit bounds remain authoritative.
+Existing withdrawal reserves, native approval contracts and saved signatures are
+not reinterpreted.
+
+Regressions reproduce nonconverging gas estimates on each funding origin and
+both investment-paymaster chains, then verify stable exact sponsorship, unchanged
+business calls, identical gas reserves for different entered budgets, and refusal
+when the original budget or Base's reviewed gas cap is exceeded by one atom.
+
+Validation of the cross-chain follow-up: the complete backend suite passed 702
+tests with 14 optional skips; source/test typechecks, the production build,
+formatting and the offline gas-policy diagnostic passed. An independent reviewer
+found no actionable code issues. This follow-up changes backend preparation and
+documentation only; no hosted deployment or funded execution was performed.
+
+## December 3 native-withdrawal follow-up
+
+The remaining-chain check found Android's shared native-gas withdrawal review
+still used the exact quoted fee rate, unlike Android deposits and iOS withdrawal
+reviews. Fresh Android withdrawal reviews now reuse the deposit fee-budget helper:
+qualified approval, vault and return gas units times the upward-rounded fee rate
+with 5% headroom. This covers native-fee execution on Ethereum, Monad, Robinhood,
+Arbitrum and Avalanche. Base's USDC-sponsored branch keeps its reviewed per-operation
+cap; Avalanche permit source funding keeps its exact signed provider fee.
+
+The regression executes the real withdrawal review on each native-gas chain,
+checks the reviewed 5% allowance and refuses a native balance one atom below it.
+It then executes the redemption gas quote at the 5% boundary and verifies refusal
+above an explicit redemption sub-budget. Return allocation arithmetic is checked;
+this does not represent funded return execution. Saved or signed withdrawal
+portions keep their original approved cap. This native change requires a rebuilt
+Android client.
+
+Validation: all 723 Android Debug tests and all 723 Release tests passed with no
+failures or skips, and the standalone release APK built successfully. Formatting
+and the independent code review passed. No funded transactions were submitted,
+and this build has not been installed on the phone.
+
+## December 7 confirmed-refund recovery
+
+The Swap funding-probe branch now includes current main and reuses the existing
+confirmed-source retirement paths for Aurora-refunded funding on Android and
+iOS. Restoring an approved refunded child completes its reservation and retires
+the parent before scope-loss persistence can mark that completed reservation
+signed again. Pending or failed signed funding retains its source ownership.
+
+Android imports and execution share the existing saved native-budget adoption
+rules, including historical full-balance plans without an explicit amount. Source
+chain and owner still bind retirement; unrelated chain reservations and already
+credited private funds remain unchanged. iOS reconciles saved retirement before
+new funding, buy, sale or recovery admission and clears a retired in-memory
+parent before installing its replacement. Cache invalidation remains durable and
+idempotent, so repeated restoration cannot erase a later deposit observation.
+No fee, allocation, recipient, signature or nonce policy was changed.
+
+Verification used actual native operations and encrypted journals: 36 related
+Android JVM tests passed, including six restart/cancellation/legacy regressions.
+These exercise restored-state persistence rather than the complete Android
+restore/cache orchestration. They ran through a direct Kotlin/JUnit host harness
+because the local app Gradle plugin/cache and Android SDK installation are
+incomplete; an Android APK build was not certified. The iOS portable native suite executed 258 tests with eight
+fixture-signer skips and no failures (31 funding tests); its platform adapters
+omit iOS file-protection flags and one UIKit-only test. All 85 production Swift
+sources passed iPhone SDK typechecking, with the existing MainActor conversion
+warning. Backend typechecks/build passed and its full suite passed 712 tests
+with 17 optional skips. Independent patch review found no actionable issues.
+No physical-device or funded execution was performed.

@@ -4,6 +4,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,7 +20,8 @@ internal enum class RpcFailureCode {
   INSUFFICIENT_FUNDS,
 }
 
-internal class RpcFailure(val code: RpcFailureCode) : Exception(code.name)
+internal class RpcFailure(val code: RpcFailureCode, val httpStatus: Int = 0) :
+  Exception(code.name)
 
 /** Private native transport. Endpoint injection is for JVM tests, never an Expo API. */
 internal class NativeRpcTransport(
@@ -62,24 +65,64 @@ internal class NativeRpcTransport(
   private val requestHeaders: Map<String, String> = emptyMap(),
 ) {
   suspend fun post(payload: String): String {
-    val (status, body) = execute("POST", endpoint, payload)
-    if (status !in 200..299) {
+    // These endpoints only calculate unsigned terms. Re-read a moving reference before
+    // review; submission, sponsorship preparation and quote-binding routes never retry.
+    val freshFundingPlan =
+      endpoint in setOf(
+        EARN_NATIVE_BACKEND.removeSuffix("/native") + "/monad/funding-plan",
+        EARN_NATIVE_BACKEND.removeSuffix("/earn/native") + "/funding/8453/plan",
+        EARN_NATIVE_BACKEND.removeSuffix("/earn/native") + "/funding/42161/plan",
+      )
+    var refreshes = 0
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val (status, body) = execute("POST", endpoint, payload)
+      if (status in 200..299) return body
       val service =
         when {
           endpoint.endsWith("/v1/earn/monad/funding-plan") -> "funding-plan"
+          endpoint == EARN_PRIVATE_BALANCE_BACKEND -> "private-balance"
+          endpoint == "https://rpc.mainnet.near.org" -> "near-rpc"
+          endpoint == "$EARN_NATIVE_BACKEND/source-quote" -> "source-quote"
+          endpoint == "$EARN_NATIVE_BACKEND/quote-binding" -> "quote-binding"
+          endpoint.endsWith("/v1/funding/8453/plan") -> "base-funding-plan"
+          endpoint.endsWith("/v1/funding/42161/plan") -> "arbitrum-funding-plan"
+          endpoint.endsWith("/v1/funding/43114/plan") -> "avalanche-funding-plan"
           endpoint == "https://rpc.monad.xyz" -> "monad-rpc"
           endpoint == "https://rpc.mainnet.chain.robinhood.com" -> "robinhood-rpc"
           else -> "native-service"
         }
-      android.util.Log.w("GizuRpc", "request failed: service=$service status=$status")
+      val failureCode = runCatching { org.json.JSONObject(body).getString("code") }.getOrNull()
+      val diagnosticCode =
+        failureCode?.takeIf {
+          it in setOf(
+            "GAS_APPROVAL_UNSTABLE",
+            "GAS_BUDGET_EXCEEDED",
+            "GAS_ESTIMATE_REJECTED",
+            "GAS_STATE_CHANGED",
+            "GAS_TERMS_CHANGED",
+          )
+        } ?: safeEarnGatewayFailure(body)?.code ?: "UNCLASSIFIED"
+      runCatching {
+        android.util.Log.w(
+          "GizuRpc",
+          "request failed: service=$service target=${rpcLogTarget(endpoint)} status=$status " +
+            "code=$diagnosticCode",
+        )
+      }
       if (
-        endpoint.startsWith("$EARN_NATIVE_BACKEND/") ||
+        freshFundingPlan && status == 409 && diagnosticCode == "GAS_STATE_CHANGED" && refreshes < 2
+      ) {
+        refreshes++
+        continue
+      }
+      if (
+        freshFundingPlan || endpoint.startsWith("$EARN_NATIVE_BACKEND/") ||
           endpoint == EARN_NATIVE_BACKEND.removeSuffix("/native") + "/robinhood/deposit-preview"
       )
         safeEarnGatewayFailure(body)?.let { throw it }
-      throw RpcFailure(RpcFailureCode.HTTP)
+      throw RpcFailure(RpcFailureCode.HTTP, status)
     }
-    return body
   }
 
   suspend fun execute(method: String, url: String, body: String?): Pair<Int, String> {
@@ -159,6 +202,13 @@ internal class NativeRpcTransport(
   }
 }
 
+/**
+ * Host and path of a failing endpoint, for logs. allowed() already refuses query strings and
+ * fragments, and paths are fixed route names, so neither keys nor wallet addresses can appear.
+ */
+internal fun rpcLogTarget(url: String): String =
+  url.substringAfter("://").substringBefore('?').substringBefore('#').take(120)
+
 internal class EarnGatewayFailure(val code: String, message: String) : Exception(message)
 
 internal fun safeEarnGatewayFailure(body: String): EarnGatewayFailure? {
@@ -171,6 +221,16 @@ internal fun safeEarnGatewayFailure(body: String): EarnGatewayFailure? {
     }
   val message =
     when (code) {
+      "GAS_APPROVAL_UNSTABLE" ->
+        "Network fee sponsorship could not stabilize. Saved progress is preserved; review the remaining fees before continuing."
+      "GAS_BUDGET_EXCEEDED" ->
+        "Current network fees exceed the approved budget. Saved progress is preserved; review fresh limits before continuing."
+      "GAS_ESTIMATE_REJECTED" ->
+        "The transfer did not pass network fee and sponsorship checks. Saved progress is preserved; review the remaining steps before continuing."
+      "GAS_STATE_CHANGED" ->
+        "The funding network changed during fee estimation. Saved progress is preserved; review fresh fees before continuing."
+      "GAS_TERMS_CHANGED" ->
+        "Network sponsorship terms changed or expired. Saved progress is preserved; review fresh fees before continuing."
       "EARN_DEPOSIT_PREVIEW_UNAVAILABLE" ->
         "Fresh deposit fee estimates are unavailable. Saved progress is preserved; retry the remaining review."
       "EARN_AURORA_FEE_UNQUALIFIED" ->

@@ -183,6 +183,192 @@ final class SwapFundingBatchTests: WalletTestCase {
     XCTAssertNil((try saved.load()!["batch"] as! [String: Any])["downstreamState"])
   }
 
+  /// Preserve the real signed permit and baseline; only the confirmed provider outcome changes.
+  private func fundingOutcomeParent(_ outcome: String) throws -> (
+    WalletStorage, WalletRecord, StoredSwapFile, SwapFundingBatch
+  ) {
+    let (store, wallet, saved, original) = try avalancheParent("signed", extraSource: true)
+    var parent = original
+    var root = try swapObject(XCTUnwrap(parent.sources[0].state))
+    root["step"] = ["step": "credit"]
+    root["paused"] = outcome == "REFUNDED" ? "FUNDING_REFUNDED" : "FUNDING_ROUTE_FAILED"
+    if outcome == "REFUNDED" {
+      var data = try XCTUnwrap(root["data"] as? [String: Any])
+      data["fundingRefunded"] = true
+      root["data"] = data
+    }
+    let state = String(decoding: try JSONSerialization.data(withJSONObject: root), as: UTF8.self)
+    _ = try SwapOperation.restore(state: state, gateway: gateway)
+    parent.sources[0].state = state
+    try saved.saveBatch(parent, state: state, fundingAddress: parent.sources[0].address)
+    return (store, wallet, saved, parent)
+  }
+
+  func testConfirmedRefundRetiresSignedSourceAndUnsignedSiblingWithoutCreditOrReplay() async throws {
+    let (store, wallet, saved, original) = try fundingOutcomeParent("REFUNDED")
+    defer { wallet.close() }
+    let source = original.sources[0]
+    let cache = FundingPortfolioCache(store: store, walletId: wallet.id, generation: wallet.journalId)
+    let other = "0x2000000000000000000000000000000000000002"
+    try cache.save(FundingNetworkSnapshot(balances: [source.address: "10000000", other: "3000000"],
+      checkedAt: 123, block: "0x1"), chain: 43114)
+    try cache.save(FundingNetworkSnapshot(balances: [source.address: "4000000"],
+      checkedAt: 123, block: "0x1"), chain: 143)
+    let ledger = FundingReservations(store: store, record: wallet)
+    for replay in 0..<2 {
+      let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway,
+        transport: { _, _, _ in
+          XCTFail("Confirmed refund must never replay signed funding")
+          withUnsafeCurrentTask { $0?.cancel() }
+          return (0, "")
+        })
+      try engine.restore()
+      try engine.cancel()
+      try engine.retry()
+      let task = Task { try await engine.advance() }
+      do { _ = try await task.value } catch is CancellationError {}
+      let view = try engine.view()
+      XCTAssertEqual(view["phase"] as? String, "CANCELLED")
+      XCTAssertEqual(view["sourceRefunded"] as? Bool, true)
+      XCTAssertEqual(view["confirmedFundingSources"] as? Int, 0)
+      XCTAssertEqual(view["fundedAtoms"] as? String, "0")
+      XCTAssertEqual(try ledger.reservedAtoms(chainId: 43114, owner: source.address), "0")
+      XCTAssertEqual(try ledger.reservedAtoms(chainId: 8453, owner: source.address), "0")
+      let parent = try JSONDecoder().decode(SwapFundingBatch.self,
+        from: JSONSerialization.data(withJSONObject: saved.load()!["batch"] as Any))
+      XCTAssertTrue(parent.cancelRequested)
+      XCTAssertEqual(parent.recipientIndices, [3, 4, 5])
+      XCTAssertEqual(parent.weights, [3000, 3000, 4000])
+      XCTAssertEqual(parent.approvedExistingPrivateAtoms, "5000000")
+      XCTAssertNil(parent.fundedAtoms)
+      XCTAssertNil(parent.downstreamState)
+      XCTAssertNil(parent.sources[0].creditedAtoms)
+      XCTAssertEqual(parent.sources[0].originObservationInvalidated, true)
+      XCTAssertEqual(try swapObject(XCTUnwrap(parent.sources[0].state))["data"] as? NSDictionary,
+        try swapObject(XCTUnwrap(source.state))["data"] as? NSDictionary)
+      XCTAssertEqual(try cache.load(chain: 143)?.balances[source.address], "4000000")
+      if replay == 0 {
+        XCTAssertNil(try cache.load(chain: 43114)?.balances[source.address])
+        XCTAssertEqual(try cache.load(chain: 43114)?.balances[other], "3000000")
+        try cache.save(FundingNetworkSnapshot(balances: [source.address: "2000000"],
+          checkedAt: 456, block: "0x2"), chain: 43114)
+      } else {
+        XCTAssertEqual(try cache.load(chain: 43114)?.balances[source.address], "2000000")
+      }
+    }
+  }
+
+  func testLiveRefundStatusIsPersistedBeforeRetiringTheParent() async throws {
+    let (store, wallet, saved, original) = try fundingOutcomeParent("FAILED")
+    defer { wallet.close() }
+    let source = original.sources[0]
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway,
+      transport: { method, url, _ in
+        XCTAssertEqual(method, "POST")
+        XCTAssertTrue(url.hasSuffix("/aurora/status"))
+        return (200, #"{"status":"REFUNDED"}"#)
+      })
+    try engine.restore()
+    try engine.unlock(record: wallet)
+    try engine.retry()
+    _ = try await engine.advance()
+    XCTAssertEqual(try engine.view()["phase"] as? String, "CANCELLED")
+    XCTAssertEqual(try engine.view()["sourceRefunded"] as? Bool, true)
+    let ledger = FundingReservations(store: store, record: wallet)
+    XCTAssertEqual(try ledger.reservedAtoms(chainId: 43114, owner: source.address), "0")
+    XCTAssertEqual(try ledger.reservedAtoms(chainId: 8453, owner: source.address), "0")
+    let state = try swapObject(saved.load()!["state"] as! String)
+    XCTAssertEqual((state["data"] as? NSDictionary)?["fundingRefunded"] as? Bool, true)
+    let parent = try XCTUnwrap(saved.load()!["batch"] as? [String: Any])
+    XCTAssertEqual(parent["terminal"] as? String, "CANCELLED")
+    XCTAssertNil(parent["downstreamState"])
+  }
+
+  func testFailedSignedFundingStaysReservedAfterRestoreAndCancel() throws {
+    let (store, wallet, saved, original) = try fundingOutcomeParent("FAILED")
+    defer { wallet.close() }
+    let source = original.sources[0]
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try engine.restore()
+    try engine.cancel()
+    XCTAssertNotEqual(try engine.view()["phase"] as? String, "CANCELLED")
+    XCTAssertEqual(try FundingReservations(store: store, record: wallet).reservedAtoms(
+      chainId: 43114, owner: source.address), "10000000")
+    XCTAssertEqual(try swapObject(saved.load()!["state"] as! String)["data"] as? NSDictionary,
+      try swapObject(XCTUnwrap(source.state))["data"] as? NSDictionary)
+  }
+
+  func testNewFundingCanReplaceConfirmedRefundWithoutAnExtraRestore() async throws {
+    let (store, wallet, saved, original) = try fundingOutcomeParent("REFUNDED")
+    defer { wallet.close() }
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try await engine.startFunding(record: wallet, target: target, amountAtoms: "15000000", chainId: 4663,
+      services: services("15000000", owner: original.sources[0].address))
+    XCTAssertNotEqual(try engine.view()["operationId"] as? String, original.operationId)
+    XCTAssertEqual(try FundingReservations(store: store, record: wallet).reservedAtoms(
+      chainId: 43114, owner: original.sources[0].address), "0")
+  }
+
+  func testNewBuyAndSaleReplaceOnlyConfirmedRetiredFunding() throws {
+    for sale in [false, true] {
+      for outcome in ["REFUNDED", "FAILED"] {
+        let (store, wallet, saved, original) = try fundingOutcomeParent(outcome)
+        defer { wallet.close() }
+        try saved.portfolio.watch(target)
+        let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+        let start = {
+          if sale { try engine.startSell(record: wallet, holdingId: "\(self.target):all") }
+          else { try engine.start(record: wallet, target: self.target, amountAtoms: "1000000") }
+        }
+        if outcome == "REFUNDED" {
+          try start()
+          XCTAssertNotEqual(try engine.view()["operationId"] as? String, original.operationId)
+          let root = try XCTUnwrap(saved.load())
+          XCTAssertNil(root["batch"])
+          let plan = try XCTUnwrap(try swapObject(root["state"] as! String)["plan"] as? [String: Any])
+          XCTAssertEqual(plan["kind"] as? String, sale ? "confidentialSell" : "confidentialSwap")
+        } else {
+          XCTAssertThrowsError(try start())
+          XCTAssertEqual(try saved.load()?["operationId"] as? String, original.operationId)
+        }
+        XCTAssertEqual(try FundingReservations(store: store, record: wallet).reservedAtoms(
+          chainId: 43114, owner: original.sources[0].address), outcome == "REFUNDED" ? "0" : "10000000")
+      }
+    }
+  }
+
+  func testClosedRefundedEngineStartsANewBuyWithoutReusingItsOldParent() throws {
+    let (store, wallet, saved, original) = try fundingOutcomeParent("REFUNDED")
+    defer { wallet.close() }
+    let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+    try engine.restore()
+    engine.close()
+    try engine.start(record: wallet, target: target, amountAtoms: "1000000")
+    XCTAssertNotEqual(try engine.view()["operationId"] as? String, original.operationId)
+    XCTAssertNil(try saved.load()?["batch"])
+  }
+
+  func testRecoveryStartsFreshOnlyAfterConfirmedSourceRetirement() throws {
+    for outcome in ["REFUNDED", "FAILED"] {
+      let (store, wallet, saved, original) = try fundingOutcomeParent(outcome)
+      defer { wallet.close() }
+      let engine = StoredSwapEngine(storage: store, saved: saved, gateway: gateway)
+      try engine.startRecovery(record: wallet, target: target)
+      let root = try XCTUnwrap(saved.load())
+      if outcome == "REFUNDED" {
+        XCTAssertNotEqual(try engine.view()["operationId"] as? String, original.operationId)
+        XCTAssertNil(root["batch"])
+        let plan = try XCTUnwrap(try swapObject(root["state"] as! String)["plan"] as? [String: Any])
+        XCTAssertEqual(plan["kind"] as? String, "confidentialRecovery")
+      } else {
+        XCTAssertEqual(try engine.view()["operationId"] as? String, original.operationId)
+        XCTAssertNotEqual(try engine.view()["phase"] as? String, "CANCELLED")
+      }
+      XCTAssertEqual(try FundingReservations(store: store, record: wallet).reservedAtoms(
+        chainId: 43114, owner: original.sources[0].address), outcome == "REFUNDED" ? "0" : "10000000")
+    }
+  }
+
   func testAvalancheConfirmedCreditUsesTheSameSinglePrivateHandoff() async throws {
     let (store, wallet, saved, parent) = try avalancheParent("completed")
     defer { wallet.close() }

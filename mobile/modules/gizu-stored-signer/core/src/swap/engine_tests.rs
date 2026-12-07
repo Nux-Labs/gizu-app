@@ -54,6 +54,10 @@ struct World {
     /// Pimlico's approve amount relative to the signed fee cap.
     approve_delta: i64,
     funding_fee: u64,
+    /// Extra token fee for a transfer that creates an empty recipient's balance, as on chain.
+    fresh_recipient_fee: u64,
+    /// Reject `amount + fee > balance` with 422 GAS_BUDGET_EXCEEDED, as the gateway does.
+    enforce_funding_budget: bool,
     funding_credit_bps: u64,
     paymaster_valid_for: u64,
     paymaster_valid_after: u64,
@@ -74,6 +78,8 @@ struct World {
     pool_credit: bool,
     defer_public_credit: bool,
     pending_public_credit: U256,
+    /// Settled credit above the quoted amountOut, as Aurora can deliver.
+    public_credit_bonus: U256,
     /// USDG a sale delivered to its receiver (an Aurora deposit).
     delivered: HashMap<Address, U256>,
     target: HashMap<Address, U256>,
@@ -107,6 +113,8 @@ impl World {
             tamper: Tamper::None,
             approve_delta: 0,
             funding_fee: FEE,
+            fresh_recipient_fee: 0,
+            enforce_funding_budget: false,
             funding_credit_bps: 10_000,
             paymaster_valid_for: 600,
             paymaster_valid_after: 0,
@@ -123,6 +131,7 @@ impl World {
             pool_credit: false,
             defer_public_credit: false,
             pending_public_credit: U256::ZERO,
+            public_credit_bonus: U256::ZERO,
             delivered: HashMap::new(),
             target: HashMap::new(),
             monad_usdc: HashMap::new(),
@@ -173,12 +182,17 @@ impl World {
             "/v1/swap/monad/prepare-funding"
             | "/v1/funding/143/prepare"
             | "/v1/funding/8453/prepare"
-            | "/v1/funding/42161/prepare" => ok(self.prepare(
-                evm::addr(&s(&body, "owner")).unwrap(),
-                evm::addr(&s(&body, "recipient")).unwrap(),
-                evm::decimal(&s(&body, "amount")).unwrap(),
-                now,
-            )),
+            | "/v1/funding/42161/prepare" => {
+                let owner = evm::addr(&s(&body, "owner")).unwrap();
+                let recipient = evm::addr(&s(&body, "recipient")).unwrap();
+                let amount = evm::decimal(&s(&body, "amount")).unwrap();
+                if self.enforce_funding_budget
+                    && amount + U256::from(self.funding_fee_for(recipient)) > self.usdc_of(owner)
+                {
+                    return (422, json!({"code": "GAS_BUDGET_EXCEEDED"}).to_string());
+                }
+                ok(self.prepare(owner, recipient, amount, now))
+            }
             "/v1/swap/aurora/quote" => {
                 let too_small = body["depositType"] == "ORIGIN_CHAIN"
                     && body["recipientType"] == "CONFIDENTIAL_INTENTS"
@@ -226,7 +240,7 @@ impl World {
                     *self.usdg.entry(recipient).or_default() += out;
                 }
                 if first && self.defer_public_credit && self.funded_at.contains_key(&deposit) {
-                    self.credit += self.pending_public_credit;
+                    self.credit += self.pending_public_credit + self.public_credit_bonus;
                 }
                 if first && self.inbound_quotes.contains_key(&deposit) {
                     let output = self.sale_output(&deposit);
@@ -470,7 +484,24 @@ impl World {
         }
     }
 
+    fn usdc_of(&self, holder: Address) -> U256 {
+        if holder == self.w.f {
+            self.f_balance
+        } else {
+            self.monad_usdc.get(&holder).copied().unwrap_or_default()
+        }
+    }
+
+    fn funding_fee_for(&self, recipient: Address) -> u64 {
+        if self.usdc_of(recipient).is_zero() {
+            self.funding_fee + self.fresh_recipient_fee
+        } else {
+            self.funding_fee
+        }
+    }
+
     fn prepare(&mut self, owner: Address, recipient: Address, amount: U256, now: u64) -> Value {
+        let fee = self.funding_fee_for(recipient);
         self.last_deposit = Some(recipient.to_checksum(None));
         let recipient = if self.tamper == Tamper::FundingRecipient {
             address!("0x00000000000000000000000000000000000BAd00")
@@ -492,9 +523,7 @@ impl World {
             "approve(address,uint256)",
             &[
                 evm::word_address(PIMLICO_ERC20_PAYMASTER),
-                evm::word_u256(U256::from(
-                    self.funding_fee.saturating_add_signed(self.approve_delta),
-                )),
+                evm::word_u256(U256::from(fee.saturating_add_signed(self.approve_delta))),
             ],
         ))
         .unwrap();
@@ -513,7 +542,7 @@ impl World {
                 "callGasLimit": "0x186a0",
                 "verificationGasLimit": "0xc350",
                 "preVerificationGas": "0x186a0",
-                "maxFeePerGas": format!("0x{:x}", self.funding_fee * 100_000_000_000 / FEE),
+                "maxFeePerGas": format!("0x{:x}", fee * 100_000_000_000 / FEE),
                 "maxPriorityFeePerGas": "0x3b9aca00",
                 "paymaster": PIMLICO_ERC20_PAYMASTER.to_checksum(None),
                 "paymasterVerificationGasLimit": "0x61a8",
@@ -523,7 +552,7 @@ impl World {
             "sourceChainId":self.funding_source_id,
             "token":funding_source(self.funding_source_id).unwrap().usdc.to_checksum(None),
             "authorization": {"chainId": self.funding_source_id, "address": SIMPLE_7702.to_checksum(None), "nonce": 0},
-            "feeCapAtoms": self.funding_fee.to_string(),
+            "feeCapAtoms": fee.to_string(),
         })
     }
 
@@ -2743,6 +2772,54 @@ fn a_refunded_confidential_sale_requires_recovery_without_payout_or_completion()
     assert_eq!(world.intents, 0);
 }
 
+fn funding_at_route_status() -> (Arc<SwapOperation>, World, u64, u64) {
+    let op = start_plan(funding_plan(143));
+    let (mut world, mut now) = (World::new(), T0);
+    world.defer_public_credit = true;
+    review(&op, &mut world, &mut now);
+    op.approve(now).unwrap();
+    let SwapStep::Request { id, .. } = drive_until(&op, &mut world, &mut now, |url| {
+        url.ends_with("/aurora/status")
+    }) else {
+        panic!("funding must reach its route status")
+    };
+    (op, world, now, id)
+}
+
+/// Mainnet 2026-12-04: Aurora refunded a Monad funding deposit. Cancelling kept the signed
+/// funding PAUSED, so every new Swap silently resumed it and its budget stayed reserved.
+#[test]
+fn a_refunded_funding_is_marked_durably_and_can_be_cancelled() {
+    let (op, world, now, id) = funding_at_route_status();
+    op.on_response(id, 200, json!({"status":"REFUNDED"}).to_string(), now)
+        .unwrap();
+    assert_eq!(status(&op)["pausedCode"], "FUNDING_REFUNDED");
+    assert_eq!(status(&op)["sourceRefunded"], true);
+    let state: Value = serde_json::from_str(&op.export_state().unwrap()).unwrap();
+    assert_eq!(state["data"]["fundingRefunded"], true);
+    // A retry clears the pause, but the refund stays recorded for reservations and cancel.
+    op.retry();
+    assert_eq!(status(&op)["sourceRefunded"], true);
+    op.cancel();
+    assert_eq!(status(&op)["phase"], "CANCELLED");
+    assert_eq!(world.user_ops, 1);
+}
+
+#[test]
+fn a_failed_or_pending_signed_funding_still_keeps_its_saved_progress_on_cancel() {
+    for route in [Some("FAILED"), None] {
+        let (op, _, now, id) = funding_at_route_status();
+        if let Some(route) = route {
+            op.on_response(id, 200, json!({"status": route}).to_string(), now)
+                .unwrap();
+        }
+        assert_eq!(status(&op)["sourceRefunded"], false);
+        op.cancel();
+        assert_eq!(status(&op)["pausedCode"], "FUNDING_PAUSED_SAVED_PROGRESS");
+        assert_ne!(status(&op)["phase"], "CANCELLED");
+    }
+}
+
 #[test]
 fn confidential_policy_requires_existing_holder_slots_and_no_payout_randomness() {
     for field in [
@@ -2864,6 +2941,54 @@ fn higher_source_fee_after_review_requires_another_review_before_funding() {
     op.approve(now).unwrap();
     assert_eq!(drive(&op, &mut world, &mut now), SwapStep::Finished);
     assert_eq!(world.user_ops, 1);
+}
+
+/// Mainnet 2026-12-04: 0xdEaD holds Monad USDC, so a probe sent there priced a cheaper
+/// transfer than the fresh Aurora deposit, and the gateway rejected the full-balance budget.
+#[test]
+fn full_balance_funding_probe_prices_a_fresh_recipient_like_the_deposit() {
+    let (mut world, mut now) = (World::new(), T0);
+    world
+        .monad_usdc
+        .insert(PROBE_RECIPIENT, U256::from(545_423u64));
+    world.fresh_recipient_fee = FEE;
+    world.enforce_funding_budget = true;
+    let op = start(Some("2000000"));
+    review(&op, &mut world, &mut now);
+    {
+        let e = op.inner.lock().unwrap();
+        assert_ne!(e.funding_probe_recipient(), PROBE_RECIPIENT);
+        assert_eq!(e.m.data.funding_fee, U256::from(2 * FEE));
+        assert_eq!(e.m.data.funding_amount, U256::from(2_000_000 - 2 * FEE));
+    }
+    op.approve(now).unwrap();
+    assert_eq!(drive(&op, &mut world, &mut now), SwapStep::Finished);
+    assert_eq!(world.user_ops, 1);
+}
+
+#[test]
+fn a_funded_funding_probe_recipient_pauses_before_any_fee_probe() {
+    let (mut world, mut now) = (World::new(), T0);
+    let op = start(Some("2000000"));
+    let probe = op.inner.lock().unwrap().funding_probe_recipient();
+    world.monad_usdc.insert(probe, U256::from(1u64));
+    let result = drive(&op, &mut world, &mut now);
+    assert!(!matches!(result, SwapStep::Review { .. }));
+    assert_eq!(status(&op)["pausedCode"], "FUNDING_UNAVAILABLE");
+    assert!(!world.paths.iter().any(|p| p.ends_with("prepare-funding")));
+    assert_eq!(world.user_ops, 0);
+}
+
+#[test]
+fn the_funding_probe_recipient_is_stable_per_operation_and_distinct_between_operations() {
+    let a = start(Some("2000000"));
+    let b = start(Some("2000000"));
+    let first = a.inner.lock().unwrap().funding_probe_recipient();
+    assert_eq!(first, a.inner.lock().unwrap().funding_probe_recipient());
+    if a.operation_id() != b.operation_id() {
+        assert_ne!(first, b.inner.lock().unwrap().funding_probe_recipient());
+    }
+    assert_ne!(first, Address::ZERO);
 }
 
 #[test]
@@ -3499,6 +3624,57 @@ fn fund_only_waits_for_authenticated_credit_and_never_pays_or_trades() {
     );
 }
 
+/// Mainnet 2026-12-04: a Base leg settled 70 atoms above its quoted amountOut and paused
+/// FUNDING_CREDIT_AMBIGUOUS although nothing else had moved the private balance.
+#[test]
+fn fund_only_accepts_a_settled_credit_above_the_quote_estimate_within_the_deposit() {
+    let op =
+        SwapOperation::start(funding_plan(8453), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
+    let (mut world, mut now) = (World::new(), T0);
+    world.funding_source_id = 8453;
+    world.defer_public_credit = true;
+    world.credit = U256::from(152_552u64);
+    // The mock route keeps a 20-atom fee, so 15 extra atoms stay inside the deposit.
+    world.public_credit_bonus = U256::from(15u64);
+    review(&op, &mut world, &mut now);
+    op.approve(now).unwrap();
+    assert_eq!(drive(&op, &mut world, &mut now), SwapStep::Finished);
+    let status: Value = serde_json::from_str(&op.public_status()).unwrap();
+    let quoted_out = (evm::decimal(status["sourceAtoms"].as_str().unwrap()).unwrap()
+        - U256::from(20))
+        * U256::from(world.funding_credit_bps)
+        / U256::from(10_000);
+    assert_eq!(
+        status["creditedAtoms"],
+        (quoted_out + U256::from(15)).to_string()
+    );
+    assert!(status["fundingCreditCheck"].is_null());
+}
+
+#[test]
+fn fund_only_credit_above_the_deposit_stays_ambiguous_and_reports_amounts() {
+    let op =
+        SwapOperation::start(funding_plan(8453), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
+    let (mut world, mut now) = (World::new(), T0);
+    world.funding_source_id = 8453;
+    world.defer_public_credit = true;
+    world.credit = U256::from(152_552u64);
+    world.public_credit_bonus = U256::from(1_000_000u64);
+    review(&op, &mut world, &mut now);
+    op.approve(now).unwrap();
+    assert_eq!(
+        drive(&op, &mut world, &mut now),
+        SwapStep::Paused {
+            code: "FUNDING_CREDIT_AMBIGUOUS".into()
+        }
+    );
+    let status: Value = serde_json::from_str(&op.public_status()).unwrap();
+    let check = &status["fundingCreditCheck"];
+    assert_eq!(check["baselineAtoms"], "152552");
+    assert_eq!(check["maximumAtoms"], status["sourceAtoms"]);
+    assert_eq!(world.user_ops, 1);
+}
+
 #[test]
 fn monad_fund_only_works_with_the_existing_backend_routes_and_response_shape() {
     let op = SwapOperation::start(funding_plan(143), ENTROPY.to_vec(), GATEWAY.into(), T0).unwrap();
@@ -3819,8 +3995,9 @@ fn funding_restore_rejects_rebinding_a_signed_operation_to_another_source_chain(
 }
 
 #[test]
-fn funding_credit_below_minimum_waits_and_negative_or_over_quote_growth_pauses() {
-    for observed in [49_000_000u64, 51_996_981] {
+fn funding_credit_below_minimum_waits_and_negative_or_over_deposit_growth_pauses() {
+    // Baseline 50 USDC; the route deposits 1_997_000 atoms and quotes 1_996_980 out.
+    for observed in [49_000_000u64, 51_997_001] {
         let (op, world, now) = funding_at_credit_balance();
         let pending = op.inner.lock().unwrap().m.pending.unwrap();
         op.on_response(pending, 200, private_balance(U256::from(observed)), now)
@@ -3835,6 +4012,18 @@ fn funding_credit_below_minimum_waits_and_negative_or_over_quote_growth_pauses()
         assert_eq!(status["creditedAtoms"], "0");
         assert_eq!((world.intents, world.orders), (0, 0));
     }
+    // Settled credit above amountOut but within the deposit is attributed to this route.
+    let (op, _, now) = funding_at_credit_balance();
+    let pending = op.inner.lock().unwrap().m.pending.unwrap();
+    op.on_response(
+        pending,
+        200,
+        private_balance(U256::from(51_996_981u64)),
+        now,
+    )
+    .unwrap();
+    assert_eq!(status(&op)["creditedAtoms"], "1996981");
+    assert!(status(&op)["pausedCode"].is_null());
     let (op, mut world, mut now) = funding_at_credit_balance();
     let pending = op.inner.lock().unwrap().m.pending.unwrap();
     op.on_response(

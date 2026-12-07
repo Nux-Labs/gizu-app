@@ -35,13 +35,10 @@ internal final class StoredSwapEngine {
   ) throws {
     try require(record.verified && record.id == saved.walletId && operation == nil)
     try require(SwapChain(rawValue: chainId) != nil)
-    if let existing = try saved.load(), let state = existing["state"] as? String {
-      try requireBatchFinished(existing)
-      let previous = try SwapOperation.restore(state: state, gateway: gateway)
-      let phase = try statusObject(previous.publicStatus())["phase"] as? String
-      try require(phase == "CANCELLED" || phase == "COMPLETE")
-      try saved.portfolio.remember(state: state, status: previous.publicStatus())
+    if let existing = try saved.load() {
+      try require(previousOperationFinished(existing))
     }
+    batch = nil
     try require(target.range(of: "^0x[0-9a-fA-F]{40}$", options: .regularExpression) != nil)
     if let amountAtoms {
       try require(
@@ -94,7 +91,7 @@ internal final class StoredSwapEngine {
     _ = try SwapOperation.start(
       plan: String(decoding: JSONSerialization.data(withJSONObject: validation), as: UTF8.self),
       entropy: record.entropy, gateway: gateway, nowMs: now())
-    let previous = try saved.load()
+    var previous = try saved.load()
     let admissionLedger = FundingReservations(store: storage, record: record)
     var activeParents = Set<String>()
     if let previous, previous["version"] as? Int == 2 {
@@ -103,9 +100,10 @@ internal final class StoredSwapEngine {
         from: JSONSerialization.data(withJSONObject: previous["batch"] as Any))
       fundingAddress = previous["fundingAddress"] as? String
       // The authenticated saved signatures acquire sticky ownership before any orphan pruning.
-      _ = try adoptSavedSourceOwnership(old, record: record, state: previous["state"] as! String)
-      if old.terminal == nil { activeParents.insert(old.operationId) }
+      let recovered = try adoptSavedSourceOwnership(old, record: record, state: previous["state"] as! String)
+      if recovered.terminal == nil { activeParents.insert(recovered.operationId) }
     }
+    previous = try saved.load()
     activeParents.formUnion(try EarnFlowJournal(store:storage,record:record).activeRows().flatMap { ($0.sourceBlobs ?? [:]).keys })
     try admissionLedger.pruneOrphanUnsigned(activeParentIds: activeParents)
     if let previous {
@@ -260,25 +258,34 @@ internal final class StoredSwapEngine {
     try persist()
   }
 
-  private func requireBatchFinished(_ root: [String: Any]) throws {
+  /// Reconcile confirmed source retirement before deciding whether another operation may start.
+  private func previousOperationFinished(_ root: [String: Any]) throws -> Bool {
+    guard let state = root["state"] as? String else { throw WalletFailure.invalid }
+    let previous = try SwapOperation.restore(state: state, gateway: gateway)
+    let status = try statusObject(previous.publicStatus())
+    let phase = status["phase"] as? String
+    var finished = phase == "COMPLETE" || phase == "CANCELLED"
     if root["version"] as? Int == 2 {
-      let previous = try JSONDecoder().decode(
+      let parent = try JSONDecoder().decode(
         SwapFundingBatch.self, from: JSONSerialization.data(withJSONObject: root["batch"] as Any))
-      try require(previous.terminal != nil)
+      let record = try storage.load()
+      defer { record.close() }
+      fundingAddress = root["fundingAddress"] as? String
+      let recovered = try adoptSavedSourceOwnership(parent, record: record, state: state)
+      guard recovered.terminal != nil else { return false }
+      finished = try finished || retiredFundingSource(state, status: status)
     }
+    if finished { try saved.portfolio.remember(state: state, status: previous.publicStatus()) }
+    return finished
   }
 
   func startSell(record: WalletRecord, holdingId: String? = nil) throws {
     try require(record.verified && record.id == saved.walletId && operation == nil)
     let existing = try saved.load()
-    if let state = existing?["state"] as? String {
-      try requireBatchFinished(existing!)
-      let previous = try SwapOperation.restore(state: state, gateway: gateway)
-      let phase = try swapObject(previous.publicStatus())["phase"] as? String
-      // An explicit resume must handle unfinished work; never replace its journal.
-      try require(phase == "COMPLETE" || phase == "CANCELLED")
-      try saved.portfolio.remember(state: state, status: previous.publicStatus())
+    if let existing {
+      try require(previousOperationFinished(existing))
     }
+    batch = nil
     let target: String
     let holders: [UInt32]
     let chainId: UInt64
@@ -353,25 +360,13 @@ internal final class StoredSwapEngine {
     try require(record.verified && record.id == saved.walletId && operation == nil)
     try require(SwapChain(rawValue: chainId) != nil)
     try SwapPortfolioStore.validateTarget(target.lowercased())
-    if let root = try saved.load(), let state = root["state"] as? String {
-      if root["version"] as? Int == 2 {
-        try restore()
-        if batch?.terminal == nil {
-          try retry()
-          return
-        }
-      }
-      let previous = try SwapOperation.restore(state: state, gateway: gateway)
-      let phase = try swapObject(previous.publicStatus())["phase"] as? String
-      // Recovery cannot overwrite an existing incomplete operation.
-      if phase != "COMPLETE" && phase != "CANCELLED" {
-        fundingAddress = root["fundingAddress"] as? String
-        operation = previous
-        try retry()
-        return
-      }
-      try saved.portfolio.remember(state: state, status: previous.publicStatus())
+    if let root = try saved.load(), try !previousOperationFinished(root) {
+      // Recovery resumes unfinished work without replacing its signed journal.
+      try restore()
+      try retry()
+      return
     }
+    batch = nil
     let end = try registryNext(record.roleRegistry)
     try require(end >= 6 && end <= 8192)
     let plan: [String: Any] = [
@@ -410,15 +405,18 @@ internal final class StoredSwapEngine {
     }
   }
 
-  private func revertedFundingSource(_ state: String, status: [String: Any]) throws -> Bool {
+  private func retiredFundingSource(_ state: String, status: [String: Any]) throws -> Bool {
     let root = try swapObject(state)
     let plan = try EarnValues.object(root["plan"] as Any)
     let data = try EarnValues.object(root["data"] as Any)
-    return plan["kind"] as? String == "confidentialFunding"
-      && plan["sourceChainId"] as? Int == 43114
+    let reverted = plan["sourceChainId"] as? Int == 43114
       && data["fundingSourceReverted"] as? Bool == true
-      && data["signedOperation"] != nil && !(data["signedOperation"] is NSNull)
       && status["sourceReverted"] as? Bool == true
+    let refunded = data["fundingRefunded"] as? Bool == true
+      && status["sourceRefunded"] as? Bool == true
+    return plan["kind"] as? String == "confidentialFunding"
+      && data["signedOperation"] != nil && !(data["signedOperation"] is NSNull)
+      && (reverted || refunded)
   }
 
   private func adoptSavedSourceOwnership(
@@ -434,8 +432,8 @@ internal final class StoredSwapEngine {
       guard data["signedOperation"] != nil && !(data["signedOperation"] is NSNull) else { continue }
       guard let operationId = source.operationId else { throw WalletFailure.invalid }
       let restored = try SwapOperation.restore(state: savedState, gateway: gateway)
-      let reverted = try revertedFundingSource(savedState, status: statusObject(restored.publicStatus()))
-      if reverted {
+      let retired = try retiredFundingSource(savedState, status: statusObject(restored.publicStatus()))
+      if retired {
         retiredSource = true
         try require(source.creditedAtoms == nil && recovered.downstreamState == nil)
         recovered.cancelRequested = true
@@ -446,7 +444,7 @@ internal final class StoredSwapEngine {
         parentId: parent.operationId, sourceId: source.sourceId,
         chainId: source.sourceChainId, token: source.token, owner: source.address,
         budgetAtoms: source.budgetAtoms, operationId: operationId)
-      if source.creditedAtoms != nil || reverted {
+      if source.creditedAtoms != nil || retired {
         if source.originObservationInvalidated != true {
           try MainnetPortfolio.invalidateConfirmedFunding(
             store: storage,
@@ -489,7 +487,7 @@ internal final class StoredSwapEngine {
     while true {
       let op = try current()
       try Task.checkCancellation()
-      if batch != nil, try revertedFundingSource(op.exportState(), status: statusObject(op.publicStatus())) {
+      if batch != nil, try retiredFundingSource(op.exportState(), status: statusObject(op.publicStatus())) {
         try persist()
         return .done(try view())
       }
@@ -592,7 +590,7 @@ internal final class StoredSwapEngine {
   }
 
   func cancel() throws {
-    if batch != nil, try revertedFundingSource(current().exportState(), status: statusObject(current().publicStatus())) {
+    if batch != nil, try retiredFundingSource(current().exportState(), status: statusObject(current().publicStatus())) {
       try persist()
       return
     }
@@ -639,6 +637,7 @@ internal final class StoredSwapEngine {
       "operationId": status["operationId"] as Any, "phase": status["phase"] as Any,
       "step": status["step"] as Any, "pausedCode": status["pausedCode"] as Any,
       "sourceReverted": status["sourceReverted"] as Any,
+      "sourceRefunded": status["sourceRefunded"] as Any,
       "targetSymbol": status["targetSymbol"] as Any,
       "targetDecimals": status["targetDecimals"] as Any,
       "sourceAtoms": status["sourceAtoms"] as Any, "creditedAtoms": status["creditedAtoms"] as Any,
@@ -707,7 +706,7 @@ internal final class StoredSwapEngine {
       }
       batch = parent
       try saved.saveBatch(parent, state: state, fundingAddress: fundingAddress)
-      if try revertedFundingSource(state, status: statusObject(op.publicStatus())) {
+      if try retiredFundingSource(state, status: statusObject(op.publicStatus())) {
         let record = try storage.load()
         defer { record.close() }
         batch = try adoptSavedSourceOwnership(parent, record: record, state: state)
