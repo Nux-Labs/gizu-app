@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import Fastify from "fastify";
+import { buildApp } from "../../src/app.ts";
+import { parseApiEnv } from "../../src/env.schema.ts";
 import { registerEarlyAccessRoutes } from "../../src/http/routes/early-access.routes.ts";
+
+test("the former admin signup page and CSV route return 404 even with legacy settings", async (t) => {
+  const token = "legacy-test-token-".repeat(3);
+  const app = await buildApp(parseApiEnv({
+    NODE_ENV: "test", PORT: 3000, DATABASE_URL: "postgres://unused@localhost:1/unused",
+    ONEINCH_API_KEY: "unused", AURORA_API_KEY: "unused", PIMLICO_API_KEY: "unused",
+    ADMIN_TOKEN: token,
+  }));
+  t.after(() => app.close());
+  const authorization = `Basic ${Buffer.from(`admin:${token}`).toString("base64")}`;
+  for (const url of ["/admin/early-access", "/admin/early-access.csv"]) {
+    const response = await app.inject({ method: "GET", url, headers: { authorization } });
+    assert.equal(response.statusCode, 404);
+  }
+});
 
 test("email signups are normalized, saved before success, and safe to retry", async () => {
   const emails = new Set<string>();

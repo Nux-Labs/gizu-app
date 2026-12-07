@@ -117,8 +117,13 @@ import { registerEarnExitRoutes } from "./http/routes/earn-exit.routes.ts";
 import { registerEarnPayoutRoutes } from "./http/routes/earn-payout.routes.ts";
 import { PgCache } from "./adapters/postgres/pg-cache.ts";
 import { PgEarlyAccess } from "./adapters/postgres/pg-early-access.ts";
+import { PgTelegramSignupExports } from "./adapters/postgres/pg-telegram-signup-exports.ts";
+import { Api as TelegramApi } from "grammy";
+import { registerTelegramWebhook } from "./http/routes/telegram-webhook.routes.ts";
+import { startTelegramSignupExports } from "./usecase/early-access/dispatch-telegram-exports.ts";
+import { createSignupNotificationSenders } from "./adapters/notifications/signup-notification-senders.ts";
+import { startSignupNotificationDispatcher } from "./usecase/early-access/dispatch-notifications.ts";
 import { registerEarlyAccessRoutes } from "./http/routes/early-access.routes.ts";
-import { registerAdminEarlyAccessRoutes } from "./http/routes/admin-early-access.routes.ts";
 import { PgDatabaseProbe } from "./adapters/postgres/pg-database-probe.ts";
 import { createPgPool } from "./adapters/postgres/pg-pool.ts";
 import type { ApiEnv } from "./env.schema.ts";
@@ -285,10 +290,33 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   );
 
   registerHealthRoutes(app, healthController);
-  const earlyAccess = new PgEarlyAccess(pgPool);
+  const signupSenders = createSignupNotificationSenders(secret);
+  const signupChannels = (["email", "telegram"] as const).filter((channel) => signupSenders[channel]);
+  const earlyAccess = new PgEarlyAccess(pgPool, signupChannels);
+  let stopSignupNotifications: (() => Promise<void>) | undefined;
+  if (signupChannels.length) {
+    app.addHook("onReady", async () => {
+      stopSignupNotifications = startSignupNotificationDispatcher(earlyAccess, signupSenders, app.log);
+    });
+  }
   registerEarlyAccessRoutes(app, earlyAccess, secret.NODE_ENV === "local");
-  if (secret.ADMIN_TOKEN)
-    registerAdminEarlyAccessRoutes(app, earlyAccess, secret.ADMIN_TOKEN);
+  let signupExports: PgTelegramSignupExports | undefined;
+  let stopTelegramExports: (() => Promise<void>) | undefined;
+  if (secret.TELEGRAM_BOT_TOKEN && secret.TELEGRAM_WEBHOOK_SECRET && secret.TELEGRAM_BOT_USERNAME
+    && secret.TELEGRAM_CHAT_ID) {
+    const store = new PgTelegramSignupExports(pgPool);
+    signupExports = store;
+    const config = {
+      secret: secret.TELEGRAM_WEBHOOK_SECRET,
+      groupId: secret.TELEGRAM_CHAT_ID,
+      botUsername: secret.TELEGRAM_BOT_USERNAME,
+    };
+    const telegram = new TelegramApi(secret.TELEGRAM_BOT_TOKEN, { timeoutSeconds: 5 });
+    registerTelegramWebhook(app, store, config, (groupId, text) => telegram.sendMessage(groupId, text));
+    app.addHook("onReady", async () => {
+      stopTelegramExports = startTelegramSignupExports(store, telegram, config, app.log);
+    });
+  }
   registerTokenRoutes(
     app,
     new OneInchTokenCatalog(secret.ONEINCH_API_KEY),
@@ -724,6 +752,9 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
 
   const purgeExpiredCache = new PurgeExpiredCacheUseCase(cache);
   const purgeTimer = setInterval(() => {
+    void signupExports?.purgeFinished().catch(() =>
+      app.log.error({ code: "TELEGRAM_SIGNUP_EXPORT_PURGE_FAILED" }, "signup export cleanup failed"),
+    );
     void recoveryAdmission
       .purgeExpired()
       .catch(() =>
@@ -755,6 +786,7 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
 
   app.addHook("onClose", async () => {
     clearInterval(purgeTimer);
+    await Promise.all([stopSignupNotifications?.(), stopTelegramExports?.()]);
     await pgPool.end();
   });
 

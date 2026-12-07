@@ -141,7 +141,7 @@ for validation, caching and unavailable provider metrics.
 
 A healthy server does not prove that quotes, signing or settlement work.
 
-### Web invitation list
+### Waitlist and invitation requests
 
 `POST /v1/early-access` records a validated email and optional questionnaire answers
 in PostgreSQL. The `early_access_signups` table is created on the first signup using
@@ -150,8 +150,8 @@ The database role therefore needs permission to create tables in its default sch
 Emails are trimmed and lowercased; repeat submissions keep one row and the original
 `created_at`, merging any new questionnaire answers into `preferences`.
 
-Both frontend invitation dialogs use this endpoint; the landing page's Join form
-is still a placeholder. Configure the frontend production build with
+The landing page's waitlist and iOS and Android invitation forms use this endpoint,
+as do the older frontend invitation dialogs. Configure the frontend production build with
 `VITE_API_URL=https://api.gizu.io` and release the backend before publishing forms
 that depend on it. Browser access is allowed for `https://gizu.io`,
 `https://www.gizu.io` and `https://app.gizu.io`; local mode also allows port 5173
@@ -160,9 +160,33 @@ rate limiting. Restrict direct application access and verify the ingress removes
 untrusted forwarded-IP headers. Signup requests are limited to ten attempts
 per minute per client IP in each server process.
 
-The success response confirms database registration, not email delivery. Invitations
-are sent separately. The team can retrieve the list through its existing database
-access:
+The success response confirms database registration. When either notification channel
+is configured, PostgreSQL queues that channel's job for each first-time, consented
+landing submission. The outbox table and its index are created when the dispatcher
+starts. Repeat and older source-less submissions do not enqueue jobs. The separate
+invitation-request email acknowledges the request. Actual invitations are sent
+separately.
+
+- To deploy with email disabled, omit `POSTMARK_SERVER_TOKEN` from both ECS
+  environment variables and secret mappings. New signups still register and
+  queue Telegram alerts when Telegram is configured. Enabling email later does
+  not send confirmations for signups collected before it was enabled.
+- Once Postmark has confirmed the sender and approved external sending, inject
+  `POSTMARK_SERVER_TOKEN` as an ECS secret and set `POSTMARK_REPLY_TO` to the
+  monitored inbox. `POSTMARK_FROM` defaults to `Gizu <hello@gizu.io>` and
+  `POSTMARK_MESSAGE_STREAM` to `outbound`. Verify that a reply reaches the
+  monitored inbox.
+- For Telegram, inject `TELEGRAM_BOT_TOKEN` as an ECS secret and set
+  `TELEGRAM_CHAT_ID` to the private group's numeric ID. Add the bot to the group.
+  Alerts include the full subscriber email, source, and signup time.
+- Verify ECS can reach the configured providers. After rollout, submit a new
+  signup with an address you control and verify each enabled channel. When automatic retries
+  end, the dispatcher retains the failed job and logs its ID, channel, and sanitized
+  error code. Check `early_access_notifications` and the backend logs when investigating
+  a report.
+
+Use the [operator CSV export](../../landing/docs/EARLY_ACCESS.md#private-csv-export)
+or query PostgreSQL directly:
 
 ```sql
 select email, created_at, preferences
@@ -170,10 +194,50 @@ from early_access_signups
 order by created_at;
 ```
 
+#### Telegram `/signups`
+
+The command requires `TELEGRAM_BOT_USERNAME` (without `@`) and
+`TELEGRAM_WEBHOOK_SECRET` (a separate secret, such as `openssl rand -hex 32`),
+in addition to the existing bot token and group ID. Inject the webhook secret
+through AWS Secrets Manager. Deploy the API before registering the webhook.
+
+From `backend/`, with the bot token and matching webhook secret in the process
+environment, register the production URL:
+
+```sh
+node scripts/register-telegram-signups-webhook.mjs https://api.gizu.io
+```
+
+Make the bot an administrator in the private group so Telegram reliably returns
+other members' status. Keep privacy mode enabled. Telegram can still send an
+administrator bot regular group messages, which the webhook ignores. Anyone in
+the configured group can request the list. Each requester opens a private chat
+with the bot and taps **Start** once, then runs `/signups@BotUsername` from the
+group. The worker checks current membership before sending the CSV privately.
+The bot attempts one group acknowledgement after accepting a request. It logs a
+failed acknowledgement and still processes the export. Issue at most one export
+per requester per minute. [Telegram getChatMember](https://core.telegram.org/bots/api#getchatmember) · [Telegram bot FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
+The CSV includes email, signup time, source, and platform in oldest-first order
+and is limited to 4 MiB. The operator CSV export handles larger lists.
+
+The worker runs one export per ECS API task. An export expires ten minutes after
+the request, including when it expires during CSV preparation. After expiry the
+operator can issue a new command. The existing backend cleanup removes finished
+job metadata after seven days and preserves active jobs. Old terminal rows from
+before this change use their request timestamp for cleanup.
+
+Test with a member in the configured group and a command sent elsewhere. Verify
+that the group receives only the acknowledgement and the requester receives the
+file in DM. If membership cannot be verified, the worker withholds the file and
+can retry the check within the existing export deadline. To revoke access,
+remove the person from the Telegram group. The next membership check blocks their
+pending export. If the upload fails, check the backend logs and issue a new
+command after the cooldown.
+
 For a real database integration check, set `TEST_DATABASE_URL` to a disposable local
 PostgreSQL database and run `node --experimental-transform-types --test
-test/adapters/pg-early-access.test.ts` from `backend/`. The test creates an isolated
-schema inside a transaction and rolls it back, leaving no signup rows behind.
+test/adapters/pg-early-access.test.ts` from `backend/`. The tests use isolated schemas
+and remove them on cleanup.
 
 For guided Robinhood deposits, deploy the matching backend and install the new native APK. Keep the recovery key and simulation executable configured, and provide a reliable Robinhood RPC. No additional history entitlement or fee-policy JSON is needed for the checked-in policy. Changed collectors, unknown referrals or fees above the saved limits still stop new spending. Older clients without snapshot capability are rejected before funding unless legacy history admission was explicitly enabled.
 

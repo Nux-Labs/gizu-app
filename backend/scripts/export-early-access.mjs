@@ -1,36 +1,9 @@
 import { open, unlink } from 'node:fs/promises';
 import pg from 'pg';
 import { csvCell } from '../src/http/csv.ts';
+import { exportSignups } from '../src/adapters/postgres/early-access-csv.ts';
 
-export { csvCell };
-
-export async function exportSignups(client, output) {
-  await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  try {
-    await client.query(`DECLARE signups NO SCROLL CURSOR FOR
-      SELECT email, created_at, preferences->>'platform' AS platform,
-        preferences->>'source' AS source, preferences->>'consent' AS consent,
-        preferences->>'consentVersion' AS consent_version,
-        preferences->>'consentRecordedAt' AS consent_recorded_at
-      FROM early_access_signups ORDER BY created_at, email`);
-    const columns = ['email', 'created_at', 'platform', 'source', 'consent', 'consent_version', 'consent_recorded_at'];
-    await output.writeFile(columns.join(',') + '\r\n');
-    let count = 0;
-    for (;;) {
-      const { rows } = await client.query('FETCH FORWARD 1000 FROM signups');
-      if (!rows.length) break;
-      await output.writeFile(rows.map(row => columns.map(key => csvCell(
-        row[key] instanceof Date ? row[key].toISOString() : row[key],
-      )).join(',')).join('\r\n') + '\r\n');
-      count += rows.length;
-    }
-    await client.query('COMMIT');
-    return count;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  }
-}
+export { csvCell, exportSignups };
 
 async function main() {
   const path = process.argv[2];
