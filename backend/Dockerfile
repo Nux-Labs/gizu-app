@@ -13,6 +13,7 @@ COPY backend/tsconfig.json backend/tsconfig.test.json ./
 COPY backend/src ./src
 COPY backend/scripts ./scripts
 COPY backend/test ./test
+COPY brand/email/waitlist.html /app/brand/email/waitlist.html
 COPY shared/gas-policy-v1.json /app/shared/gas-policy-v1.json
 COPY shared/swap-targets-v2.json /app/shared/swap-targets-v2.json
 # Shared native/backend settlement vector, used only by build-stage tests.
@@ -42,6 +43,7 @@ COPY --from=build /app/backend/package.json ./package.json
 COPY --from=build /app/backend/node_modules ./node_modules
 COPY --from=build /app/backend/dist ./dist
 COPY --from=build /app/backend/.runtime ./.runtime
+COPY --from=build /app/brand/email/waitlist.html /app/brand/email/waitlist.html
 COPY --from=build /app/certs /app/certs
 
 USER node

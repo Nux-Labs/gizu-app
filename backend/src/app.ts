@@ -117,6 +117,8 @@ import { registerEarnExitRoutes } from "./http/routes/earn-exit.routes.ts";
 import { registerEarnPayoutRoutes } from "./http/routes/earn-payout.routes.ts";
 import { PgCache } from "./adapters/postgres/pg-cache.ts";
 import { PgEarlyAccess } from "./adapters/postgres/pg-early-access.ts";
+import { createSignupNotificationSenders } from "./adapters/notifications/signup-notification-senders.ts";
+import { startSignupNotificationDispatcher } from "./usecase/early-access/dispatch-notifications.ts";
 import { registerEarlyAccessRoutes } from "./http/routes/early-access.routes.ts";
 import { registerAdminEarlyAccessRoutes } from "./http/routes/admin-early-access.routes.ts";
 import { PgDatabaseProbe } from "./adapters/postgres/pg-database-probe.ts";
@@ -285,7 +287,15 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
   );
 
   registerHealthRoutes(app, healthController);
-  const earlyAccess = new PgEarlyAccess(pgPool);
+  const signupSenders = createSignupNotificationSenders(secret);
+  const signupChannels = (["email", "telegram"] as const).filter((channel) => signupSenders[channel]);
+  const earlyAccess = new PgEarlyAccess(pgPool, signupChannels);
+  let stopSignupNotifications: (() => Promise<void>) | undefined;
+  if (signupChannels.length) {
+    app.addHook("onReady", async () => {
+      stopSignupNotifications = startSignupNotificationDispatcher(earlyAccess, signupSenders, app.log);
+    });
+  }
   registerEarlyAccessRoutes(app, earlyAccess, secret.NODE_ENV === "local");
   if (secret.ADMIN_TOKEN)
     registerAdminEarlyAccessRoutes(app, earlyAccess, secret.ADMIN_TOKEN);
@@ -755,6 +765,7 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
 
   app.addHook("onClose", async () => {
     clearInterval(purgeTimer);
+    await stopSignupNotifications?.();
     await pgPool.end();
   });
 

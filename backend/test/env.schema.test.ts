@@ -26,6 +26,19 @@ test("parses a complete api env", () => {
   });
 });
 
+test("signup notification channels are optional and require their delivery configuration", () => {
+  assert.throws(() => parseApiEnv({ ...apiEnv, POSTMARK_SERVER_TOKEN: "token" }), /POSTMARK_REPLY_TO/);
+  assert.throws(() => parseApiEnv({ ...apiEnv, TELEGRAM_BOT_TOKEN: "token" }), /TELEGRAM_CHAT_ID/);
+  assert.throws(() => parseApiEnv({ ...apiEnv, TELEGRAM_CHAT_ID: "12345" }), /TELEGRAM_CHAT_ID/);
+  const env = parseApiEnv({
+    ...apiEnv,
+    POSTMARK_SERVER_TOKEN: "email-token", POSTMARK_REPLY_TO: "support@example.com",
+    TELEGRAM_BOT_TOKEN: "telegram-token", TELEGRAM_CHAT_ID: "-1001234567890",
+  });
+  assert.equal(env.POSTMARK_REPLY_TO, "support@example.com");
+  assert.equal(env.TELEGRAM_CHAT_ID, "-1001234567890");
+});
+
 test("public funding starts default to Monad and explicit feature opt-in is allowlisted", () => {
   assert.deepEqual(parseApiEnv(apiEnv).FUNDING_CHAIN_IDS, [143]);
   assert.deepEqual(

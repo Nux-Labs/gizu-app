@@ -141,7 +141,7 @@ for validation, caching and unavailable provider metrics.
 
 A healthy server does not prove that quotes, signing or settlement work.
 
-### Web invitation list
+### Waitlist and invitation requests
 
 `POST /v1/early-access` records a validated email and optional questionnaire answers
 in PostgreSQL. The `early_access_signups` table is created on the first signup using
@@ -150,8 +150,8 @@ The database role therefore needs permission to create tables in its default sch
 Emails are trimmed and lowercased; repeat submissions keep one row and the original
 `created_at`, merging any new questionnaire answers into `preferences`.
 
-Both frontend invitation dialogs use this endpoint; the landing page's Join form
-is still a placeholder. Configure the frontend production build with
+The landing page's waitlist and iOS and Android invitation forms use this endpoint,
+as do the older frontend invitation dialogs. Configure the frontend production build with
 `VITE_API_URL=https://api.gizu.io` and release the backend before publishing forms
 that depend on it. Browser access is allowed for `https://gizu.io`,
 `https://www.gizu.io` and `https://app.gizu.io`; local mode also allows port 5173
@@ -160,9 +160,28 @@ rate limiting. Restrict direct application access and verify the ingress removes
 untrusted forwarded-IP headers. Signup requests are limited to ten attempts
 per minute per client IP in each server process.
 
-The success response confirms database registration, not email delivery. Invitations
-are sent separately. The team can retrieve the list through its existing database
-access:
+The success response confirms database registration. When either notification channel
+is configured, PostgreSQL queues that channel's job for each first-time, consented
+landing submission. The outbox table and its index are created when the dispatcher
+starts. Repeat and older source-less submissions do not enqueue jobs. The separate
+invitation-request email acknowledges the request. Actual invitations are sent
+separately.
+
+- For Postmark, inject `POSTMARK_SERVER_TOKEN` as an ECS secret and set
+  `POSTMARK_REPLY_TO` to the monitored inbox. `POSTMARK_FROM` defaults to
+  `Gizu <hello@gizu.io>` and `POSTMARK_MESSAGE_STREAM` to `outbound`. Verify the
+  sender in Postmark and confirm that a reply reaches the monitored inbox.
+- For Telegram, inject `TELEGRAM_BOT_TOKEN` as an ECS secret and set
+  `TELEGRAM_CHAT_ID` to the private group's numeric ID. Add the bot to the group.
+  Alerts include the full subscriber email and a link to `/admin/early-access`.
+  Configure `ADMIN_TOKEN` to enable the protected page.
+- Verify ECS can reach both providers. After rollout, submit a new signup with an
+  address you control and verify the email and Telegram alert. When automatic retries
+  end, the dispatcher retains the failed job and logs its ID, channel, and sanitized
+  error code. Check `early_access_notifications` and the backend logs when investigating
+  a report.
+
+The team can retrieve the list from the protected page or from PostgreSQL:
 
 ```sql
 select email, created_at, preferences
@@ -172,8 +191,8 @@ order by created_at;
 
 For a real database integration check, set `TEST_DATABASE_URL` to a disposable local
 PostgreSQL database and run `node --experimental-transform-types --test
-test/adapters/pg-early-access.test.ts` from `backend/`. The test creates an isolated
-schema inside a transaction and rolls it back, leaving no signup rows behind.
+test/adapters/pg-early-access.test.ts` from `backend/`. The tests use isolated schemas
+and remove them on cleanup.
 
 For guided Robinhood deposits, deploy the matching backend and install the new native APK. Keep the recovery key and simulation executable configured, and provide a reliable Robinhood RPC. No additional history entitlement or fee-policy JSON is needed for the checked-in policy. Changed collectors, unknown referrals or fees above the saved limits still stop new spending. Older clients without snapshot capability are rejected before funding unless legacy history admission was explicitly enabled.
 

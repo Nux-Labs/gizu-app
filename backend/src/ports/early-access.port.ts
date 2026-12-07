@@ -14,6 +14,29 @@ export interface EarlyAccess {
   add(signup: EarlyAccessSignup): Promise<void>;
 }
 
+export type SignupNotificationChannel = "email" | "telegram";
+
+export type SignupNotificationJob = {
+  id: string;
+  channel: SignupNotificationChannel;
+  email: string;
+  source: NonNullable<EarlyAccessSignup["source"]>;
+  createdAt: Date;
+  attempts: number;
+};
+
+export type SignupNotificationResult =
+  | { messageId: string }
+  | { errorCode: string; retryInSeconds?: number };
+
+export type SignupNotificationSenders = Partial<Record<SignupNotificationChannel,
+  (job: SignupNotificationJob) => Promise<SignupNotificationResult>>>;
+
+export interface SignupNotificationStore {
+  claimNotification(leaseSeconds: number): Promise<SignupNotificationJob | undefined>;
+  finishNotification(job: SignupNotificationJob, result: SignupNotificationResult): Promise<boolean>;
+}
+
 export type EarlyAccessRecord = {
   email: string;
   createdAt: Date;

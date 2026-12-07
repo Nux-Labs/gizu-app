@@ -12,6 +12,9 @@
 !backend/scripts/**
 !backend/test/
 !backend/test/**
+!brand/
+!brand/email/
+!brand/email/waitlist.html
 !shared/
 !shared/gas-policy-v1.json
 !shared/swap-targets-v2.json
