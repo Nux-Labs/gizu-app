@@ -189,6 +189,32 @@ from early_access_signups
 order by created_at;
 ```
 
+#### Telegram `/signups`
+
+The command requires `TELEGRAM_BOT_USERNAME` (without `@`),
+`TELEGRAM_SIGNUP_OPERATOR_IDS` (comma-separated numeric Telegram user IDs), and
+`TELEGRAM_WEBHOOK_SECRET` (a separate secret, such as `openssl rand -hex 32`),
+in addition to the existing bot token and group ID. Inject the webhook secret
+through AWS Secrets Manager. Deploy the API before registering the webhook.
+
+From `backend/`, with the bot token and matching webhook secret in the process
+environment, register the production URL:
+
+```sh
+node scripts/register-telegram-signups-webhook.mjs https://api.gizu.io
+```
+
+Keep the bot in privacy mode. Each operator opens a private chat with the bot
+and taps **Start** once. From the configured group, run `/signups@BotUsername`
+to receive the export privately. Issue at most one export per operator per minute.
+The CSV includes email, signup time, source, and platform in oldest-first order
+and is limited to 4 MiB. The operator CSV export handles larger lists.
+
+Test with a configured operator and an operator outside the allowlist. Verify
+that only the authorized operator receives a file. If the upload fails, check
+the backend logs and issue a new command after the cooldown. To revoke access,
+remove the user ID and replace the ECS tasks running the old configuration.
+
 For a real database integration check, set `TEST_DATABASE_URL` to a disposable local
 PostgreSQL database and run `node --experimental-transform-types --test
 test/adapters/pg-early-access.test.ts` from `backend/`. The tests use isolated schemas

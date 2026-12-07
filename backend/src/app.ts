@@ -117,6 +117,10 @@ import { registerEarnExitRoutes } from "./http/routes/earn-exit.routes.ts";
 import { registerEarnPayoutRoutes } from "./http/routes/earn-payout.routes.ts";
 import { PgCache } from "./adapters/postgres/pg-cache.ts";
 import { PgEarlyAccess } from "./adapters/postgres/pg-early-access.ts";
+import { PgTelegramSignupExports } from "./adapters/postgres/pg-telegram-signup-exports.ts";
+import { Api as TelegramApi } from "grammy";
+import { registerTelegramWebhook } from "./http/routes/telegram-webhook.routes.ts";
+import { startTelegramSignupExports } from "./usecase/early-access/dispatch-telegram-exports.ts";
 import { createSignupNotificationSenders } from "./adapters/notifications/signup-notification-senders.ts";
 import { startSignupNotificationDispatcher } from "./usecase/early-access/dispatch-notifications.ts";
 import { registerEarlyAccessRoutes } from "./http/routes/early-access.routes.ts";
@@ -296,6 +300,22 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
     });
   }
   registerEarlyAccessRoutes(app, earlyAccess, secret.NODE_ENV === "local");
+  let stopTelegramExports: (() => Promise<void>) | undefined;
+  if (secret.TELEGRAM_BOT_TOKEN && secret.TELEGRAM_WEBHOOK_SECRET && secret.TELEGRAM_BOT_USERNAME
+    && secret.TELEGRAM_CHAT_ID && secret.TELEGRAM_SIGNUP_OPERATOR_IDS) {
+    const signupExports = new PgTelegramSignupExports(pgPool);
+    const config = {
+      secret: secret.TELEGRAM_WEBHOOK_SECRET,
+      groupId: secret.TELEGRAM_CHAT_ID,
+      botUsername: secret.TELEGRAM_BOT_USERNAME,
+      operatorIds: new Set(secret.TELEGRAM_SIGNUP_OPERATOR_IDS.split(",").map((id) => id.trim())),
+    };
+    const telegram = new TelegramApi(secret.TELEGRAM_BOT_TOKEN, { timeoutSeconds: 5 });
+    registerTelegramWebhook(app, signupExports, config);
+    app.addHook("onReady", async () => {
+      stopTelegramExports = startTelegramSignupExports(signupExports, telegram, config, app.log);
+    });
+  }
   registerTokenRoutes(
     app,
     new OneInchTokenCatalog(secret.ONEINCH_API_KEY),
@@ -762,7 +782,7 @@ export async function buildApp(secret: ApiEnv): Promise<FastifyInstance> {
 
   app.addHook("onClose", async () => {
     clearInterval(purgeTimer);
-    await stopSignupNotifications?.();
+    await Promise.all([stopSignupNotifications?.(), stopTelegramExports?.()]);
     await pgPool.end();
   });
 

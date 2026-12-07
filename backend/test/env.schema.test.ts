@@ -39,6 +39,18 @@ test("signup notification channels are optional and require their delivery confi
   assert.equal(env.TELEGRAM_CHAT_ID, "-1001234567890");
 });
 
+test("Telegram signup exports require all webhook and operator settings", () => {
+  const command = {
+    TELEGRAM_WEBHOOK_SECRET: "secret_".repeat(5), TELEGRAM_SIGNUP_OPERATOR_IDS: "123, 456",
+    TELEGRAM_BOT_TOKEN: "token", TELEGRAM_CHAT_ID: "-1001234567890", TELEGRAM_BOT_USERNAME: "GizuAdminBot",
+  };
+  assert.equal(parseApiEnv({ ...apiEnv, ...command }).TELEGRAM_SIGNUP_OPERATOR_IDS, "123, 456");
+  for (const key of Object.keys(command)) {
+    const partial = { ...apiEnv, ...command, [key]: undefined };
+    assert.throws(() => parseApiEnv(partial), new RegExp(key));
+  }
+});
+
 test("public funding starts default to Monad and explicit feature opt-in is allowlisted", () => {
   assert.deepEqual(parseApiEnv(apiEnv).FUNDING_CHAIN_IDS, [143]);
   assert.deepEqual(

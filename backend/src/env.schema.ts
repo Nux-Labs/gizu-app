@@ -150,6 +150,9 @@ const apiEnvSchema = z
     POSTMARK_MESSAGE_STREAM: z.string().trim().min(1).optional(),
     TELEGRAM_BOT_TOKEN: z.string().trim().min(1).optional(),
     TELEGRAM_CHAT_ID: z.string().regex(/^-[1-9]\d*$/).optional(),
+    TELEGRAM_BOT_USERNAME: z.string().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
+    TELEGRAM_WEBHOOK_SECRET: z.string().regex(/^[A-Za-z0-9_-]{32,256}$/).optional(),
+    TELEGRAM_SIGNUP_OPERATOR_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/).optional(),
     MORPHO_API_URL: z
       .url()
       .refine((value) => value.startsWith("https://"))
@@ -161,6 +164,12 @@ const apiEnvSchema = z
     }
     if (env.TELEGRAM_BOT_TOKEN && !env.TELEGRAM_CHAT_ID) {
       context.addIssue({ code: "custom", path: ["TELEGRAM_CHAT_ID"], message: "required with TELEGRAM_BOT_TOKEN" });
+    }
+    if (env.TELEGRAM_WEBHOOK_SECRET || env.TELEGRAM_SIGNUP_OPERATOR_IDS) {
+      for (const key of ["TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_SIGNUP_OPERATOR_IDS", "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOT_USERNAME", "TELEGRAM_CHAT_ID"] as const) {
+        if (!env[key]) context.addIssue({ code: "custom", path: [key], message: "required for the Telegram signup command" });
+      }
     }
     const known = new Set(
       (env.VAULT_CHAINS

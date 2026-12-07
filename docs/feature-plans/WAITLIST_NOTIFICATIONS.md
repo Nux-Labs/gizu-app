@@ -28,6 +28,17 @@ This deduplicates jobs when users resubmit. A provider timeout or a process exit
 
 The [dispatcher](../../backend/src/usecase/early-access/dispatch-notifications.ts) and [provider adapters](../../backend/src/adapters/notifications/signup-notification-senders.ts) are implemented. The backend suite passed against disposable PostgreSQL with mocked providers. The runtime image started and shut down cleanly on an isolated Docker network with both channels configured. The hosted logo and GIF both returned HTTP 200 with the expected image types. ECS deployment and live provider delivery are pending.
 
+## Telegram `/signups` command
+
+**Status** Implemented locally. [Deployment and verification](../app-guide/BACKEND_DEPLOYMENT.md#telegram-signups) are pending for the live bot.
+
+1. An authorized operator types `/signups` in the configured private admin group, or `/signups@BotUsername` in a group with multiple bots. The bot sends `gizu-signups.csv` and the row count in a direct message to that operator. Operators start a private chat with the bot once before using the command. If the bot cannot send a direct message, it gives a brief setup prompt in the group. A zero-row export gives the operator a short message in place of a file. [grammY commands](https://grammy.dev/guide/commands) · [Telegram bot FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) · [Telegram sendDocument](https://core.telegram.org/bots/api#senddocument)
+2. Add an HTTPS webhook to the existing backend and register it through `setWebhook` for message updates. Store its secret in AWS Secrets Manager and validate Telegram's secret header before processing the request. Require both the configured group ID and a numeric operator user ID from an explicit allowlist. Ignore commands outside the group, disallowed users, anonymous senders, and commands with unexpected arguments. Keep Telegram privacy mode enabled. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook) · [grammY webhooks](https://grammy.dev/guide/deployment-types)
+3. Queue the export after authorization and deduplicate Telegram retries by `update_id` in PostgreSQL so rolling ECS deployments can share the work. Rate-limit exports per operator and recheck active configuration before sending the file. Reuse the existing CLI export's read-only cursor and formula-safe CSV serialization. Include one row per saved signup, oldest first, with email, signup time, source, and platform. Set a file-size limit and return a clear error for an oversized export. Log result codes and counts without listing any email addresses. [Operator export](../../backend/scripts/export-early-access.mjs)
+4. In a test group, verify the command, private delivery, 404s for the retired web routes, and the output for existing and new signups. Test that a forged webhook, non-allowlisted group member, wrong group, anonymous sender, repeated update, or oversized export produces no file. Verify that losing webhook delivery leaves the bot's outbound signup alerts working.
+
+The backend accepts one export per operator per minute and caps the CSV at 4 MiB. The worker can recover abandoned export reads. It closes the job before attempting delivery to prevent a repeated webhook or interrupted worker from sending a second copy. If delivery fails, the operator can issue a new command after the cooldown.
+
 ## Product Q&A
 
 ### 1. Which forms should trigger notifications?
