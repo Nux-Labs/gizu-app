@@ -190,6 +190,103 @@ function publicObservedAtoms(snapshot: MainnetPortfolioSnapshot): string {
     : snapshot.totalAtoms;
 }
 
+/** Funding cash is already in the total; subtract only the overlap with this owned row. */
+function withoutFundingOverlap(
+  row: OwnedPortfolioAsset,
+  sources: readonly FundingSourceObservation[],
+  amount: bigint,
+): bigint {
+  const matching = sources.filter(
+    (source) =>
+      source.sourceChainId === row.chainId &&
+      source.token.toLowerCase() === row.token.toLowerCase() &&
+      source.observedAtoms !== null &&
+      (!row.owner || source.owner.toLowerCase() === row.owner.toLowerCase()),
+  );
+  const included =
+    row.fundingIncludedAtoms !== undefined
+      ? matching.length
+        ? BigInt(row.fundingIncludedAtoms)
+        : 0n
+      : matching.reduce((sum, source) => sum + BigInt(source.observedAtoms!), 0n);
+  return amount - (included < amount ? included : amount);
+}
+
+/** Display rows only. Native observations and spending availability remain authoritative. */
+export function portfolioDisplayAssets(
+  snapshot: MainnetPortfolioSnapshot | null | undefined,
+): OwnedPortfolioAsset[] {
+  if (!snapshot) return [];
+  const owned = snapshot.ownedAssets ?? [];
+  const sources = fundingSources(snapshot);
+  // Older native readers expose public Monad USDC only through totalAtoms.
+  if (!snapshot.fundingSources) {
+    const complete = snapshot.balanceComplete !== false && !snapshot.stale && !snapshot.syncPending;
+    const known = snapshot.balanceComplete !== false || snapshot.totalAtoms !== "0";
+    if (!known) return [...owned];
+    sources.push({
+      sourceChainId: 143,
+      token: monadUsdc,
+      accountIndex: 1,
+      owner: snapshot.fundingAddress,
+      decimals: 6,
+      balanceAtoms: complete ? snapshot.totalAtoms : null,
+      observedAtoms: snapshot.totalAtoms,
+      reservedAtoms: null,
+      availableAtoms: null,
+      complete,
+      stale: !complete,
+      syncPending: !complete,
+      checkedAt: snapshot.checkedAt,
+    });
+  }
+  const chains = new Set(sources.map((source) => source.sourceChainId));
+  const isCash = (row: OwnedPortfolioAsset) =>
+    isFundingChain(row.chainId) &&
+    chains.has(row.chainId) &&
+    row.token.toLowerCase() === fundingTokens[row.chainId];
+  const assets = owned.filter((row) => !isCash(row));
+  for (const chainId of chains) {
+    const cash = sources.filter((source) => source.sourceChainId === chainId);
+    // Legacy totalAtoms already aggregates every public Monad owner.
+    const rows = snapshot.fundingSources
+      ? canonicalRows(owned.filter((row) => isCash(row) && row.chainId === chainId))
+      : [];
+    const observed = cash.reduce((sum, source) => sum + BigInt(source.observedAtoms ?? "0"), 0n);
+    const amount = rows.reduce(
+      (sum, row) =>
+        sum + withoutFundingOverlap(row, cash, BigInt(portfolioAssetAmount(row) ?? "0")),
+      observed,
+    );
+    const value = rows.reduce(
+      (sum, row) => sum + withoutFundingOverlap(row, cash, BigInt(portfolioAssetValue(row) ?? "0")),
+      observed,
+    );
+    const complete =
+      cash.every((source) => source.complete && !source.stale && source.balanceAtoms !== null) &&
+      rows.every((row) => row.complete && !row.stale && row.balanceAtoms !== null);
+    const checked = [
+      ...cash.filter((source) => source.observedAtoms !== null),
+      ...rows.filter((row) => portfolioAssetAmount(row) !== null),
+    ].map((row) => row.checkedAt);
+    assets.push({
+      assetId: `${chainId}:${fundingTokens[chainId]}`,
+      chainId,
+      token: fundingTokens[chainId],
+      symbol: "USDC",
+      decimals: 6,
+      balanceAtoms: complete ? amount.toString() : null,
+      observedAtoms: amount.toString(),
+      complete,
+      stale: cash.some((source) => source.stale) || rows.some((row) => row.stale),
+      checkedAt: checked.length ? Math.min(...checked) : 0,
+      valueUsdcAtoms: checked.length ? value.toString() : null,
+      valuationUnavailable: !checked.length || rows.some((row) => row.valuationUnavailable),
+    });
+  }
+  return assets;
+}
+
 /** Shared USDC input observation; native action-time checks own spendability and reservations. */
 export function portfolioPublicUsdcAtoms(snapshot: MainnetPortfolioSnapshot): string | null {
   if (snapshot.fundingCash) {
@@ -301,24 +398,10 @@ export function portfolioValue(snapshot: MainnetPortfolioSnapshot) {
       if (row.valueUsdcAtoms === null) estimated = true;
       if (vault && (row as OwnedPortfolioPosition).conversionEstimated) estimated = true;
       if (value !== null) {
-        let amount = BigInt(value);
-        if (!vault && snapshot.fundingSources) {
-          const sources = fundingSources(snapshot).filter(
-            (source) =>
-              source.sourceChainId === row.chainId &&
-              source.token.toLowerCase() === row.token.toLowerCase() &&
-              source.observedAtoms !== null &&
-              (!row.owner || source.owner.toLowerCase() === row.owner.toLowerCase()),
-          );
-          const included =
-            row.fundingIncludedAtoms !== undefined
-              ? sources.length
-                ? BigInt(row.fundingIncludedAtoms)
-                : 0n
-              : sources.reduce((sum, source) => sum + BigInt(source.observedAtoms!), 0n);
-          amount -= included < amount ? included : amount;
-        }
-        total += amount;
+        total +=
+          !vault && snapshot.fundingSources
+            ? withoutFundingOverlap(row, fundingSources(snapshot), BigInt(value))
+            : BigInt(value);
       }
     }
     return total;

@@ -4,11 +4,16 @@ import { requireOptionalNativeModule } from "expo";
 import { AppRoot } from "@/application/AppRoot";
 import { defaultPreferences } from "@/domain/preferences";
 import type { CatalogToken, TokenQuery } from "@/domain/tokenCatalog";
-import type { OwnedPortfolioAsset } from "@/domain/wallet/storedSigner";
+import type {
+  FundingChainId,
+  MainnetPortfolioSnapshot,
+  OwnedPortfolioAsset,
+} from "@/domain/wallet/storedSigner";
 import { marketValueAtoms } from "@/features/wallet/usePortfolioTokenNames";
 import { tokenCatalogService } from "@/services/tokenCatalog";
 import { createStoredWalletAccess } from "@/services/wallet/storedAccess";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
+import { depositNetworks } from "@/domain/wallet/depositNetworks";
 
 jest.mock("expo", () => ({ requireOptionalNativeModule: jest.fn() }));
 
@@ -151,6 +156,97 @@ function assetRows() {
     .map((row) => row.props.accessibilityLabel.replace(/ holding details$/, ""));
 }
 
+function fundingSnapshot(chainId: FundingChainId, atoms = "5098300"): MainnetPortfolioSnapshot {
+  const snapshot = mainnetPortfolio(walletId, address, chainId === 143 ? atoms : "0");
+  return {
+    ...snapshot,
+    ownedAssets: [],
+    positions: [],
+    ownedBalanceComplete: true,
+    fundingSources: depositNetworks.map((network) => ({
+      sourceChainId: network.chainId,
+      token: network.token,
+      accountIndex: 1,
+      owner: address,
+      decimals: 6,
+      balanceAtoms: network.chainId === chainId ? atoms : "0",
+      observedAtoms: network.chainId === chainId ? atoms : "0",
+      reservedAtoms: "0",
+      availableAtoms: network.chainId === chainId ? atoms : "0",
+      checkedAt: snapshot.checkedAt,
+      complete: true,
+      stale: false,
+      syncPending: false,
+    })),
+    fundingCash: {
+      observedAtoms: atoms,
+      availableAtoms: atoms,
+      complete: true,
+      stale: false,
+      syncPending: false,
+    },
+  };
+}
+
+test.each(depositNetworks)(
+  "$name funding USDC appears in Assets as well as the total",
+  async ({ chainId }) => {
+    setup(fundingSnapshot(chainId));
+    await open();
+    expect(await screen.findByLabelText("5.0983 USD")).toBeVisible();
+    const row = await screen.findByRole("button", { name: "USDC holding details" });
+    expect(within(row).getByText("5.0983 USD")).toBeVisible();
+    fireEvent.press(row);
+    expect(screen.getByText("5.0983 USDC")).toBeVisible();
+    expect(screen.getByText(`Chain ${chainId}`)).toBeVisible();
+    expect(screen.queryByText("No assets yet")).toBeNull();
+    expect(screen.queryByText("No stocks yet")).toBeNull();
+  },
+);
+
+test("an iOS funding snapshot without owned token rows still shows its Base USDC", async () => {
+  Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
+  Object.defineProperty(Platform, "Version", { configurable: true, value: "18.0" });
+  const snapshot = fundingSnapshot(8453);
+  delete snapshot.ownedAssets;
+  setup(snapshot);
+  await open();
+  const row = await screen.findByRole("button", { name: "USDC holding details" });
+  expect(within(row).getByText("5.0983 USD")).toBeVisible();
+  fireEvent.press(row);
+  expect(screen.getByText("Chain 8453")).toBeVisible();
+  expect(screen.queryByText("0 USDC")).toBeNull();
+});
+
+test("a verified zero across funding chains does not leave zero USDC rows in Assets", async () => {
+  setup(fundingSnapshot(143, "0"));
+  await open();
+  expect(await screen.findByText("No assets yet")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "USDC holding details" })).toBeNull();
+});
+
+test("a partial funding refresh retains the last USDC amount and a refresh action", async () => {
+  const snapshot = fundingSnapshot(8453);
+  const source = snapshot.fundingSources![1]!;
+  source.balanceAtoms = null;
+  source.availableAtoms = null;
+  source.complete = false;
+  source.stale = source.syncPending = true;
+  snapshot.fundingCash = {
+    ...snapshot.fundingCash!,
+    complete: false,
+    stale: true,
+    syncPending: true,
+    availableAtoms: null,
+  };
+  setup(snapshot);
+  await open();
+  const row = await screen.findByRole("button", { name: "USDC holding details" });
+  expect(within(row).getByText("5.0983 USD")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Refresh balance" })).toBeVisible();
+  expect(screen.queryByText("No assets yet")).toBeNull();
+});
+
 test("a swapped stock shows its market value with the shares it stands for, and counts in the total", async () => {
   // 0.0025 INTC at $60 is $0.15; the total adds it to 19.990574 USDC.
   setup({ ...mainnetPortfolio(walletId, address), ownedAssets: [stock(intc, "2500000000000000")] });
@@ -193,7 +289,7 @@ test("assets are ordered by USD value, with unpriced holdings last", async () =>
   });
   await open();
   await screen.findByText("6 USD");
-  expect(assetRows()).toEqual(["INTC", "USDG", "GOOGL"]);
+  expect(assetRows()).toEqual(["USDC", "INTC", "USDG", "GOOGL"]);
 });
 
 test("Sell on a stock row opens Swap's sell form with that stock chosen", async () => {
@@ -257,14 +353,16 @@ test("an empty portfolio keeps Assets and starts with receiving USDC", async () 
   expect(await screen.findByRole("button", { name: "Reverse direction" })).toBeVisible();
 });
 
-test("public USDC without stocks keeps Assets and invites a first buy", async () => {
+test("legacy public USDC appears even when the owned token list is empty", async () => {
   setup({ ...mainnetPortfolio(walletId, address, "153834"), ownedAssets: [], positions: [] });
   await open();
-  expect(await screen.findByText("No stocks yet")).toBeVisible();
+  const row = await screen.findByRole("button", { name: "USDC holding details" });
+  expect(within(row).getByText("0.153834 USD")).toBeVisible();
+  fireEvent.press(row);
+  expect(screen.getByText("0.153834 USDC")).toBeVisible();
+  expect(screen.queryByText("No stocks yet")).toBeNull();
   expect(screen.queryByText("No assets yet")).toBeNull();
   expect(screen.queryByRole("button", { name: "Receive USDC" })).toBeNull();
-  await userEvent.press(screen.getByRole("button", { name: "Buy a stock" }));
-  expect(await screen.findByRole("button", { name: "Reverse direction" })).toBeVisible();
 });
 
 test.each([

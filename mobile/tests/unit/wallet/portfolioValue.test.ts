@@ -1,6 +1,8 @@
 import {
   portfolioValue,
   portfolioAssetValue,
+  portfolioAssetAmount,
+  portfolioDisplayAssets,
   portfolioUsdcBalance,
   portfolioPublicUsdcAtoms,
   portfolioAvailableUsdcAtoms,
@@ -195,6 +197,133 @@ test("funding cash combines three origins and private USDC once while retaining 
   expect(portfolioPublicUsdcAtoms(value)).toBe("25000000");
   expect(portfolioAvailableUsdcAtoms(value)).toBe("27000000");
   expect(portfolioValue(value).totalAtoms).toBe("30000000");
+});
+
+test("Assets combines funding and receiving USDC per chain without duplicating funding cash", () => {
+  const value = fundingSnapshot();
+  const rows = portfolioDisplayAssets(value);
+  expect(rows.map((row) => [row.chainId, row.token, row.balanceAtoms])).toEqual([
+    [8453, "confidential:base-usdc", "2000000"],
+    [143, "0x754704bc059f8c67012fed69bc8a327a5aafb603", "10000000"],
+    [8453, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "13000000"],
+    [42161, "0xaf88d065e77c8cc2239327c5edb3a432268e5831", "5000000"],
+  ]);
+  // Display composition must not feed back into the native snapshot or spendable Max.
+  expect(value.ownedAssets).toHaveLength(2);
+  expect(portfolioValue(value).totalAtoms).toBe("30000000");
+  expect(portfolioAvailableUsdcAtoms(value)).toBe("27000000");
+});
+
+test("Assets retains USDC belonging to a different owner alongside the funding observation", () => {
+  const value = fundingSnapshot();
+  value.ownedAssets[1] = {
+    ...value.ownedAssets[1]!,
+    owner: "0x" + "2".repeat(40),
+    balanceAtoms: "3000000",
+    observedAtoms: "3000000",
+    valueUsdcAtoms: "3000000",
+    fundingIncludedAtoms: "0",
+  };
+  expect(
+    portfolioDisplayAssets(value).find((row) => row.chainId === 8453 && row.token.startsWith("0x")),
+  ).toMatchObject({ balanceAtoms: "13000000", valueUsdcAtoms: "13000000" });
+  expect(portfolioValue(value).totalAtoms).toBe("30000000");
+});
+
+test("Assets uses owner identity when an older owned reader omits funding overlap metadata", () => {
+  const value = fundingSnapshot();
+  const row = value.ownedAssets[1]!;
+  delete row.fundingIncludedAtoms;
+  row.owner = value.fundingSources[1]!.owner.toUpperCase();
+  row.token = row.token.toUpperCase();
+  expect(
+    portfolioDisplayAssets(value).find((row) => row.chainId === 8453 && row.token.startsWith("0x")),
+  ).toMatchObject({ balanceAtoms: "13000000", valueUsdcAtoms: "13000000" });
+});
+
+test("Assets prefers the fresh cash observation over an older alias of the same contract", () => {
+  const value = fundingSnapshot();
+  value.ownedAssets.push({
+    ...value.ownedAssets[1]!,
+    assetId: "base-usdc-alias",
+    token: value.ownedAssets[1]!.token.toUpperCase(),
+    complete: false,
+    stale: true,
+    checkedAt: 1,
+    balanceAtoms: null,
+    observedAtoms: "90000000",
+  });
+  expect(
+    portfolioDisplayAssets(value).filter(
+      (row) => row.chainId === 8453 && row.token.startsWith("0x"),
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      balanceAtoms: "13000000",
+      valueUsdcAtoms: "13000000",
+      complete: true,
+    }),
+  ]);
+});
+
+test("Assets retains a partial last observation without making it a fresh or spendable balance", () => {
+  const value = fundingSnapshot();
+  value.ownedAssets = [];
+  value.fundingSources[1] = {
+    ...value.fundingSources[1]!,
+    complete: false,
+    stale: true,
+    syncPending: true,
+    balanceAtoms: null as unknown as string,
+    availableAtoms: null as unknown as string,
+  };
+  const row = portfolioDisplayAssets(value).find((row) => row.chainId === 8453)!;
+  expect(row).toMatchObject({
+    balanceAtoms: null,
+    observedAtoms: "10000000",
+    complete: false,
+    stale: true,
+    checkedAt,
+    valueUsdcAtoms: "10000000",
+  });
+  expect(portfolioAssetAmount(row)).toBe("10000000");
+  expect(portfolioPublicUsdcAtoms(value)).toBeNull();
+});
+
+test("an unobserved funding chain stays unknown instead of becoming a verified zero asset", () => {
+  const value = fundingSnapshot();
+  value.ownedAssets = [];
+  value.fundingSources[1] = {
+    ...value.fundingSources[1]!,
+    observedAtoms: null as unknown as string,
+    balanceAtoms: null as unknown as string,
+    availableAtoms: null as unknown as string,
+    complete: false,
+    stale: true,
+    syncPending: true,
+    checkedAt: 0,
+  };
+  const row = portfolioDisplayAssets(value).find((row) => row.chainId === 8453)!;
+  expect(row).toMatchObject({
+    balanceAtoms: null,
+    complete: false,
+    checkedAt: 0,
+    valueUsdcAtoms: null,
+  });
+  expect(portfolioAssetAmount(row)).toBeNull();
+});
+
+test("legacy public USDC appears in Assets without adding it to the portfolio value twice", () => {
+  const value = { ...snapshot(), ownedAssets: [] };
+  expect(portfolioDisplayAssets(value)).toEqual([
+    expect.objectContaining({
+      chainId: 143,
+      symbol: "USDC",
+      balanceAtoms: "1000000",
+      valueUsdcAtoms: "1000000",
+    }),
+  ]);
+  expect(portfolioValue(value).totalAtoms).toBe("1000000");
 });
 
 test("unavailable source preserves observed cash but cannot provide a complete maximum", () => {

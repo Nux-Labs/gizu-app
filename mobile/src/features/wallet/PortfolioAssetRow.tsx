@@ -6,6 +6,7 @@ import { Typography } from "@/components/atoms/Typography";
 import { Button } from "@/components/atoms/Button";
 import type { NamedPortfolioAsset } from "./usePortfolioTokenNames";
 import { earnProfiles } from "@/domain/earn/types";
+import { fundingTokens, isFundingChain } from "@/domain/wallet/fundingNetworks";
 import { portfolioAssetAmount, portfolioAssetValue } from "@/domain/wallet/portfolioValue";
 import usdcLogo from "../../../assets/logos/tokens/usdc.png";
 import usdgLogo from "../../../assets/logos/tokens/usdg.png";
@@ -45,7 +46,7 @@ export function PortfolioAssetRow({
   const privateUsdc = asset.chainId === 8453 && token === "confidential:base-usdc";
   const usdc =
     privateUsdc ||
-    (asset.chainId === 143 && token === "0x754704bc059f8c67012fed69bc8a327a5aafb603") ||
+    (isFundingChain(asset.chainId) && token === fundingTokens[asset.chainId]) ||
     (asset.chainId === 1 && token === earnProfiles["ethereum-usdc"].token.toLowerCase());
   const usdg =
     asset.chainId === 4663 && token === earnProfiles["robinhood-usdg"].token.toLowerCase();
