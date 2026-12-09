@@ -1,7 +1,6 @@
 import { ActivityHistory } from "./ActivityHistory";
 import type { OwnedPortfolioAsset } from "@/domain/wallet/storedSigner";
 import type { EarnDepositTarget } from "@/domain/earn/vaults";
-import { monadUsdc } from "@/domain/wallet/assets";
 import { useCallback, type ReactNode } from "react";
 import { View } from "react-native";
 import { Bell, TrendingUp, Wallet } from "lucide-react-native";
@@ -43,6 +42,7 @@ import { usePortfolioTokenNames, type NamedPortfolioAsset } from "./usePortfolio
 import { VaultPositionCard } from "./VaultPositionCard";
 import {
   portfolioAssetValue,
+  portfolioDisplayAssets,
   portfolioUsdcBalance,
   vaultPositionProfile,
   registeredVaultFromPosition,
@@ -165,26 +165,19 @@ function OwnedBalances({
     ) ?? [];
   const drawnVaults = new Set<string>();
   // Assets always has a section. "Nothing held" needs a complete token read; until then it loads.
-  const settled = !!snapshot?.ownedAssets && !loading && snapshot.ownedBalanceComplete !== false;
+  const settled =
+    !!snapshot?.ownedAssets &&
+    !loading &&
+    snapshot.ownedBalanceComplete !== false &&
+    snapshot.balanceComplete !== false &&
+    snapshot.fundingCash?.complete !== false;
   // Legacy snapshots observe public USDC only; this display row does not add token coverage.
   const displayAssets: NamedPortfolioAsset[] =
-    snapshot && snapshot.ownedAssets === undefined && snapshot.balanceComplete !== false
-      ? [
-          {
-            assetId: `${monadUsdc.chainId}:${monadUsdc.contract.toLowerCase()}`,
-            chainId: monadUsdc.chainId,
-            token: monadUsdc.contract,
-            symbol: monadUsdc.symbol,
-            decimals: monadUsdc.decimals,
-            balanceAtoms: snapshot.totalAtoms,
-            observedAtoms: snapshot.totalAtoms,
-            complete: true,
-            stale: snapshot.stale ?? false,
-            checkedAt: snapshot.checkedAt,
-            valueUsdcAtoms: snapshot.totalAtoms,
-            valuationUnavailable: false,
-          },
-        ]
+    snapshot &&
+    !snapshot.fundingSources &&
+    snapshot.ownedAssets === undefined &&
+    snapshot.balanceComplete !== false
+      ? portfolioDisplayAssets(snapshot)
       : assets;
   return (
     <View className="gap-5">
@@ -357,7 +350,7 @@ export function MainnetPortfolioScreen({
   const valued = wallet.snapshot?.ownedAssets
     ? { ...wallet.snapshot, ownedAssets: owned }
     : wallet.snapshot;
-  const assets = owned.filter(visible).sort(byValue);
+  const assets = portfolioDisplayAssets(valued).filter(visible).sort(byValue);
   const ready =
     !!wallet.snapshot &&
     (wallet.snapshot.fundingCash

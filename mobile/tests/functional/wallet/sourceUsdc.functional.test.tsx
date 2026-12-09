@@ -1,6 +1,6 @@
 import { openEarnLink } from "../../support/earnNavigation";
 import { mainnetPortfolio } from "../../support/mainnetWallet";
-import { act, fireEvent, render, screen, userEvent } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, userEvent, within } from "@testing-library/react-native";
 import { Linking, Platform, RefreshControl } from "react-native";
 import { AppRoot } from "@/application/AppRoot";
 import { createStoredWalletAccess } from "@/services/wallet/storedAccess";
@@ -718,9 +718,12 @@ test("private USDC retains its observed amount while refreshing a partial observ
   portfolio.getMainnetPortfolio.mockResolvedValue(partial);
   await open();
   expect(await screen.findByText("2.5 USDC")).toBeVisible();
-  fireEvent.press(screen.getByRole("button", { name: "USDC holding details" }));
+  const privateRow = screen
+    .getAllByRole("button", { name: "USDC holding details" })
+    .find((row) => within(row).queryByText("2.5 USDC"))!;
+  fireEvent.press(privateRow);
   expect(screen.queryByText(/Previously observed|Previously checked/)).toBeNull();
-  fireEvent.press(screen.getByRole("button", { name: "USDC holding details" }));
+  fireEvent.press(privateRow);
   expect(screen.queryByText("Checking USDC balance…")).toBeNull();
   const pending = deferred<import("@/domain/wallet/storedSigner").MainnetPortfolioSnapshot>();
   portfolio.getMainnetPortfolio.mockReturnValueOnce(pending.promise);
