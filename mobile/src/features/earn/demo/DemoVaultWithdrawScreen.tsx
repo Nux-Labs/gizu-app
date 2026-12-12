@@ -14,6 +14,7 @@ import { BackAction } from "@/navigation/BackAction";
 import type { RootStackParamList } from "@/navigation/types";
 import colors from "@/theme/colors.json";
 import { useDemoVaultAction } from "./useDemoVaultAction";
+import { AccountScopeSelector } from "@/features/strategies/components/AccountScopeSelector";
 
 export function DemoVaultWithdrawScreen({ vault }: { vault: OpportunityDetail }) {
   const v = useDemoVaultAction(vault.id, "withdrawal");
@@ -24,6 +25,7 @@ export function DemoVaultWithdrawScreen({ vault }: { vault: OpportunityDetail })
   return (
     <Screen>
       <BackAction fallback="Vaults" />
+      <AccountScopeSelector />
       <View className="gap-1">
         <Typography variant="pageTitle">
           {done ? "Withdrawal complete" : processing ? "Withdrawing" : "Withdraw"}

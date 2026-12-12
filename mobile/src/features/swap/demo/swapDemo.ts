@@ -6,6 +6,8 @@ import type {
 } from "@/domain/wallet/storedSigner";
 import type { StoredSwapBridge } from "@/services/wallet/nativeBridge";
 import { demoVaults } from "@/services/demo/vaults";
+import { demoModeEnabled } from "@/config/demo";
+import type { AccountScope } from "@/domain/strategyDemo";
 
 /**
  * Swap demo mode (`EXPO_PUBLIC_SWAP_DEMO=1`). Every swap flow runs against this in-memory
@@ -18,6 +20,7 @@ const USDC = 1_000_000n;
 const TOKEN = 10n ** 18n;
 const STARTING_USDC = 250n * USDC;
 const FUNDING_ADDRESS = "0x5a1F3c9E0b7D4e2C8f6A1b3D5e7F9a0B2c4D6e8F";
+const PUBLISHER_FUNDING_ADDRESS = "0x9a3F1c7E0b6D4e2C8f5A1b3D5e7F9a0B2c4D6e8F";
 
 type DemoToken = CatalogToken & { priceCents: number };
 const stock = (
@@ -125,6 +128,7 @@ export type DemoSheet =
 
 type Step = { phase: string; step: string; ms: number; apply?: () => void };
 type Run = {
+  ownerState: DemoState;
   view: StoredSwapView;
   review: DemoReview;
   steps: Step[];
@@ -150,14 +154,30 @@ function sampleHoldings(): Map<string, Holding> {
 }
 
 type HistoryRow = MainnetPortfolioSnapshot["history"][number];
-const state = {
+const newState = (samples: boolean) => ({
   usdcAtoms: STARTING_USDC,
-  holdings: sampleHoldings(),
+  holdings: samples ? sampleHoldings() : new Map<string, Holding>(),
   history: [] as HistoryRow[],
+  publicCapitalIn: 0n,
+  publicCapitalOut: 0n,
   status: null as StoredSwapView | null,
   sheet: null as DemoSheet,
   run: null as Run | null,
-};
+});
+type DemoState = ReturnType<typeof newState>;
+let state = newState(true);
+let activeOwner = "default";
+let activeScope: AccountScope = "personal";
+const scopes = new Map<string, DemoState>([["default:personal", state]]);
+function stateFor(owner: string, scope: AccountScope) {
+  const key = `${owner}:${scope}`;
+  if (!scopes.has(key)) {
+    const fresh = newState(scope === "personal");
+    if (scope === "publisher") fresh.usdcAtoms = 0n;
+    scopes.set(key, fresh);
+  }
+  return scopes.get(key)!;
+}
 const listeners = new Set<() => void>();
 const vaultWithdrawalCredits = new Set<string>();
 const vaultDepositDebits = new Set<string>();
@@ -168,6 +188,69 @@ const emit = () => {
 };
 
 export const swapDemo = {
+  observePublisher(owner: string) {
+    const publisher = stateFor(owner, "publisher");
+    const stocks = [...publisher.holdings.entries()].reduce(
+      (sum, [token, holding]) => sum + demoValue(token, holding.atoms),
+      0n,
+    );
+    const vaults = demoVaults.portfolioPositions({
+      walletId: `${owner}:publisher`,
+      address: PUBLISHER_FUNDING_ADDRESS,
+    });
+    return {
+      valueAtoms: (
+        stocks + vaults.reduce((sum, p) => sum + BigInt(p.valueUsdcAtoms ?? "0"), 0n)
+      ).toString(),
+      capitalInAtoms: publisher.publicCapitalIn.toString(),
+      capitalOutAtoms: publisher.publicCapitalOut.toString(),
+    };
+  },
+  contextKey: () => `${encodeURIComponent(activeOwner)}:${activeScope}`,
+  availableCash: () => (state.run ? 0n : state.usdcAtoms),
+  assertDebitAllowed(amount: bigint) {
+    if (state.run) throw new Error("Finish or cancel the open swap before moving USDC.");
+    if (amount <= 0n || amount > state.usdcAtoms) throw new Error("Not enough available USDC.");
+  },
+  fundingAddress: (personal = FUNDING_ADDRESS) =>
+    activeScope === "publisher" ? PUBLISHER_FUNDING_ADDRESS : personal,
+  scope: () => activeScope,
+  owner: () => activeOwner,
+  bindWallet(owner: string) {
+    if (activeOwner === owner) return;
+    if (activeOwner === "default" && !scopes.has(`${owner}:personal`))
+      scopes.set(`${owner}:personal`, state);
+    activeOwner = owner;
+    activeScope = "personal";
+    state = stateFor(owner, activeScope);
+    emit();
+  },
+  selectScope(scope: AccountScope) {
+    if (!demoModeEnabled()) throw new Error("Account selection is unavailable.");
+    if (scope === activeScope) return;
+    activeScope = scope;
+    state = stateFor(activeOwner, scope);
+    emit();
+  },
+  balance: (owner: string, scope: AccountScope) => stateFor(owner, scope).usdcAtoms,
+  debit(owner: string, scope: AccountScope, amount: bigint) {
+    const target = stateFor(owner, scope);
+    if (target.run) throw new Error("Finish the open swap before moving USDC.");
+    if (amount <= 0n || amount > target.usdcAtoms) throw new Error("Not enough available USDC.");
+    target.usdcAtoms -= amount;
+    emit();
+  },
+  credit(owner: string, scope: AccountScope, amount: bigint) {
+    if (amount <= 0n) throw new Error("Enter a positive USDC amount.");
+    stateFor(owner, scope).usdcAtoms += amount;
+    emit();
+  },
+  vaultOwner(walletId: string, address: string | undefined) {
+    return {
+      walletId: activeScope === "publisher" ? `${walletId}:publisher` : walletId,
+      address: activeScope === "publisher" ? PUBLISHER_FUNDING_ADDRESS : address,
+    };
+  },
   subscribe(listener: () => void) {
     listeners.add(listener);
     return () => {
@@ -184,19 +267,29 @@ export const swapDemo = {
     if (vaultWithdrawalCredits.has(id)) return;
     vaultWithdrawalCredits.add(id);
     state.usdcAtoms += amountAtoms;
+    state.publicCapitalOut += amountAtoms;
     emit();
   },
   debitVaultDeposit(id: string, amountAtoms: bigint) {
     if (vaultDepositDebits.has(id)) return;
+    swapDemo.assertDebitAllowed(amountAtoms);
     if (amountAtoms <= 0n || amountAtoms > state.usdcAtoms)
       throw new Error("Not enough demo USDC for this deposit.");
     vaultDepositDebits.add(id);
     state.usdcAtoms -= amountAtoms;
+    state.publicCapitalIn += amountAtoms;
     emit();
   },
   /** Tests can start empty; sampleHoldings restores the populated demo-day portfolio. */
   reset(usdcAtoms: bigint = STARTING_USDC, options: { sampleHoldings?: boolean } = {}) {
-    if (state.run?.timer) clearTimeout(state.run.timer);
+    scopes.forEach((value) => {
+      if (value.run?.timer) clearTimeout(value.run.timer);
+    });
+    scopes.clear();
+    activeOwner = "default";
+    activeScope = "personal";
+    state = newState(false);
+    scopes.set("default:personal", state);
     state.usdcAtoms = usdcAtoms;
     state.holdings = options.sampleHoldings ? sampleHoldings() : new Map<string, Holding>();
     vaultWithdrawalCredits.clear();
@@ -208,6 +301,7 @@ export const swapDemo = {
     emit();
   },
   approve() {
+    const state = stateFor(activeOwner, activeScope);
     const run = state.run;
     if (!run || state.sheet?.mode !== "review") return;
     state.sheet = { mode: "authorizing" };
@@ -249,6 +343,7 @@ export const swapDemo = {
 };
 
 function advance(run: Run) {
+  const state = run.ownerState;
   if (state.run !== run) return;
   const step = run.steps[run.index];
   if (!step) {
@@ -281,10 +376,25 @@ function advance(run: Run) {
   run.timer = setTimeout(() => advance(run), step.ms);
 }
 
-function begin(view: StoredSwapView, review: DemoReview, steps: Step[], finish: () => void) {
+function begin(
+  view: StoredSwapView,
+  review: DemoReview,
+  steps: Step[],
+  finish: () => void,
+  state: DemoState,
+) {
   if (state.run) return Promise.reject(new Error("A demo swap is already running."));
   return new Promise<StoredSwapView>((resolve) => {
-    state.run = { view, review, steps, index: 0, timer: null, finish, settle: resolve };
+    state.run = {
+      ownerState: state,
+      view,
+      review,
+      steps,
+      index: 0,
+      timer: null,
+      finish,
+      settle: resolve,
+    };
     state.sheet = { mode: "review", review };
     emit();
   });
@@ -320,7 +430,7 @@ function baseView(
     payoutsSubmitted: 0,
     ordersComplete: 0,
     receivedTargetAtoms: "0",
-    fundingAddress: FUNDING_ADDRESS,
+    fundingAddress: swapDemo.fundingAddress(),
     direction,
     approved: false,
     returnAddresses: [],
@@ -331,6 +441,7 @@ function baseView(
 }
 
 function buy(target: string, amountAtoms: string): Promise<StoredSwapView> {
+  const state = stateFor(activeOwner, activeScope);
   const token = tokenOf(target);
   const budget = BigInt(amountAtoms);
   if (!token) return Promise.reject(new Error("This token is not part of the demo."));
@@ -413,16 +524,24 @@ function buy(target: string, amountAtoms: string): Promise<StoredSwapView> {
       },
     ),
   );
-  return begin(view, review, steps, () => {
-    const held = state.holdings.get(token.address) ?? { atoms: 0n, wallets: [] };
-    state.holdings.set(token.address, {
-      atoms: held.atoms + total,
-      wallets: [...held.wallets, ...wallets],
-    });
-  });
+  return begin(
+    view,
+    review,
+    steps,
+    () => {
+      const held = state.holdings.get(token.address) ?? { atoms: 0n, wallets: [] };
+      state.holdings.set(token.address, {
+        atoms: held.atoms + total,
+        wallets: [...held.wallets, ...wallets],
+      });
+      state.publicCapitalIn += credit;
+    },
+    state,
+  );
 }
 
 function sell(target: string): Promise<StoredSwapView> {
+  const state = stateFor(activeOwner, activeScope);
   const token = tokenOf(target);
   const held = token && state.holdings.get(token.address);
   if (!token || !held || held.atoms === 0n)
@@ -489,16 +608,23 @@ function sell(target: string): Promise<StoredSwapView> {
     ),
   );
   steps.push({ phase: "PAYOUTS", step: "payoutStatus", ms: 1_500 });
-  return begin(view, review, steps, () => {
-    state.holdings.delete(token.address);
-    state.usdcAtoms += payouts.reduce((a, b) => a + b, 0n);
-  });
+  return begin(
+    view,
+    review,
+    steps,
+    () => {
+      state.holdings.delete(token.address);
+      state.publicCapitalOut += proceeds;
+      state.usdcAtoms += payouts.reduce((a, b) => a + b, 0n);
+    },
+    state,
+  );
 }
 
 function holdingsSnapshot(): SwapHoldingsSnapshot {
   return {
     checkedAt: Date.now(),
-    block: "demo",
+    block: activeScope === "publisher" ? "demo-publisher" : "demo",
     holdings: [...state.holdings.entries()]
       .filter(([, h]) => h.atoms > 0n)
       .map(([address, h]) => ({
@@ -507,7 +633,12 @@ function holdingsSnapshot(): SwapHoldingsSnapshot {
         symbol: tokenOf(address)?.symbol ?? "TOKEN",
         decimals: 18,
         balanceAtoms: h.atoms.toString(),
-        batches: [{ id: `${address.toLowerCase()}:demo`, balanceAtoms: h.atoms.toString() }],
+        batches: [
+          {
+            id: `${address.toLowerCase()}:demo:${swapDemo.contextKey()}`,
+            balanceAtoms: h.atoms.toString(),
+          },
+        ],
       })),
   };
 }
@@ -524,6 +655,7 @@ export function demoValue(target: string, tokenAtoms: bigint): bigint {
  * Total balance is available USDC; invested assets are listed separately.
  */
 export function demoPortfolioSnapshot(walletId: string, address: string): MainnetPortfolioSnapshot {
+  address = swapDemo.fundingAddress(address);
   const now = Date.now();
   const ownedAssets = [...state.holdings.entries()]
     .filter(([, held]) => held.atoms > 0n)
@@ -551,13 +683,13 @@ export function demoPortfolioSnapshot(walletId: string, address: string): Mainne
     returnAtoms: "0",
     totalAtoms: state.usdcAtoms.toString(),
     checkedAt: now,
-    block: "demo",
+    block: activeScope === "publisher" ? "demo-publisher" : "demo",
     balanceComplete: true,
     stale: false,
     syncPending: false,
     confidentialReadState: "ready",
     ownedAssets,
-    positions: demoVaults.portfolioPositions({ walletId, address }),
+    positions: demoVaults.portfolioPositions(swapDemo.vaultOwner(walletId, address)),
     valuationComplete: true,
     ownedBalanceComplete: true,
     ownedStale: false,
@@ -574,11 +706,18 @@ const notInDemo = () => Promise.reject(new Error("Not part of the swap demo."));
 
 /** Stands in for the native swap bridge while demo mode is on. */
 export const demoSwapBridge: StoredSwapBridge = {
-  getSwapDeposit: async () => ({ fundingAddress: FUNDING_ADDRESS }),
+  getSwapDeposit: async () => ({ fundingAddress: swapDemo.fundingAddress() }),
   getSwapStatus: async () => state.status ?? { phase: "NONE" },
   getSwapHoldings: async () => holdingsSnapshot(),
   startSwap: (target, amountAtoms) => buy(target, amountAtoms),
-  sellSwapHolding: (holdingId) => sell(holdingId.split(":")[0] ?? ""),
+  sellSwapHolding: (holdingId) => {
+    const token = holdingId.split(":")[0] ?? "";
+    if (holdingId !== `${token}:demo:${swapDemo.contextKey()}`)
+      return Promise.reject(
+        new Error("This holding belongs to a different account scope. Refresh holdings."),
+      );
+    return sell(token);
+  },
   startSell: () => {
     const last = [...state.holdings.keys()].pop();
     return last ? sell(last) : notInDemo();

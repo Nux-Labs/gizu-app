@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parseSwapAmount } from "@/domain/swap";
 import { formatUsdc } from "@/domain/wallet/amounts";
 import { useFundingWallet } from "@/features/wallet/WalletProvider";
@@ -9,10 +9,7 @@ export function useDemoVaultAction(vaultId: string, kind: "deposit" | "withdrawa
   const wallet = useFundingWallet();
   const { session } = wallet;
   const deposit = kind === "deposit";
-  const owner = useMemo(
-    () => ({ walletId: session.walletId ?? "", address: session.address }),
-    [session.walletId, session.address],
-  );
+  const owner = swapDemo.vaultOwner(session.walletId ?? "", session.address);
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState<DemoVaultQuote | null>(null);
   const [phase, setPhase] = useState<"amount" | "review" | "processing" | "done">("amount");
@@ -26,7 +23,7 @@ export function useDemoVaultAction(vaultId: string, kind: "deposit" | "withdrawa
     [],
   );
   const balanceAtoms = deposit
-    ? swapDemo.usdcAtoms().toString()
+    ? swapDemo.availableCash().toString()
     : demoVaults.balance(owner, vaultId);
   const atoms = parseSwapAmount(amount.replace(",", "."));
   const fee = atoms === null ? 0n : demoVaultFeeAtoms(atoms);
@@ -43,7 +40,7 @@ export function useDemoVaultAction(vaultId: string, kind: "deposit" | "withdrawa
     phase,
     quote,
     balance: formatUsdc(balanceAtoms),
-    address: session.address,
+    address: swapDemo.fundingAddress(session.address),
     balanceLoading,
     balanceUnavailable,
     message:
@@ -101,6 +98,7 @@ export function useDemoVaultAction(vaultId: string, kind: "deposit" | "withdrawa
       if (!quote || phase !== "review" || occupied.current) return;
       occupied.current = true;
       try {
+        if (deposit) swapDemo.assertDebitAllowed(BigInt(quote.amountAtoms));
         const receipt = deposit
           ? demoVaults.confirmDeposit(owner, quote.id, swapDemo.usdcAtoms().toString())
           : demoVaults.confirm(owner, quote.id);

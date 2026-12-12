@@ -120,6 +120,22 @@ test("cancelling a demo review moves nothing", async () => {
   expect(screen.getByText("Balance 250")).toBeVisible();
 });
 
+test("switching areas clears input and ignores the other area's background result", async () => {
+  open();
+  await buy("10");
+  fireEvent.press(screen.getByRole("button", { name: "Approve for 15 minutes" }));
+  await act(() => jest.advanceTimersByTimeAsync(1_000));
+  fireEvent.press(screen.getByRole("button", { name: "Continue in background" }));
+  await act(async () => {
+    swapDemo.selectScope("publisher");
+  });
+  expect(await screen.findByText("Balance 0")).toBeVisible();
+  expect(screen.getByLabelText("Amount in USDC")).toHaveDisplayValue("");
+  await act(() => jest.advanceTimersByTimeAsync(60_000));
+  expect(screen.queryByRole("button", { name: "Last swap completed" })).toBeNull();
+  expect(screen.getByText("Balance 0")).toBeVisible();
+});
+
 test("demo wallet counts and shares follow the engine's rules", () => {
   for (let n = 0; n < 200; n++) {
     const small = demoLegs(4_000_000n);

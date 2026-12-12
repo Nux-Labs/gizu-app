@@ -13,6 +13,7 @@ import { BackAction } from "@/navigation/BackAction";
 import type { RootStackParamList } from "@/navigation/types";
 import colors from "@/theme/colors.json";
 import { useDemoVaultAction } from "./useDemoVaultAction";
+import { AccountScopeSelector } from "@/features/strategies/components/AccountScopeSelector";
 
 /** Simulated deposit: shared demo balances only, with no native signing or submission. */
 export function DemoDepositScreen({
@@ -32,6 +33,7 @@ export function DemoDepositScreen({
   return (
     <Screen>
       <BackAction fallback="Vaults" />
+      <AccountScopeSelector />
       <View className="flex-row items-center gap-3">
         {logo && (
           <Image

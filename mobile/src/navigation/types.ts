@@ -5,6 +5,7 @@ export type MainTabParamList = {
   Home: undefined;
   Vaults: undefined;
   Exchange: undefined;
+  StrategyHub: undefined;
   Settings: undefined;
 };
 export type RootStackParamList = {
@@ -18,6 +19,9 @@ export type RootStackParamList = {
   EarnInvestment: { intentId: string };
   VaultWithdraw: { opportunityId: string };
   Notifications: undefined;
+  Strategies: undefined;
+  StrategyDetail: { id: number };
+  StrategyCopy: { id: number; copyId?: string };
   AccountPage: { page: AccountPage };
   Transaction: { kind?: OperationKind; vaultId?: string; resume?: boolean };
 };

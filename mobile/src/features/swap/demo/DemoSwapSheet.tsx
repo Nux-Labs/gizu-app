@@ -13,6 +13,7 @@ import type { StoredSwapView } from "@/domain/wallet/storedSigner";
 import colors from "@/theme/colors.json";
 import { formatTokenAtoms } from "../confidentialSwap";
 import { swapDemo, swapDemoEnabled, type DemoReview } from "./swapDemo";
+import { useOptionalMainnetWallet } from "@/features/wallet/MainnetWalletProvider";
 
 /** What the engine is doing at a step, in the words the native screen uses. */
 export function demoStepText(step: string, symbol: string): string {
@@ -166,11 +167,13 @@ function Done({ view }: { view: StoredSwapView }) {
 
 /** Demo mode's stand-in for the native review and progress screens. */
 export function DemoSwapSheet() {
+  const wallet = useOptionalMainnetWallet();
+  const expectedOwner = wallet?.session.walletId ?? wallet?.session.address;
   const insets = useSafeAreaInsets();
   useSyncExternalStore(swapDemo.subscribe, swapDemo.version);
   const sheet = swapDemo.sheet();
   const status = swapDemo.status();
-  if (!swapDemoEnabled()) return null;
+  if (!swapDemoEnabled() || (expectedOwner && swapDemo.owner() !== expectedOwner)) return null;
   return (
     <Modal
       visible={sheet !== null}

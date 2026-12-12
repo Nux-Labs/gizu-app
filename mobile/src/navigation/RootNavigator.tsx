@@ -16,6 +16,10 @@ import { VaultWithdrawScreen } from "@/features/earn/VaultWithdrawScreen";
 import type { RootStackParamList } from "./types";
 import { Platform } from "react-native";
 import { durations } from "@/theme/motion";
+import { demoModeEnabled } from "@/config/demo";
+import { StrategiesScreen } from "@/features/strategies/StrategiesScreen";
+import { StrategyProfileScreen } from "@/features/strategies/StrategyProfileScreen";
+import { StrategyCopyScreen } from "@/features/strategies/StrategyCopyScreen";
 
 // Modals rise as a sheet on both platforms; iOS keeps its native card sheet.
 const modal = {
@@ -42,6 +46,18 @@ export function RootNavigator() {
       {session ? (
         <Stack.Group navigationKey={session.kind + ":" + session.accountId}>
           <Stack.Screen name="AccountPage" component={AccountPageScreen} />
+          <Stack.Screen
+            name="Strategies"
+            component={demoModeEnabled() ? StrategiesScreen : UnavailableScreen}
+          />
+          <Stack.Screen
+            name="StrategyDetail"
+            component={demoModeEnabled() ? StrategyProfileScreen : UnavailableScreen}
+          />
+          <Stack.Screen
+            name="StrategyCopy"
+            component={demoModeEnabled() ? StrategyCopyScreen : UnavailableScreen}
+          />
           <Stack.Screen
             name="Earn"
             component={native && session.chainId === 143 ? EarnScreen : UnavailableScreen}

@@ -7,7 +7,7 @@ import { OpportunityDetailScreen } from "@/features/opportunities/OpportunityDet
 import { MainnetWalletProvider } from "@/features/wallet/MainnetWalletProvider";
 import type { RootStackParamList } from "@/navigation/types";
 import { getStoredEarnDepositSigner } from "@/services/wallet/nativeBridge";
-import { swapDemo } from "@/features/swap/demo/swapDemo";
+import { swapDemo, demoSwapBridge, demoTokens } from "@/features/swap/demo/swapDemo";
 import { demoVaults } from "@/services/demo/vaults";
 import { demoVaultMetadata } from "@/services/demo/opportunities";
 import { OpportunityServiceContext } from "@/features/opportunities/useOpportunities";
@@ -75,6 +75,18 @@ function setup(opportunityId?: string) {
     </MainnetWalletProvider>,
   );
 }
+
+test("an open swap reserves its scope cash before an Earn deposit can review", async () => {
+  const pending = demoSwapBridge.startSwap(demoTokens[0]!.address, "200000000", "");
+  setup();
+  fireEvent.changeText(await screen.findByLabelText("USDC deposit amount"), "100");
+  expect(screen.getByRole("button", { name: "Review deposit" })).toBeDisabled();
+  await act(async () => {
+    swapDemo.cancelReview();
+    await pending;
+  });
+  expect(screen.getByRole("button", { name: "Review deposit" })).toBeEnabled();
+});
 
 test("demo deposit requires a valid affordable amount and reviews without native calls", async () => {
   const network = jest

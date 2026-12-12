@@ -9,7 +9,7 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
-import { House, PieChart, ArrowLeftRight, Settings } from "lucide-react-native";
+import { House, PieChart, ArrowLeftRight, Settings, Users } from "lucide-react-native";
 import {
   BottomTabBarHeightCallbackContext,
   type BottomTabBarProps,
@@ -19,8 +19,20 @@ import colors from "@/theme/colors.json";
 import { springs } from "@/theme/motion";
 import { haptic } from "@/theme/haptics";
 
-const icons = { Home: House, Vaults: PieChart, Exchange: ArrowLeftRight, Settings };
-const titles = { Home: "Home", Vaults: "Vaults", Exchange: "Swap", Settings: "Settings" };
+const icons = {
+  Home: House,
+  Vaults: PieChart,
+  Exchange: ArrowLeftRight,
+  Settings,
+  StrategyHub: Users,
+};
+const titles = {
+  Home: "Home",
+  Vaults: "Vaults",
+  Exchange: "Swap",
+  Settings: "Settings",
+  StrategyHub: "Strategies",
+};
 /** Frontend BottomNav enters from `y: 60` with a fade. */
 const ENTRANCE_OFFSET = 60;
 
@@ -73,7 +85,7 @@ export function FloatingTabs({ state, descriptors, navigation, insets }: BottomT
       }}
     >
       <Animated.View
-        className="self-center rounded-[28px] border border-glassBorder bg-rail p-1.5"
+        className="w-full max-w-[360px] self-center rounded-[28px] border border-glassBorder bg-rail p-1.5"
         style={entranceStyle}
       >
         {/* Keep measured tabs and the absolute pill in the same border-free coordinates. */}
@@ -139,7 +151,7 @@ export function FloatingTabs({ state, descriptors, navigation, insets }: BottomT
                   }
                 }}
                 onLongPress={() => navigation.emit({ type: "tabLongPress", target: route.key })}
-                className="h-14 w-[68px] items-center justify-center gap-1 rounded-[22px]"
+                className="h-14 min-w-0 flex-1 items-center justify-center gap-1 rounded-[22px]"
               >
                 <View
                   pointerEvents="none"

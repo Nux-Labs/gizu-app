@@ -384,6 +384,57 @@ There is no separate swap-management list.
 Release builds require an explicit HTTPS URL. The public configuration contains no
 Merkl API key; that stays on the backend.
 
+### Strategy publishing and copying demo
+
+`EXPO_PUBLIC_SWAP_DEMO=1` also adds **Strategies**. Feed, Discover, Following,
+generated avatars, underline tabs, filter sheets and profiles adapt the existing
+Sealed Strategies mobile presentation. Public profiles and follower notifications
+show P&L only, with 1d/3d/7d/30d windows, coverage and report freshness. Following
+is free. Proof status remains pending. Per the requested presentation, these
+screens omit demo labels, matching the existing Swap/Earn demo.
+
+Open **Your strategy**, choose a name and accept the monitoring disclosure. The
+Publisher area starts empty, with no fabricated history. Fund it explicitly from
+Personal, then use existing Swap/Earn screens. The Personal/Publisher selector
+appears on Home, Swap and vault actions. Cash, receiving details, token holdings,
+vault positions, histories and pending operations stay separate. Publisher funding
+uses an internal transfer, never an externally fundable fixture address. Scoped
+mock investment observations generate hourly reports; private cash is excluded,
+capital movements are adjusted and historical windows need sufficient coverage.
+The report calculation is illustrative local arithmetic, not the unfinished
+production proof/observer or a finalized production return formula.
+
+Base-copyable profiles offer budget/slippage and explicit limited-trading/fee
+consent, followed by a review. Approval alone creates and funds a local copy
+account. Each fixture has a private versioned allocation; a stale allocation
+review must be accepted again. The first strategy starts at 60% WETH / 40% USDC;
+the second starts at 30% / 70%. Complete asset/chain eligibility is checked before
+copying. The 0.15-USDC recommended gas allowance is three estimated 0.03-USDC
+executions plus 0.06 headroom. Unused allowance is not booked as an execution cost.
+
+A confirmed adjustment is staged at eight seconds, then another at sixteen.
+The second has 1.2% price movement, so it fails at the default 0.5% slippage.
+Failures show the intended change and reason. Retry reconciles the previous
+attempt before obtaining a 0.25% quote; manual recovery can explicitly accept a
+new slippage limit. Existing copiers follow confirmed changes and new copiers
+adopt the latest allocation. Failed trades incur no Gizu application fee.
+
+Fee breakdown explains the 10% weekly share of newly eligible cumulative net
+realized profit, loss carry-forward, open-loss protection, and the 0.05% successful
+copied-trade fee. A local weekly timer settles eligible realized fees without
+charging the same profit twice. Stop cancels future copying and settles eligible
+fees while keeping positions open. Retained tokens can be manually sold and cash
+explicitly returned to Personal; later manual sales incur no creator fee.
+
+All strategies, reports, copying, permissions and fee settlement here use local
+in-memory simulation. Timers continue across navigation and can process elapsed
+time when JS resumes; they do not establish OS background execution, production
+offline workers, real smart accounts, native Publisher derivation, verified ZK P&L,
+or actual fee collection/payout. No backend or native proof/execution prototypes
+are connected. Restarting JavaScript resets presentation state. Multi-chain
+fixtures and newly enabled publishers with unsupported investments can be followed
+but cannot be copied.
+
 ### iOS stored-wallet development
 
 Install Rust 1.94.1 targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`, then run

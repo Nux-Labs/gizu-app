@@ -20,8 +20,14 @@ import { groupDigits } from "@/domain/wallet/amounts";
 import colors from "@/theme/colors.json";
 import { useNativeSwap } from "./useNativeSwap";
 import { swapDemo, swapDemoEnabled } from "./demo/swapDemo";
+import { AccountScopeSelector } from "@/features/strategies/components/AccountScopeSelector";
 
 export function NativeSwapScreen() {
+  useSyncExternalStore(swapDemo.subscribe, swapDemo.version);
+  return <ScopedSwapScreen key={swapDemoEnabled() ? swapDemo.contextKey() : "live"} />;
+}
+
+function ScopedSwapScreen() {
   const swap = useNativeSwap();
   const [mode, setMode] = useState<"buy" | "sell">("buy");
   const [showLast, setShowLast] = useState(false);
@@ -63,6 +69,7 @@ export function NativeSwapScreen() {
         if (!swap.busy) void swap.refresh();
       }}
     >
+      <AccountScopeSelector />
       <View className="flex-row items-start justify-between gap-3 pb-1">
         <Typography variant="pageTitle" className="flex-1 !text-[26px]">
           Swap

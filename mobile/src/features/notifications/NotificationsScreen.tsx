@@ -9,11 +9,17 @@ import { sectionDelay } from "@/theme/motion";
 import { useNotifications } from "./NotificationProvider";
 import { MarkAllButton } from "./components/MarkAllButton";
 import { NotificationCard } from "./components/NotificationCard";
+import { demoModeEnabled } from "@/config/demo";
+import { StrategyNotificationsScreen } from "@/features/strategies/StrategyNotificationsScreen";
 
 /** Frontend Notifications list stagger: 0.04·i seconds per card. */
 const cardStep = 40;
 
 export function NotificationsScreen() {
+  return demoModeEnabled() ? <StrategyNotificationsScreen /> : <WalletNotificationsScreen />;
+}
+
+function WalletNotificationsScreen() {
   const { items, loading, busy, error, reload, mark, unread } = useNotifications();
   const [opened, setOpened] = useState<string | null>(null);
   const locked = loading || busy;

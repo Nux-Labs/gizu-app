@@ -3,7 +3,7 @@ import { useCallback, useState } from "react";
 import { Pressable, View } from "react-native";
 import { Bell, ChevronDown, ChevronUp } from "lucide-react-native";
 import colors from "@/theme/colors.json";
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type {
   NativeStackScreenProps,
   NativeStackNavigationProp,
@@ -29,6 +29,9 @@ import { holdingAmount } from "@/features/swap/SwapHoldingsSection";
 import { useMainnetWallet } from "./MainnetWalletProvider";
 import { BalanceCard } from "./BalanceCard";
 import { PortfolioHoldingsSection } from "./PortfolioHoldingsSection";
+import { AccountScopeSelector } from "@/features/strategies/components/AccountScopeSelector";
+import { demoModeEnabled } from "@/config/demo";
+import { swapDemo } from "@/features/swap/demo/swapDemo";
 
 function usePortfolio() {
   const wallet = useMainnetWallet();
@@ -176,8 +179,14 @@ export function MainnetPortfolioScreen({
   const root = navigation.getParent<NativeStackNavigationProp<RootStackParamList>>();
   const actions = (
     <PortfolioActions
-      onDeposit={() => root.navigate("Transaction", { kind: "deposit" })}
-      onWithdraw={() => root.navigate("Transaction", { kind: "withdraw" })}
+      onDeposit={() => {
+        if (demoModeEnabled() && swapDemo.scope() === "publisher") root.navigate("Strategies");
+        else root.navigate("Transaction", { kind: "deposit" });
+      }}
+      onWithdraw={() => {
+        if (demoModeEnabled() && swapDemo.scope() === "publisher") root.navigate("Strategies");
+        else root.navigate("Transaction", { kind: "withdraw" });
+      }}
       onActivity={() => root.navigate("Activity")}
     />
   );
@@ -200,6 +209,7 @@ export function MainnetPortfolioScreen({
         }
       />
       <BalanceStatus showRefresh={false} />
+      <AccountScopeSelector />
       {wallet.snapshot && ready ? (
         <BalanceCard snapshot={wallet.snapshot} actions={actions} />
       ) : wallet.loading ? (
@@ -209,6 +219,7 @@ export function MainnetPortfolioScreen({
       )}
       {/* Home Earn shortcut is temporarily hidden; the Earn flow remains available. */}
       <PortfolioHoldingsSection
+        key={demoModeEnabled() ? swapDemo.contextKey() : "live"}
         onReviewSale={() => navigation.navigate("Exchange")}
         onWithdraw={(opportunityId) => root.navigate("VaultWithdraw", { opportunityId })}
         emptyContent={
@@ -226,6 +237,18 @@ export function MainnetTransaction({
   route,
 }: NativeStackScreenProps<RootStackParamList, "Transaction">) {
   const wallet = usePortfolio();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  if (demoModeEnabled() && swapDemo.scope() === "publisher")
+    return (
+      <Screen>
+        <BackAction fallback="Home" />
+        <Typography variant="pageTitle">Fund Publisher area</Typography>
+        <Typography variant="caption">
+          Move USDC explicitly between Personal and your separate Publisher cash.
+        </Typography>
+        <Button label="Open Publisher funding" onPress={() => navigation.navigate("Strategies")} />
+      </Screen>
+    );
   const deposit = route.params.kind === "deposit";
   return (
     <Screen>

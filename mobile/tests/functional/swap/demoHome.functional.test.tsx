@@ -85,7 +85,8 @@ test("Home's total balance and positions follow the demo buys and sells", async 
   expect(value).toBeLessThan(30);
   expect(screen.getByText("history buy:AMZN")).toBeVisible();
 
-  await complete(demoSwapBridge.sellSwapHolding(`${AMZN.toLowerCase()}:demo`, ""));
+  const held = await demoSwapBridge.getSwapHoldings("");
+  await complete(demoSwapBridge.sellSwapHolding(held.holdings[0]!.batches[0]!.id, ""));
   expect(screen.queryByText(/^AMZN /)).toBeNull();
   expect(screen.getByText("history sell:AMZN,buy:AMZN")).toBeVisible();
   const total = Number(swapDemo.usdcAtoms()) / 1e6;
@@ -111,7 +112,8 @@ test("the sample portfolio is valid and seeded stocks are sellable through the d
   );
   const holdings = await demoSwapBridge.getSwapHoldings("");
   expect(holdings.holdings.map((holding) => holding.symbol)).toEqual(["AMZN", "AAPL", "NVDA"]);
-  await complete(demoSwapBridge.sellSwapHolding(`${AMZN.toLowerCase()}:demo`, ""));
+  const held = await demoSwapBridge.getSwapHoldings("");
+  await complete(demoSwapBridge.sellSwapHolding(held.holdings[0]!.batches[0]!.id, ""));
   const after = demoPortfolioSnapshot(session.walletId!, session.address);
   expect(after.ownedAssets?.map((asset) => asset.symbol)).toEqual(["AAPL", "NVDA"]);
   expect(BigInt(after.totalAtoms)).toBeGreaterThan(250000000n);

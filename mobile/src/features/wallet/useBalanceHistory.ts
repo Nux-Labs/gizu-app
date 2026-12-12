@@ -8,7 +8,9 @@ import { swapDemoEnabled } from "@/features/swap/demo/swapDemo";
 export function useBalanceHistory(snapshot: MainnetPortfolioSnapshot | null) {
   // Demo balances keep their own history, so a demo never shows up in the real chart.
   const walletId =
-    snapshot?.walletId && swapDemoEnabled() ? `${snapshot.walletId}:swap-demo` : snapshot?.walletId;
+    snapshot?.walletId && swapDemoEnabled()
+      ? `${snapshot.walletId}:swap-demo:${snapshot.block}`
+      : snapshot?.walletId;
   const [state, setState] = useState<{ walletId?: string; history: BalancePoint[] }>({
     history: [],
   });

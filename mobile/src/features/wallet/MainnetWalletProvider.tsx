@@ -4,8 +4,10 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type PropsWithChildren,
 } from "react";
 import type { MainnetWalletSession } from "@/services/access";
@@ -93,6 +95,7 @@ export function validateMainnetPortfolio(
 
 export type MainnetPortfolioService = { getMainnetPortfolio(): Promise<MainnetPortfolioSnapshot> };
 function useMainnetState(session: MainnetWalletSession, service?: MainnetPortfolioService) {
+  useSyncExternalStore(swapDemo.subscribe, swapDemo.version);
   const [snapshot, setSnapshot] = useState<MainnetPortfolioSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -117,6 +120,7 @@ function useMainnetState(session: MainnetWalletSession, service?: MainnetPortfol
     setLoading(true);
     setError("");
     try {
+      if (swapDemoEnabled()) swapDemo.bindWallet(session.walletId ?? session.address);
       // Demo mode: Home shows the simulated swaps' balance and holdings, never the real wallet.
       const signer = swapDemoEnabled()
         ? {
@@ -126,7 +130,10 @@ function useMainnetState(session: MainnetWalletSession, service?: MainnetPortfol
         : (service ?? getStoredSwapSigner());
       if (!signer) throw new Error("Native mainnet portfolio is unavailable in this build.");
       const result = validateMainnetPortfolio(await signer.getMainnetPortfolio(), session.walletId);
-      if (result.fundingAddress.toLowerCase() !== session.address.toLowerCase())
+      const expectedAddress = swapDemoEnabled()
+        ? swapDemo.fundingAddress(session.address)
+        : session.address;
+      if (result.fundingAddress.toLowerCase() !== expectedAddress.toLowerCase())
         throw new Error("Funding account mismatch");
       if (current()) setSnapshot(result);
     } catch (cause) {
@@ -166,7 +173,9 @@ function useMainnetState(session: MainnetWalletSession, service?: MainnetPortfol
       demo?.();
     };
   }, [refresh]);
-  return { session, snapshot, loading, error, refresh };
+  const expectedBlock = swapDemo.scope() === "publisher" ? "demo-publisher" : "demo";
+  const scopedSnapshot = swapDemoEnabled() && snapshot?.block !== expectedBlock ? null : snapshot;
+  return { session, snapshot: scopedSnapshot, loading, error, refresh };
 }
 const Context = createContext<ReturnType<typeof useMainnetState> | null>(null);
 export function MainnetWalletProvider({
@@ -191,6 +200,9 @@ function SessionPortfolioProvider({
   children,
   service,
 }: PropsWithChildren<{ session: MainnetWalletSession; service?: MainnetPortfolioService }>) {
+  useLayoutEffect(() => {
+    if (swapDemoEnabled()) swapDemo.bindWallet(session.walletId ?? session.address);
+  }, [session.walletId, session.address]);
   const value = useMainnetState(session, service);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

@@ -13,8 +13,17 @@ export function createLinking(signedIn: boolean): LinkingOptions<RootStackParamL
         Earn: "earn",
         EarnInvestment: "earn/investment/:intentId",
         Notifications: "notifications",
+        Strategies: "strategies/publish",
+        StrategyDetail: "strategy/:id",
+        StrategyCopy: "strategy/:id/copy",
         Main: {
-          screens: { Home: "home", Vaults: "vaults", Exchange: "exchange", Settings: "settings" },
+          screens: {
+            Home: "home",
+            Vaults: "vaults",
+            Exchange: "exchange",
+            Settings: "settings",
+            StrategyHub: "strategies",
+          },
         },
       },
     },

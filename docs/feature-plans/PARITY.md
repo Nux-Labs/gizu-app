@@ -336,3 +336,20 @@ the new journey capability. The new APK requires the two read-only backend previ
 routes described in [Confidential Earn](../internal/CONFIDENTIAL_EARN.md#guided-robinhood-deposit-october-11).
 Render currently lacks those routes; old deployments block before funding. Mocked
 functional/native tests do not establish funded provider or device acceptance.
+
+## demo-work strategies — 12 December 2026
+
+The explicit mobile demo flag adds mocked publishing and copying journeys using the
+existing Sealed Strategies visual language. Public discovery and notifications are
+P&L-only; following is free. Publisher cash/investments are separate from Personal,
+with monitored-scope consent and explicit internal funding. Copying is opt-in and
+Base-only, adopts current percentages, follows confirmed adjustments, respects
+budget/slippage and offers safe retry/manual recovery. The creator share is 10% of
+newly eligible cumulative net realized profit with open-loss protection; Gizu's
+successful copied-trade fee is 0.05%. Stopping leaves positions open.
+
+As explicitly requested, the presentation omits demo labels. Proof status remains
+pending; no simulated account-authentication or performance fixture is labelled
+verified. Native Publisher derivation, observer completeness, independent proofs,
+production offline execution and fee collection are not integrated. See the
+[mobile demo guide](../../mobile/README.md#strategy-publishing-and-copying-demo).

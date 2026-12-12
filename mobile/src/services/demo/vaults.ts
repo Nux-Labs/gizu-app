@@ -31,7 +31,10 @@ export function demoVaultFeeAtoms(amount: bigint): bigint {
 
 /** Demo-only USDC valuations: each catalog vault starts with a mock 250 USDC position. */
 export function createDemoVaultService(now = () => Date.now()) {
-  const startingPosition: Position = { balance: 250_000_000n, revision: 0 };
+  const startingPosition = (ownerKey: string): Position => ({
+    balance: (JSON.parse(ownerKey) as string[])[0]!.endsWith(":publisher") ? 0n : 250_000_000n,
+    revision: 0,
+  });
   const positions = new Map<string, Position>();
   const quotes = new Map<string, SavedQuote>();
   const completed = new Map<string, DemoVaultQuote>();
@@ -55,7 +58,9 @@ export function createDemoVaultService(now = () => Date.now()) {
   }
   return {
     balance(owner: EarnOwner, vaultId: string): string {
-      return (positions.get(key(owner, vaultId)) ?? startingPosition).balance.toString();
+      return (
+        positions.get(key(owner, vaultId)) ?? startingPosition(key(owner, vaultId))
+      ).balance.toString();
     },
     /** Home and Withdraw read the same mock investment values for this wallet. */
     portfolioPositions(owner: EarnOwner): OwnedPortfolioPosition[] {
@@ -66,7 +71,7 @@ export function createDemoVaultService(now = () => Date.now()) {
           ids.add(vaultId);
       }
       return [...ids].flatMap((id) => {
-        const balance = (positions.get(key(owner, id)) ?? startingPosition).balance;
+        const balance = (positions.get(key(owner, id)) ?? startingPosition(key(owner, id))).balance;
         if (balance === 0n) return [];
         const vault = demoVaultMetadata(id)!;
         const asset = vault.asset!;
@@ -97,7 +102,7 @@ export function createDemoVaultService(now = () => Date.now()) {
     },
     review(owner: EarnOwner, vaultId: string, amountAtoms: string): DemoVaultQuote {
       const ownerKey = key(owner, vaultId);
-      const position = positions.get(ownerKey) ?? startingPosition;
+      const position = positions.get(ownerKey) ?? startingPosition(ownerKey);
       if (!/^[1-9]\d{0,77}$/.test(amountAtoms)) throw new Error("Enter a valid withdrawal amount.");
       const amount = BigInt(amountAtoms);
       if (amount > position.balance) throw new Error("This amount exceeds your vault balance.");
@@ -125,7 +130,7 @@ export function createDemoVaultService(now = () => Date.now()) {
       if (receipt) return publicQuote(receipt);
       if (now() >= quote.expiresAt)
         throw new Error("The estimate expired. Review your withdrawal again.");
-      const position = positions.get(quote.ownerKey) ?? startingPosition;
+      const position = positions.get(quote.ownerKey) ?? startingPosition(quote.ownerKey);
       if (position.revision !== quote.revision || position.balance < BigInt(quote.amountAtoms))
         throw new Error("Your vault balance changed. Review your withdrawal again.");
       positions.set(quote.ownerKey, {
@@ -153,7 +158,7 @@ export function createDemoVaultService(now = () => Date.now()) {
         id: `demo-vault-deposit-${now()}-${++sequence}`,
         kind: "deposit",
         ownerKey,
-        revision: (positions.get(ownerKey) ?? startingPosition).revision,
+        revision: (positions.get(ownerKey) ?? startingPosition(ownerKey)).revision,
         vaultId,
         amountAtoms,
         feeAtoms: fee.toString(),
@@ -173,7 +178,7 @@ export function createDemoVaultService(now = () => Date.now()) {
         throw new Error("The estimate expired. Review your deposit again.");
       if (BigInt(cashAtoms) < BigInt(quote.amountAtoms))
         throw new Error("Available USDC changed. Review your deposit again.");
-      const position = positions.get(quote.ownerKey) ?? startingPosition;
+      const position = positions.get(quote.ownerKey) ?? startingPosition(quote.ownerKey);
       if (position.revision !== quote.revision)
         throw new Error("Your vault balance changed. Review your deposit again.");
       positions.set(quote.ownerKey, {
