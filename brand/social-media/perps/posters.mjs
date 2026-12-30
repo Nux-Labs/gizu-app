@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createStyler, frame, RAMP } from '../../../landing/src/chameleon/field.ts'
 import { synth, wav as toWav } from './sound.mjs'
+import weekly from '../weekly/scenes.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '../../..')
@@ -547,103 +548,10 @@ const SCENES = {
       o.globalAlpha=clamp((t-4.7)/0.4)*out;o.fillStyle='#7ce8f2';o.fillText('encrypted',X0,Y0+222)
       o.restore()}`,
   },
-  // ---- 7-day X plan (Dec 31 to Jan 6). Static post visuals, written to ../weekly: render with --still. ----
-  // Dec 31: one reused address on the left fans out into five fresh wallets.
-  '15-bunker-on': {
-    dir: 'weekly',
-    still: 5,
-    html: `${glows([[1150, 560, 760, CYAN, '18'], [1300, 760, 600, VIOLET, '22'], [340, 560, 460, VIOLET, '0c']])}
-      <canvas id="c"></canvas><div class="fade"></div>${headline('Bunker mode: on.', { size: 76 })}${mark}`,
-    script: `const LX=330,LY=560,RX=1130,YS=[340,450,560,670,780],HEX=['0x7a3f…c19e','0x2d90…4b07','0xe51c…8a3d','0x09bb…f6e2','0x4c78…13a9']
-      window.draw=(t)=>{begin(t)
-      ascii(g=>wallet(g,LX,LY,96),()=>[[110,124,150],[110,124,150],0,0.9])
-      ascii(g=>YS.forEach(y=>link(g,[[LX+110,LY],[LX+380,LY],[RX-260,y],[RX-58,y]],9,t)),(c)=>[C,V,c/(W/CW),0.55])
-      ascii(g=>YS.forEach(y=>wallet(g,RX,y,46)),(c,r)=>[C,V,r/(H/CH),1])
-      label('one address',LX,LY+140);label('reused for years',LX,LY+164,'#6c7789')
-      YS.forEach((y,i)=>label(HEX[i],RX+78,y+5,'#7ce8f2',0.8,15,'left'))
-      label('fresh wallets · never reused',RX+40,850,'#b9a6ff')}`,
-  },
-  // Jan 1: a public wallet history; rows get sealed one by one.
-  '16-resolution': {
-    dir: 'weekly',
-    still: 3.4,
-    html: `${glows([[1000, 600, 800, CYAN, '16'], [1250, 760, 600, VIOLET, '20']])}
-      <canvas id="c"></canvas><div class="fade"></div>${headline('2027 resolution:<br>stop publishing your portfolio.', { size: 60, width: 1100 })}${mark}`,
-    script: `const X0=980,Y0=590,ROW=[[300,120],[220,160],[340,90],[260,140],[190,110]]
-      window.draw=(t)=>{begin(t)
-      const sealed=i=>outCubic((t-1-i*0.9)/0.35)
-      ascii(g=>{g.save();g.translate(X0,Y0);g.strokeStyle='#fff';g.lineWidth=10;g.beginPath();g.roundRect(-360,-230,720,460,40);g.stroke();g.fillStyle='rgba(255,255,255,0.5)'
-        ROW.forEach(([a,b],i)=>{const y=-170+i*80;g.beginPath();g.arc(-290,y+20,18,0,TAU);g.fill();g.beginPath();g.roundRect(-250,y+6,a,28,14);g.fill();g.beginPath();g.roundRect(300-b,y+6,b,28,14);g.fill()})
-        g.restore()},()=>[[130,144,170],[130,144,170],0,0.85])
-      ascii(g=>{g.fillStyle='#fff';ROW.forEach((_,i)=>{const k=sealed(i);if(k>0){g.beginPath();g.roundRect(X0-320,Y0-178+i*80,640*k,52,10);g.fill()}})},(c)=>[C,V,clamp((c*CW-X0+330)/660),1,true])
-      label('your public wallet history',X0,Y0+272)}`,
-  },
-  // Jan 2: four-step stock buy: USDC, private balance, fresh wallets, each buys its share.
-  '17-stock-flow': {
-    dir: 'weekly',
-    still: 5,
-    html: `${glows([[900, 580, 860, CYAN, '16'], [1250, 720, 600, VIOLET, '20']])}
-      <canvas id="c"></canvas><div class="fade"></div>${headline('Wall Street is closed.<br>Onchain stocks are not.', { size: 60, width: 1100 })}${mark}`,
-    script: `const Y0=560,X1=230,X2=590,X3=960,X4=1300,WS=[430,560,690]
-      const mini=(i)=>Array.from({length:7},(_,j)=>[X4-90+j*30,WS[i]+24-j*6-Math.sin(j*1.4+i)*12])
-      window.draw=(t)=>{begin(t)
-      ascii(g=>{link(g,[[X1+110,Y0],[X2-130,Y0]],9,t);WS.forEach(y=>link(g,[[X2+130,Y0],[X3-60,y]],9,t));WS.forEach(y=>link(g,[[X3+56,y],[X4-120,y]],9,t))},(c)=>[C,V,c/(W/CW),0.5])
-      ascii(g=>{g.strokeStyle='#fff';g.lineWidth=16;g.beginPath();g.arc(X1,Y0,90,0,TAU);g.stroke();g.fillStyle='#fff';g.font='700 130px HN';g.textAlign='center';g.textBaseline='middle';g.fillText('$',X1,Y0+6)
-        padlock(g,X2,Y0,0.72,0);WS.forEach(y=>wallet(g,X3,y,46))},(c,r)=>[C,V,c/(W/CW),1])
-      ascii(g=>WS.forEach((_,i)=>area(g,mini(i),WS[i]+44)),(c)=>[C,V,0.6+c/(W/CW)*0.4,1])
-      ;[[X1,'1  add USDC'],[X2,'2  private balance'],[X3,'3  fresh wallets'],[X4,'4  each buys its share']].forEach(([x,s],i)=>label(s,x,810,i<2?'#7ce8f2':'#b9a6ff'))}`,
-  },
-  // Jan 3: one number.
-  '18-exposed-keys': { ...reveal({ lines: [['35.4%', 430], ['exposed keys.', 615]], fs: 210, sub: 'share of BTC supply behind exposed public keys · glassnode, november 2026' }), dir: 'weekly' },
-  // Jan 4: three stack layers converge into one passkey approval on a phone.
-  '19-stack': {
-    dir: 'weekly',
-    still: 5,
-    html: `${glows([[1150, 560, 760, CYAN, '18'], [1300, 760, 600, VIOLET, '22'], [400, 560, 520, VIOLET, '0c']])}
-      <canvas id="c"></canvas><div class="fade"></div>${headline('Complex underneath.<br>One approval on top.', { size: 60, width: 1000 })}${mark}`,
-    script: `const TX=380,YS=[400,560,720],PX=1180,PY=575,TILES=[['Aurora','confidential balance'],['1inch Fusion','stock trades'],['Monad','USDC funding']]
-      window.draw=(t)=>{begin(t)
-      ascii(g=>YS.forEach(y=>link(g,[[TX+200,y],[TX+380,y],[PX-330,PY],[PX-175,PY]],9,t)),(c)=>[C,V,c/(W/CW),0.5])
-      ascii(g=>{g.strokeStyle='#fff';g.lineWidth=10;YS.forEach(y=>{g.beginPath();g.roundRect(TX-200,y-55,400,110,30);g.stroke()})},(c,r)=>[C,V,r/(H/CH),0.85])
-      ascii(g=>{g.strokeStyle='#fff';g.lineWidth=14;g.beginPath();g.roundRect(PX-150,PY-290,300,580,52);g.stroke()
-        g.lineWidth=10;g.lineCap='round';for(let i=1;i<=4;i++){g.beginPath();g.arc(PX,PY-40,i*22,Math.PI*(1.1+i*0.03),Math.PI*(1.9-i*0.03));g.stroke();g.beginPath();g.arc(PX,PY-40,i*22,Math.PI*(0.15),Math.PI*(0.85));g.stroke()}
-        g.fillStyle='#fff';g.beginPath();g.roundRect(PX-110,PY+170,220,64,32);g.fill()},(c,r)=>[C,V,(c*CW-PX+150)/300,1])
-      YS.forEach((y,i)=>{label(TILES[i][0],TX,y-6,'#f1f4f8',1,20);label(TILES[i][1],TX,y+22,'#9aa6b8')})
-      o.save();o.fillStyle='#04060a';o.fillRect(PX-90,PY+186,180,32);o.restore();label('Approve',PX,PY+208,'#7ce8f2',1,20)
-      label('passkey',PX,PY+112,'#b9a6ff')}`,
-  },
-  // Jan 5: private USDC funds three vaults, each held in a fresh wallet.
-  '20-earn': {
-    dir: 'weekly',
-    still: 5,
-    html: `${glows([[1000, 580, 820, CYAN, '16'], [1250, 740, 600, VIOLET, '22']])}
-      <canvas id="c"></canvas><div class="fade"></div>${headline('Yield, without<br>the broadcast.', { size: 68 })}${mark}`,
-    script: `const LX=330,Y0=570,VX=880,NX=1330,YS=[410,570,730],V3=['Morpho','Curvance','Aave']
-      window.draw=(t)=>{begin(t)
-      ascii(g=>{YS.forEach(y=>link(g,[[LX+120,Y0],[LX+260,Y0],[VX-260,y],[VX-180,y]],9,t));YS.forEach(y=>link(g,[[VX+180,y],[NX-60,y]],9,t))},(c)=>[C,V,c/(W/CW),0.5])
-      ascii(g=>padlock(g,LX,Y0,0.85,0),(c,r)=>[C,V,r/(H/CH),1])
-      ascii(g=>{g.strokeStyle='#fff';g.lineWidth=10;YS.forEach(y=>{g.beginPath();g.roundRect(VX-180,y-55,360,110,30);g.stroke()})},(c,r)=>[C,V,r/(H/CH),0.85])
-      ascii(g=>YS.forEach(y=>wallet(g,NX,y,46)),(c,r)=>[C,V,r/(H/CH),1])
-      YS.forEach((y,i)=>label(V3[i],VX,y+7,'#f1f4f8',1,20))
-      label('private USDC',LX,Y0+150,'#7ce8f2');label('fresh wallets',NX,820,'#b9a6ff')
-      label('returns change and are not guaranteed',W/2,872,'#6c7789',1,13)}`,
-  },
-  // Jan 6: two columns, what stays private and what stays public.
-  '21-private-public': {
-    dir: 'weekly',
-    still: 5,
-    html: `${glows([[540, 560, 620, CYAN, '18'], [1080, 600, 620, VIOLET, '0e']])}
-      <canvas id="c"></canvas><div class="fade"></div>${headline('What we hide.<br>What we don&rsquo;t.', { size: 68 })}${mark}
-      ${[[520, 'Private', '#7ce8f2', ['your private USDC balance', 'the direct link from funding to holdings']], [1080, 'Public', '#9aa6b8', ['deposits to your funding address', 'what each fresh wallet holds']]].map(([x, h, c, items]) => `
-      <div style="position:absolute;left:${x - 240}px;top:575px;width:480px;text-align:center">
-        <div style="font:700 44px/1 HN;letter-spacing:-0.03em;color:${c}">${h}</div>
-        ${items.map((s) => `<div style="margin-top:22px;font:500 24px/1.3 HN;letter-spacing:-0.01em;color:#f1f4f8cc">${s}</div>`).join('')}</div>`).join('')}
-      <div style="position:absolute;left:800px;top:350px;width:1px;height:450px;background:#ffffff1c"></div>`,
-    script: `window.draw=(t)=>{begin(t)
-      ascii(g=>padlock(g,520,430,0.62,0),(c,r)=>[C,V,r/(H/CH),1])
-      ascii(g=>padlock(g,1080,430,0.62,1),()=>[[120,134,160],[120,134,160],0,0.9])}`,
-  },
 }
+
+// 7-day X plan post visuals live in ../weekly/scenes.mjs and render there (use --still).
+for (const [k, v] of Object.entries(weekly({ glows, headline, mark, reveal, CYAN, VIOLET }))) SCENES[k] = { ...v, dir: 'weekly' }
 
 const chameleonAt = (t) => frame({ width: W, height: H, cw: CW, ch: CH, anchorX: 0.64, anchorY: 0.55, scale: 250 }, 4.6 + 1.4 * Math.sin((2 * Math.PI * t) / LOOP), createStyler())
 
