@@ -547,9 +547,10 @@ const SCENES = {
       o.globalAlpha=clamp((t-4.7)/0.4)*out;o.fillStyle='#7ce8f2';o.fillText('encrypted',X0,Y0+222)
       o.restore()}`,
   },
-  // ---- 7-day X plan (Dec 31 to Jan 6). Static post visuals: render with --still. ----
+  // ---- 7-day X plan (Dec 31 to Jan 6). Static post visuals, written to ../weekly: render with --still. ----
   // Dec 31: one reused address on the left fans out into five fresh wallets.
   '15-bunker-on': {
+    dir: 'weekly',
     still: 5,
     html: `${glows([[1150, 560, 760, CYAN, '18'], [1300, 760, 600, VIOLET, '22'], [340, 560, 460, VIOLET, '0c']])}
       <canvas id="c"></canvas><div class="fade"></div>${headline('Bunker mode: on.', { size: 76 })}${mark}`,
@@ -564,6 +565,7 @@ const SCENES = {
   },
   // Jan 1: a public wallet history; rows get sealed one by one.
   '16-resolution': {
+    dir: 'weekly',
     still: 3.4,
     html: `${glows([[1000, 600, 800, CYAN, '16'], [1250, 760, 600, VIOLET, '20']])}
       <canvas id="c"></canvas><div class="fade"></div>${headline('2027 resolution:<br>stop publishing your portfolio.', { size: 60, width: 1100 })}${mark}`,
@@ -578,6 +580,7 @@ const SCENES = {
   },
   // Jan 2: four-step stock buy: USDC, private balance, fresh wallets, each buys its share.
   '17-stock-flow': {
+    dir: 'weekly',
     still: 5,
     html: `${glows([[900, 580, 860, CYAN, '16'], [1250, 720, 600, VIOLET, '20']])}
       <canvas id="c"></canvas><div class="fade"></div>${headline('Wall Street is closed.<br>Onchain stocks are not.', { size: 60, width: 1100 })}${mark}`,
@@ -591,9 +594,10 @@ const SCENES = {
       ;[[X1,'1  add USDC'],[X2,'2  private balance'],[X3,'3  fresh wallets'],[X4,'4  each buys its share']].forEach(([x,s],i)=>label(s,x,810,i<2?'#7ce8f2':'#b9a6ff'))}`,
   },
   // Jan 3: one number.
-  '18-exposed-keys': reveal({ lines: [['35.4%', 430], ['exposed keys.', 615]], fs: 210, sub: 'share of BTC supply behind exposed public keys · glassnode, november 2026' }),
+  '18-exposed-keys': { ...reveal({ lines: [['35.4%', 430], ['exposed keys.', 615]], fs: 210, sub: 'share of BTC supply behind exposed public keys · glassnode, november 2026' }), dir: 'weekly' },
   // Jan 4: three stack layers converge into one passkey approval on a phone.
   '19-stack': {
+    dir: 'weekly',
     still: 5,
     html: `${glows([[1150, 560, 760, CYAN, '18'], [1300, 760, 600, VIOLET, '22'], [400, 560, 520, VIOLET, '0c']])}
       <canvas id="c"></canvas><div class="fade"></div>${headline('Complex underneath.<br>One approval on top.', { size: 60, width: 1000 })}${mark}`,
@@ -610,6 +614,7 @@ const SCENES = {
   },
   // Jan 5: private USDC funds three vaults, each held in a fresh wallet.
   '20-earn': {
+    dir: 'weekly',
     still: 5,
     html: `${glows([[1000, 580, 820, CYAN, '16'], [1250, 740, 600, VIOLET, '22']])}
       <canvas id="c"></canvas><div class="fade"></div>${headline('Yield, without<br>the broadcast.', { size: 68 })}${mark}`,
@@ -625,6 +630,7 @@ const SCENES = {
   },
   // Jan 6: two columns, what stays private and what stays public.
   '21-private-public': {
+    dir: 'weekly',
     still: 5,
     html: `${glows([[540, 560, 620, CYAN, '18'], [1080, 600, 620, VIOLET, '0e']])}
       <canvas id="c"></canvas><div class="fade"></div>${headline('What we hide.<br>What we don&rsquo;t.', { size: 68 })}${mark}
@@ -656,22 +662,23 @@ tab.on('pageerror', (e) => console.error('page:', e.message))
 
 for (const [name, scene] of Object.entries(SCENES)) {
   if (only.length && !only.includes(name)) continue
-  const src = join(HERE, `${name}.html`)
+  const OUT = scene.dir ? join(HERE, '..', scene.dir) : HERE
+  const src = join(OUT, `${name}.html`)
   writeFileSync(src, page(scene.html, scene.script))
   await tab.goto(pathToFileURL(src).href, { waitUntil: 'load' })
   await tab.evaluate(() => document.fonts.ready)
   const draw = (t) => tab.evaluate(([t, cells]) => window.draw(t, cells), [t, scene.chameleon ? chameleonAt(t) : null])
 
   await draw(scene.still)
-  await tab.screenshot({ path: join(HERE, `${name}.png`) })
+  await tab.screenshot({ path: join(OUT, `${name}.png`) })
   if (stillOnly) { console.log(`${name}.png written`); continue }
 
-  const wav = join(HERE, `${name}.wav`)
+  const wav = join(OUT, `${name}.wav`)
   writeFileSync(wav, toWav(synth(scene.sound, LOOP)))
   const frames = []
   for (let f = 0; f < FPS * LOOP; f++) { await draw(f / FPS); frames.push(await tab.screenshot({ type: 'png' })) }
   await run(['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-i', '-', '-i', wav,
-    '-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-pix_fmt', 'yuv420p', '-af', 'loudnorm=I=-15.5:TP=-1:LRA=6', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', join(HERE, `${name}.mp4`)],
+    '-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-pix_fmt', 'yuv420p', '-af', 'loudnorm=I=-15.5:TP=-1:LRA=6', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', join(OUT, `${name}.mp4`)],
   async (stdin) => { for (const b of frames) if (!stdin.write(b)) await new Promise((r) => stdin.once('drain', r)); stdin.end() })
   rmSync(wav)
   console.log(`${name}.mp4 written`)
