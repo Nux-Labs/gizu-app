@@ -1,0 +1,270 @@
+<!doctype html>
+<!-- Cloth banner: a poster printed on fabric unrolls from a rod, swings on a weighted bottom bar, rolls back up. Loops.
+     Verlet mass-spring cloth (structural, shear, bend + long-range tethers), aero drag in a periodic wind, rolled part is kinematic.
+     Driven frame by frame from render.mjs: await ready; frame(n) renders frame n. Serve from repo root (ES modules). -->
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"/frontend/node_modules/three/build/three.module.js","three/addons/":"/frontend/node_modules/three/examples/jsm/"}}</script>
+</head><body><script type="module">
+import * as THREE from 'three'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+
+const q = new URLSearchParams(location.search)
+const W = 1920, H = 1080, FPS = 60, SUB = 4, ITER = 18
+const DT = 1 / (FPS * SUB)
+const LOOP = 10 // seconds
+const OPEN_AT = 0.5, OPEN_LEN = 1.6, CLOSE_AT = 7.7, CLOSE_LEN = 1.7
+
+// cloth: 16 x 9 units, 1 unit ~ 11 cm
+const CW = 16, CH = 9, NX = 96, NY = 54
+const DX = CW / (NX - 1), DY = CH / (NY - 1)
+const TOP = 4.7, R0 = 0.24, THICK = 0.018, G = 30
+const N = NX * NY
+const idx = (i, j) => j * NX + i
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+renderer.setPixelRatio(1); renderer.setSize(W, H)
+renderer.outputColorSpace = THREE.SRGBColorSpace
+renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.05
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap
+document.body.appendChild(renderer.domElement)
+
+const scene = new THREE.Scene()
+scene.background = new THREE.Color('#020306')
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture
+scene.environmentIntensity = 0.28
+
+const camera = new THREE.PerspectiveCamera(28, W / H, 0.1, 200)
+camera.position.set(2.0, -0.3, 24); camera.lookAt(0, 0.35, 0)
+
+const key = new THREE.DirectionalLight('#ffffff', 2.4)
+key.position.set(-7, 10, 15); key.castShadow = true
+key.shadow.mapSize.set(4096, 4096)
+Object.assign(key.shadow.camera, { left: -13, right: 13, top: 10, bottom: -10, near: 1, far: 60 })
+key.shadow.bias = -0.0004; key.shadow.normalBias = 0.03; key.shadow.radius = 4
+scene.add(key)
+const fill = new THREE.DirectionalLight('#9fdcff', 0.45); fill.position.set(9, -3, 8); scene.add(fill)
+const rim = new THREE.DirectionalLight('#b9a6ff', 0.6); rim.position.set(4, 6, -10); scene.add(rim)
+scene.add(new THREE.HemisphereLight('#9fb4d6', '#05070b', 0.25))
+
+// backdrop: ink wall with a faint grid and a soft cyan pool behind the banner
+const wallTex = (() => {
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 1280
+  const g = c.getContext('2d')
+  const rg = g.createRadialGradient(1024, 600, 60, 1024, 640, 1150)
+  rg.addColorStop(0, '#16202c'); rg.addColorStop(0.45, '#0b1018'); rg.addColorStop(1, '#030407')
+  g.fillStyle = rg; g.fillRect(0, 0, 2048, 1280)
+  const cy = g.createRadialGradient(1180, 760, 0, 1180, 760, 700)
+  cy.addColorStop(0, 'rgba(124,232,242,0.07)'); cy.addColorStop(1, 'rgba(124,232,242,0)')
+  g.fillStyle = cy; g.fillRect(0, 0, 2048, 1280)
+  g.fillStyle = 'rgba(255,255,255,0.028)'
+  for (let x = 0; x < 2048; x += 32) g.fillRect(x, 0, 1, 1280)
+  for (let y = 0; y < 1280; y += 32) g.fillRect(0, y, 2048, 1)
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t
+})()
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(52, 32.5), new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.95 }))
+wall.position.set(0, -0.5, -2.6); wall.receiveShadow = true; scene.add(wall)
+
+// woven fabric normal map (plain weave), tiled across the banner
+const weave = (() => {
+  const S = 256, P = 16, c = document.createElement('canvas'); c.width = c.height = S
+  const g = c.getContext('2d'), img = g.createImageData(S, S), h = new Float32Array(S * S)
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const cx = Math.floor(x / P), cy = Math.floor(y / P), fx = (x % P) / P, fy = (y % P) / P
+    const warp = (cx + cy) % 2 === 0
+    h[y * S + x] = (warp ? Math.sin(Math.PI * fy) * (0.6 + 0.4 * Math.sin(Math.PI * fx)) : Math.sin(Math.PI * fx) * (0.6 + 0.4 * Math.sin(Math.PI * fy))) + Math.random() * 0.06
+  }
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const hx = h[y * S + (x + 1) % S] - h[y * S + (x + S - 1) % S]
+    const hy = h[((y + 1) % S) * S + x] - h[((y + S - 1) % S) * S + x]
+    const nx = -hx * 2, ny = -hy * 2, l = Math.hypot(nx, ny, 1), o = (y * S + x) * 4
+    img.data[o] = (nx / l * 0.5 + 0.5) * 255; img.data[o + 1] = (ny / l * 0.5 + 0.5) * 255; img.data[o + 2] = (1 / l * 0.5 + 0.5) * 255; img.data[o + 3] = 255
+  }
+  g.putImageData(img, 0, 0)
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(130, 74); t.anisotropy = 8; return t
+})()
+
+// ---------- cloth state ----------
+const pos = new Float32Array(N * 3), prev = new Float32Array(N * 3), inv = new Float32Array(N).fill(1)
+const nrm = new Float32Array(N * 3)
+const restX = (i) => -CW / 2 + i * DX
+const cons = []
+const link = (a, b, k) => cons.push(a, b, k)
+for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+  if (i < NX - 1) link(idx(i, j), idx(i + 1, j), 1)
+  if (j < NY - 1) link(idx(i, j), idx(i, j + 1), 1)
+  if (i < NX - 1 && j < NY - 1) { link(idx(i, j), idx(i + 1, j + 1), 0.7); link(idx(i + 1, j), idx(i, j + 1), 0.7) }
+  if (i < NX - 2) link(idx(i, j), idx(i + 2, j), 0.12)
+  if (j < NY - 2) link(idx(i, j), idx(i, j + 2), 0.12)
+}
+const CA = new Int32Array(cons.length / 3), CB = new Int32Array(cons.length / 3), CK = new Float32Array(cons.length / 3), CR = new Float32Array(cons.length / 3)
+for (let c = 0; c < CA.length; c++) {
+  CA[c] = cons[c * 3]; CB[c] = cons[c * 3 + 1]; CK[c] = cons[c * 3 + 2]
+  const a = CA[c], b = CB[c]
+  CR[c] = Math.hypot((a % NX - b % NX) * DX, (Math.floor(a / NX) - Math.floor(b / NX)) * DY)
+}
+
+const ease = (p) => p <= 0 ? 0 : p >= 1 ? 1 : p * p * (3 - 2 * p)
+// unroll accelerates like a falling roll and still carries speed when the last turn lets go
+const fall = (p, a = 0.82) => (1 - Math.cos(Math.PI * a * Math.min(1, Math.max(0, p)))) / (1 - Math.cos(Math.PI * a))
+
+// phase at time t: s = unrolled length, kin = bottom part on the roll, w = grab blend, zoff = roll path depth
+function phase(t) {
+  if (t < OPEN_AT) return { s: 0, kin: true, w: 1, zoff: 0 }
+  if (t < OPEN_AT + OPEN_LEN) { const p = (t - OPEN_AT) / OPEN_LEN; return { s: CH * fall(p), kin: true, w: 1, zoff: 0.9 * Math.sin(Math.PI * p) } }
+  if (t < CLOSE_AT) return { s: CH, kin: false }
+  if (t < CLOSE_AT + CLOSE_LEN) { const p = (t - CLOSE_AT) / CLOSE_LEN; return { s: CH * (1 - ease(p)), kin: true, w: Math.min(1, p / 0.22), zoff: -0.5 * Math.sin(Math.PI * p) } }
+  return { s: 0, kin: true, w: 1, zoff: 0 }
+}
+
+// point of row j on the roll (spiral: inner turns are the bottom of the banner)
+const rollCenter = (s, zoff) => { const R = R0 + THICK * (CH - s) / (2 * Math.PI * R0); return [TOP - s, -R + zoff, R] }
+function rollPoint(j, s, zoff, out) {
+  const [cy, cz, R] = rollCenter(s, zoff)
+  const u = j * DY - s, r = Math.max(R0, R - THICK * u / (2 * Math.PI * R0)), phi = u / ((R + r) / 2)
+  out[0] = cy - r * Math.sin(phi); out[1] = cz + r * Math.cos(phi)
+}
+
+function init() {
+  const tmp = [0, 0]
+  for (let j = 0; j < NY; j++) {
+    rollPoint(j, 0, 0, tmp)
+    for (let i = 0; i < NX; i++) { const k = idx(i, j) * 3; pos[k] = prev[k] = restX(i); pos[k + 1] = prev[k + 1] = tmp[0]; pos[k + 2] = prev[k + 2] = tmp[1] }
+  }
+}
+
+function normals() {
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const l = idx(Math.max(0, i - 1), j) * 3, r = idx(Math.min(NX - 1, i + 1), j) * 3
+    const u = idx(i, Math.max(0, j - 1)) * 3, d = idx(i, Math.min(NY - 1, j + 1)) * 3
+    const ax = pos[r] - pos[l], ay = pos[r + 1] - pos[l + 1], az = pos[r + 2] - pos[l + 2]
+    const bx = pos[u] - pos[d], by = pos[u + 1] - pos[d + 1], bz = pos[u + 2] - pos[d + 2]
+    let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx
+    const n = Math.hypot(nx, ny, nz) || 1, k = idx(i, j) * 3
+    nrm[k] = nx / n; nrm[k + 1] = ny / n; nrm[k + 2] = nz / n
+  }
+}
+
+// periodic over LOOP so the video loops cleanly
+const TAU = (2 * Math.PI) / LOOP
+const windAt = (x, y, t) => [0.9 * Math.sin(TAU * 2 * t + 0.3 * y), 0, 3.4 * Math.sin(TAU * t + 0.8) + 2.2 * Math.sin(TAU * 3 * t + 0.35 * x) + 1.4 * Math.sin(TAU * 5 * t - 0.4 * y + 0.22 * x)]
+
+const tmp = [0, 0]
+function substep(t) {
+  const ph = phase(t)
+  normals()
+  // integrate free particles: gravity + aero drag on the cloth normal + light damping
+  for (let p = 0; p < N; p++) {
+    const k = p * 3, j = Math.floor(p / NX)
+    if (j === 0) continue
+    const vx = (pos[k] - prev[k]) / DT, vy = (pos[k + 1] - prev[k + 1]) / DT, vz = (pos[k + 2] - prev[k + 2]) / DT
+    const w = windAt(pos[k], pos[k + 1], t)
+    const dn = (vx - w[0]) * nrm[k] + (vy - w[1]) * nrm[k + 1] + (vz - w[2]) * nrm[k + 2]
+    const cd = 1.15 * (j === NY - 1 && !ph.kin ? 0.2 : 1)
+    const ax = -cd * dn * nrm[k], ay = -G - cd * dn * nrm[k + 1], az = -cd * dn * nrm[k + 2]
+    const d = 0.9975
+    const nx = pos[k] + (pos[k] - prev[k]) * d + ax * DT * DT
+    const ny = pos[k + 1] + (pos[k + 1] - prev[k + 1]) * d + ay * DT * DT
+    const nz = pos[k + 2] + (pos[k + 2] - prev[k + 2]) * d + az * DT * DT
+    prev[k] = pos[k]; prev[k + 1] = pos[k + 1]; prev[k + 2] = pos[k + 2]
+    pos[k] = nx; pos[k + 1] = ny; pos[k + 2] = nz
+  }
+  // top row pinned to the rod; rolled rows ride the roll (blended in when grabbing the swinging bar)
+  for (let i = 0; i < NX; i++) { const k = idx(i, 0) * 3; pos[k] = prev[k] = restX(i); pos[k + 1] = prev[k + 1] = TOP; pos[k + 2] = prev[k + 2] = 0 }
+  inv.fill(1)
+  for (let j = 1; j < NY; j++) {
+    const rolled = ph.kin && j * DY >= ph.s - 1e-6
+    if (!rolled) { if (!ph.kin && j === NY - 1) for (let i = 0; i < NX; i++) inv[idx(i, j)] = 0.12; continue }
+    rollPoint(j, ph.s, ph.zoff, tmp)
+    for (let i = 0; i < NX; i++) {
+      const p = idx(i, j), k = p * 3; inv[p] = 0
+      pos[k] += (restX(i) - pos[k]) * ph.w; pos[k + 1] += (tmp[0] - pos[k + 1]) * ph.w; pos[k + 2] += (tmp[1] - pos[k + 2]) * ph.w
+    }
+  }
+  for (let i = 0; i < NX; i++) inv[idx(i, 0)] = 0
+  // constraints
+  for (let it = 0; it < ITER; it++) {
+    for (let c = 0; c < CA.length; c++) {
+      const a = CA[c], b = CB[c], wa = inv[a], wb = inv[b], ws = wa + wb
+      if (ws === 0) continue
+      const ka = a * 3, kb = b * 3
+      const dx = pos[kb] - pos[ka], dy = pos[kb + 1] - pos[ka + 1], dz = pos[kb + 2] - pos[ka + 2]
+      const len = Math.hypot(dx, dy, dz) || 1e-9, f = CK[c] * (len - CR[c]) / (len * ws)
+      pos[ka] += dx * f * wa; pos[ka + 1] += dy * f * wa; pos[ka + 2] += dz * f * wa
+      pos[kb] -= dx * f * wb; pos[kb + 1] -= dy * f * wb; pos[kb + 2] -= dz * f * wb
+    }
+    // long-range tethers to the rod stop the heavy bar from stretching the weave
+    for (let j = 1; j < NY; j++) for (let i = 0; i < NX; i++) {
+      const p = idx(i, j); if (!inv[p]) continue
+      const k = p * 3, ax = restX(i), dx = pos[k] - ax, dy = pos[k + 1] - TOP, dz = pos[k + 2]
+      const len = Math.hypot(dx, dy, dz), max = j * DY * 1.004
+      if (len > max) { const f = max / len; pos[k] = ax + dx * f; pos[k + 1] = TOP + dy * f; pos[k + 2] = dz * f }
+    }
+  }
+  // the wall
+  for (let p = 0; p < N; p++) { const k = p * 3 + 2; if (pos[k] < -2.3) pos[k] = -2.3 }
+}
+
+// ---------- meshes ----------
+const geo = new THREE.BufferGeometry()
+const uv = new Float32Array(N * 2), index = []
+for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) { uv[idx(i, j) * 2] = i / (NX - 1); uv[idx(i, j) * 2 + 1] = 1 - j / (NY - 1) }
+for (let j = 0; j < NY - 1; j++) for (let i = 0; i < NX - 1; i++) { const a = idx(i, j), b = idx(i + 1, j), c = idx(i, j + 1), d = idx(i + 1, j + 1); index.push(a, c, b, b, c, d) }
+geo.setIndex(index)
+geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
+geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+
+const poster = await new THREE.TextureLoader().loadAsync(q.get('poster'))
+poster.colorSpace = THREE.SRGBColorSpace; poster.anisotropy = renderer.capabilities.getMaxAnisotropy()
+const clothMat = new THREE.MeshPhysicalMaterial({
+  map: poster, normalMap: weave, normalScale: new THREE.Vector2(0.22, 0.22), roughness: 0.66, metalness: 0,
+  sheen: 0.7, sheenRoughness: 0.42, sheenColor: new THREE.Color('#aab8d4'), side: THREE.DoubleSide,
+})
+const cloth = new THREE.Mesh(geo, clothMat); cloth.castShadow = cloth.receiveShadow = true; cloth.frustumCulled = false
+scene.add(cloth)
+
+const metal = new THREE.MeshStandardMaterial({ color: '#1c232e', metalness: 0.85, roughness: 0.32 })
+const cap = new THREE.MeshStandardMaterial({ color: '#7ce8f2', metalness: 0.7, roughness: 0.25, emissive: '#1d5c63', emissiveIntensity: 0.25 })
+const bar = (r, len) => {
+  const g = new THREE.Group()
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 48), metal); body.rotation.z = Math.PI / 2; g.add(body)
+  for (const s of [-1, 1]) { const c = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.35, r * 1.35, 0.16, 48), cap); c.rotation.z = Math.PI / 2; c.position.x = s * (len / 2 + 0.08); g.add(c) }
+  g.traverse((o) => { o.castShadow = o.receiveShadow = true }); return g
+}
+const rod = bar(0.13, CW + 0.5); rod.position.set(0, TOP + 0.01, -0.14); scene.add(rod)
+for (const s of [-1, 1]) {
+  const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 8, 8), metal)
+  cord.position.set(s * (CW / 2 + 0.08), TOP + 4, -0.14); cord.castShadow = true; scene.add(cord)
+}
+const core = bar(R0 - 0.02, CW + 0.3); scene.add(core)
+
+function placeCore(ph) {
+  if (ph.kin) {
+    const [cy, cz] = rollCenter(ph.s, ph.zoff); core.position.set(0, cy, cz); core.quaternion.identity(); return
+  }
+  // swinging: hang the core behind the bottom row, along its axis
+  const j = NY - 1, l = idx(0, j) * 3, r = idx(NX - 1, j) * 3, m = idx(NX >> 1, j) * 3
+  const xa = new THREE.Vector3(pos[r] - pos[l], pos[r + 1] - pos[l + 1], pos[r + 2] - pos[l + 2]).normalize()
+  const n = new THREE.Vector3(nrm[m], nrm[m + 1], nrm[m + 2])
+  const mid = new THREE.Vector3((pos[l] + pos[r]) / 2, (pos[l + 1] + pos[r + 1]) / 2, (pos[l + 2] + pos[r + 2]) / 2)
+  core.position.copy(mid).addScaledVector(n, -R0)
+  const ya = new THREE.Vector3().crossVectors(n, xa).normalize(), za = new THREE.Vector3().crossVectors(xa, ya)
+  core.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xa, ya, za))
+}
+
+// ---------- drive ----------
+init()
+let simFrame = 0
+window.frame = (n) => {
+  if (n < simFrame) { init(); simFrame = 0 }
+  for (; simFrame <= n; simFrame++) for (let s = 0; s < SUB; s++) substep((simFrame * SUB + s) * DT % LOOP)
+  normals()
+  geo.attributes.position.needsUpdate = true; geo.computeVertexNormals()
+  placeCore(phase((n / FPS) % LOOP))
+  renderer.render(scene, camera)
+}
+window.FRAMES = LOOP * FPS
+window.ready = true
+if (!q.has('capture')) { let f = 0; const tick = () => { window.frame(f++ % window.FRAMES); requestAnimationFrame(tick) }; tick() }
+</script></body></html>
